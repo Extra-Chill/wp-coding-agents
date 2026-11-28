@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.11.71] - 2026-11-28
+
+### Fixed
+- scope team-seat read to wp-content
+- converge the root install's system binary on the pin
+
 ## [3.11.70] - 2026-11-28
 
 ### Changed
