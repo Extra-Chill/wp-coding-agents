@@ -355,6 +355,26 @@ else
   esac
 fi
 
+# The pin is the release this install ships (homeboy.json dependency_stack);
+# upgrade converges on it. A binary on any other version was moved by hand
+# and is invisible to the deploy summary that reports the pin.
+verify_homeboy_pin() {
+  local bin="$1" label="$2" pin running
+  pin="$(tr -d '[:space:]' 2>/dev/null < "$SCRIPT_DIR/services/homeboy-version" || true)"
+  running="$("$bin" --version 2>/dev/null | head -1 || true)"
+  running="${running#homeboy }"
+  running="${running%%+*}"
+  if [ -z "$pin" ]; then
+    skip "no Homeboy pin at services/homeboy-version"
+  elif [ -z "$running" ]; then
+    skip "cannot read the $label Homeboy version ($bin)"
+  elif [ "$running" = "$pin" ]; then
+    pass "$label Homeboy is at the pinned $pin"
+  else
+    fail "$label Homeboy is $running but this install pins $pin — the next upgrade converges it; check: homeboy upgrade status"
+  fi
+}
+
 HOMEBOY_MANAGED_BIN="${WP_CODING_AGENTS_HOMEBOY_MANAGED_BIN:-/usr/local/lib/wp-coding-agents/bin/homeboy}"
 if [ -x "$HOMEBOY_MANAGED_BIN" ]; then
   HOMEBOY_BIN_DIR="$(dirname "$HOMEBOY_MANAGED_BIN")"
@@ -371,22 +391,11 @@ if [ -x "$HOMEBOY_MANAGED_BIN" ]; then
       fail "$(basename "$unit") PATH does not include $HOMEBOY_BIN_DIR — service and guidance may select different Homeboy binaries"
     fi
   done < <(printf '%s\n' "$UNIT_DIR"/roadie*.service)
-  # The pin is the release this install ships (homeboy.json dependency_stack);
-  # upgrade converges on it. A binary on any other version was moved by hand
-  # and is invisible to the deploy summary that reports the pin.
-  HOMEBOY_PIN="$(tr -d '[:space:]' 2>/dev/null < "$SCRIPT_DIR/services/homeboy-version" || true)"
-  HOMEBOY_RUNNING="$("$HOMEBOY_MANAGED_BIN" --version 2>/dev/null | head -1 || true)"
-  HOMEBOY_RUNNING="${HOMEBOY_RUNNING#homeboy }"
-  HOMEBOY_RUNNING="${HOMEBOY_RUNNING%%+*}"
-  if [ -z "$HOMEBOY_PIN" ]; then
-    skip "no Homeboy pin at services/homeboy-version"
-  elif [ -z "$HOMEBOY_RUNNING" ]; then
-    skip "cannot read the managed Homeboy version"
-  elif [ "$HOMEBOY_RUNNING" = "$HOMEBOY_PIN" ]; then
-    pass "managed Homeboy is at the pinned $HOMEBOY_PIN"
-  else
-    fail "managed Homeboy is $HOMEBOY_RUNNING but this install pins $HOMEBOY_PIN — the next upgrade converges it; check: homeboy upgrade status"
-  fi
+  verify_homeboy_pin "$HOMEBOY_MANAGED_BIN" managed
+elif [ "$NON_ROOT_SERVICE" != true ] && HOMEBOY_SYSTEM_BIN="$(command -v homeboy 2>/dev/null)"; then
+  # A root install has no service-owned copy; upgrade converges the system
+  # binary it runs instead (#928), so the same pin check applies to it.
+  verify_homeboy_pin "$HOMEBOY_SYSTEM_BIN" system
 else
   skip "no executable managed Homeboy at $HOMEBOY_MANAGED_BIN"
 fi

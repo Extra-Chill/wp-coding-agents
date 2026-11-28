@@ -30,9 +30,16 @@ DRY_RUN=false
 
 # Seams: the managed-bin gates and the one command runner (which already drops
 # to the service user; tests/homeboy-service-identity.sh owns that contract).
+# MANAGED=true models a non-root install with a provisioned service bin;
+# MANAGED=false a root install that runs the system binary (#928).
 MANAGED=true
+READY=true
+LOCAL_MODE=false
+EXTERNAL_WORDPRESS=false
+SYSTEM_BIN=/usr/local/bin/homeboy
 homeboy_uses_service_owned_bin() { [ "$MANAGED" = true ]; }
-homeboy_service_bin_ready() { [ "$MANAGED" = true ]; }
+homeboy_service_bin_ready() { [ "$READY" = true ]; }
+homeboy_system_bin() { printf '%s' "$SYSTEM_BIN"; }
 # Fake Homeboy: --version prints $TMP/installed; upgrade records its argv and
 # then behaves per $MODE.
 homeboy_run() {
@@ -98,8 +105,22 @@ reset 0.1.0 ok; ( DRY_RUN=true; homeboy_converge_pinned_version ) > "$TMP/dry.ou
 reset 0.1.0 ok; ( HOMEBOY_VERSION_FILE="$TMP/none"; homeboy_converge_pinned_version ); rc=$?
 [ "$rc" -eq 0 ] && [ ! -e "$TMP/upgrade.calls" ] && grep -q "WARN Homeboy pin is missing" "$TMP/out.log"; check $? "no pin: leaves Homeboy alone, warns"
 
+echo "==> who owns the binary (#928)"
 reset 0.1.0 ok; ( MANAGED=false; homeboy_converge_pinned_version ); rc=$?
-[ "$rc" -eq 0 ] && [ ! -e "$TMP/upgrade.calls" ]; check $? "local, external, or root installs (no service-owned bin): untouched"
+[ "$rc" -eq 0 ] && [ "$(cat "$TMP/upgrade.calls" 2>/dev/null)" = "upgrade --version v$PIN" ]; check $? "root install (system binary, no service bin): converged to the pin"
+grep -q "LOG Homeboy upgraded to $PIN" "$TMP/out.log"; check $? "root install: the landed upgrade is logged"
+
+reset 0.1.0 ok; ( MANAGED=false; LOCAL_MODE=true; homeboy_converge_pinned_version ); rc=$?
+[ "$rc" -eq 0 ] && [ ! -e "$TMP/upgrade.calls" ] && grep -q "LOG Homeboy pin not applied: .*operator-owned" "$TMP/out.log"; check $? "local mode: operator binary untouched, and the skip is logged"
+
+reset 0.1.0 ok; ( MANAGED=false; EXTERNAL_WORDPRESS=true; homeboy_converge_pinned_version ); rc=$?
+[ "$rc" -eq 0 ] && [ ! -e "$TMP/upgrade.calls" ] && grep -q "LOG Homeboy pin not applied: .*operator-owned" "$TMP/out.log"; check $? "external WordPress: operator binary untouched, and the skip is logged"
+
+reset 0.1.0 ok; ( READY=false; homeboy_converge_pinned_version ); rc=$?
+[ "$rc" -eq 0 ] && [ ! -e "$TMP/upgrade.calls" ] && grep -q "WARN Homeboy pin not applied: the managed binary .* is not provisioned" "$TMP/out.log"; check $? "non-root install, service bin not provisioned: untouched, warned"
+
+reset 0.1.0 ok; ( MANAGED=false; SYSTEM_BIN=; homeboy_converge_pinned_version ); rc=$?
+[ "$rc" -eq 0 ] && [ ! -e "$TMP/upgrade.calls" ] && grep -q "WARN Homeboy pin not applied: no Homeboy binary" "$TMP/out.log"; check $? "no Homeboy at all: warned, non-fatal"
 
 echo "==> wiring"
 grep -A1 '^homeboy_provision_service_bin$' "$ROOT/upgrade.sh" | grep -q '^homeboy_converge_pinned_version$'; check $? "upgrade.sh converges right after provisioning the managed bin"
