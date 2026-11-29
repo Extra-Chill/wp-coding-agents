@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.11.74] - 2026-11-29
+
+### Fixed
+- keep rendered guidance toolchain-agnostic
+
 ## [3.11.73] - 2026-11-29
 
 ### Changed
