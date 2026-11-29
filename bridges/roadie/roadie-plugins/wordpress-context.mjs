@@ -143,6 +143,8 @@ export function teamSeatGuidance(binding) {
     '2. Call the ability you picked by its exact name with the ability call tool, passing the input it describes.',
     '',
     'Use these tools for site content, events and calendar lookups, people and site data, and Intelligence knowledge and wiki retrieval (the `intelligence/*` abilities), in place of the matching shell commands.',
+    "To read a public web page: search abilities for 'web fetch', then pass the page URL to the matching ability.",
+    'When the ability search tool is available, search abilities before saying you cannot do something.',
     '',
     `If none of the ${names} tools are in your tool list, or a call is refused because the account is not connected, the speaker has not connected their account yet. Ask them to run \`/connect\` in this chat and then send their request again.`,
   )
