@@ -1,5 +1,72 @@
 # Changelog
 
+## [3.11.77] - 2026-11-29
+
+### Changed
+- Update homeboy to 0.506.0
+
+## [3.11.76] - 2026-11-29
+
+### Changed
+- Update homeboy to 0.505.0
+- Update @extrachill/roadie to 0.90.0
+
+## [3.11.75] - 2026-11-29
+
+### Fixed
+- guide team seats to discover public web fetch
+
+## [3.11.74] - 2026-11-29
+
+### Fixed
+- keep rendered guidance toolchain-agnostic
+
+## [3.11.73] - 2026-11-29
+
+### Changed
+- Update homeboy to 0.504.4
+
+## [3.11.72] - 2026-11-29
+
+### Changed
+- Internal improvements
+
+## [3.11.71] - 2026-11-28
+
+### Fixed
+- scope team-seat read to wp-content
+- converge the root install's system binary on the pin
+
+## [3.11.70] - 2026-11-28
+
+### Changed
+- Update homeboy to 0.501.4
+
+## [3.11.69] - 2026-11-28
+
+### Changed
+- Update homeboy to 0.501.3
+
+## [3.11.68] - 2026-11-28
+
+### Changed
+- Update homeboy to 0.501.2
+
+## [3.11.67] - 2026-11-28
+
+### Changed
+- Update homeboy to 0.501.1
+
+## [3.11.66] - 2026-11-28
+
+### Changed
+- Update homeboy to 0.501.0
+
+## [3.11.65] - 2026-11-28
+
+### Fixed
+- converge existing service system PATH order
+
 ## [3.11.64] - 2026-11-28
 
 ### Fixed

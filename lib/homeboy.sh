@@ -238,9 +238,38 @@ homeboy_installed_version() {
 # upgrade retries. Homeboy refuses to replace a daemon that is still serving a
 # lease, so an in-flight cook is never killed for this; that outcome is a
 # deferral, reported as such, and is never forced.
+# Which Homeboy binary this install owns, and so may move to the pin. A
+# non-root managed install owns its service bin (once provisioned). A root
+# managed install has no service bin: it runs the system binary directly as
+# root, and that binary is the one to converge (#928). Local and external
+# WordPress installs run an operator-owned binary that is not ours to move.
+homeboy_pin_converge_scope() {
+  if homeboy_uses_service_owned_bin; then
+    homeboy_service_bin_ready && { printf 'service\n'; return 0; }
+    printf 'unprovisioned\n'; return 0
+  fi
+  if [ "${LOCAL_MODE:-false}" = true ] || [ "${EXTERNAL_WORDPRESS:-false}" = true ]; then
+    printf 'operator\n'; return 0
+  fi
+  [ -n "$(homeboy_system_bin)" ] && { printf 'system\n'; return 0; }
+  printf 'missing\n'
+}
+
 homeboy_converge_pinned_version() {
-  homeboy_uses_service_owned_bin || return 0
-  homeboy_service_bin_ready || return 0
+  local scope
+  scope="$(homeboy_pin_converge_scope)"
+  case "$scope" in
+    service|system) ;;
+    unprovisioned)
+      warn "Homeboy pin not applied: the managed binary $(homeboy_service_bin) is not provisioned"
+      return 0 ;;
+    operator)
+      log "Homeboy pin not applied: $(homeboy_system_bin || true) is operator-owned in local/external mode"
+      return 0 ;;
+    *)
+      warn "Homeboy pin not applied: no Homeboy binary found on PATH"
+      return 0 ;;
+  esac
 
   local pinned installed output rc=0
   if ! pinned="$(homeboy_pinned_version)"; then

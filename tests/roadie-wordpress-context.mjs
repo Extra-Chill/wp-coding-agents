@@ -190,6 +190,10 @@ try {
   for (const text of ['team seat', 'Shell commands, file edits and Roadie CLI commands are unavailable on this turn', '`wp …`', '`intelligence …`', '`roadie …`', '`site`, `local` MCP tools', '`_site__`, `_local__`', 'Search the abilities first', 'ability search tool', 'by its exact name with the ability call tool', '`intelligence/*` abilities', 'calendar', '`/connect`', 'not connected']) {
     assert(teamSeat.content.includes(text), `team-seat guidance names: ${text}`)
   }
+  // #933: discover public web fetch by task, without naming a plugin ability.
+  assert.match(teamSeat.content, /read a public web page: search abilities for 'web fetch', then pass the page URL/)
+  assert.match(teamSeat.content, /search abilities before saying you cannot do something/)
+  assert(!teamSeat.content.includes('datamachine/web-fetch'), 'web fetch guidance is vendor-neutral')
   assert(!/\b(?:don't|do not|never)\b/i.test(teamSeat.content), 'guidance is phrased as positive instructions')
   assert(!teamSeat.content.includes('extrachill'), 'server names come from config, not the plugin')
   assert(!teamSeat.content.includes('Bad Name') && !teamSeat.content.includes('creds'), 'only valid servers are named')
@@ -201,7 +205,7 @@ try {
   const bare = module.teamSeatGuidance({})
   assert.match(bare.content, /unavailable on this turn/)
   assert.match(bare.content, /suggest asking a site admin/)
-  assert(!bare.content.includes('/connect') && !bare.content.includes('ability call'), 'no tools to route to without servers')
+  assert.doesNotMatch(bare.content, /\/connect|ability call|web fetch|search abilities/, 'no tools to route to without servers')
   assert.deepEqual(await turn(alice.personId, { platform: 'discord', id: 'ALICE' }, 'OTHER'), userSections(1), 'platform-scoped: any server')
   // A person id that does not match the actor's link, a missing actor, a
   // missing person id (CLI-asserted actors get none) and a foreign site get nothing.
@@ -479,9 +483,41 @@ eval(file_get_contents(getenv('SNIPPET')));
       [tool, { path: `${cwd}/wp-content/plugins` }, 'allow', 'absolute wp-content/plugins'],
       [tool, { path: `${cwd}/wp-content/mu-plugins/x.php` }, 'allow', 'absolute file under wp-content'],
     ]),
-    ['read', { path: 'wp-config.php' }, 'deny', 'reading wp-config.php'],
-    ['read', { path: `${cwd}/wp-config.php` }, 'deny', 'reading absolute wp-config.php'],
-    ['read', { path: 'wp-content/plugins/x/x.php' }, 'allow', 'reading plugin code'],
+    // #906: read follows the same wp-content scope.
+    ...['read', 'grep', 'find', 'ls'].flatMap((tool) => [
+      [tool, { path: '.wp-coding-agents/wp-ai-gateway.env' }, 'deny', 'the AI gateway env file'],
+      [tool, { path: `${cwd}/.wp-coding-agents/wp-ai-gateway.env` }, 'deny', 'absolute AI gateway env file'],
+      [tool, { path: './.wp-coding-agents/wp-ai-gateway.env' }, 'deny', './ AI gateway env file'],
+      [tool, { path: 'wp-content/../.wp-coding-agents/wp-ai-gateway.env' }, 'deny', '.. to the AI gateway env file'],
+      [tool, { path: '.env' }, 'deny', 'a site-root .env'],
+      [tool, { path: `${cwd}/.env` }, 'deny', 'an absolute site-root .env'],
+      [tool, { path: 'wp-content/plugins/x/.env' }, 'deny', 'a .env inside wp-content'],
+      [tool, { path: `${cwd}/wp-content/plugins/x/.env.local` }, 'deny', 'an absolute .env.local inside wp-content'],
+      [tool, { path: 'wp-content/plugins/x/secrets.env' }, 'deny', 'a *.env inside wp-content'],
+      [tool, { path: 'wp-content/wp-config.php' }, 'deny', 'a wp-config.php inside wp-content'],
+      [tool, { path: 'wp-content/plugins/x/.git/config' }, 'deny', 'git metadata inside wp-content'],
+      [tool, { path: 'wp-content/uploads/datamachine-files' }, 'deny', 'the Data Machine file store'],
+      [tool, { path: `${cwd}/wp-content/uploads/datamachine-files/agents/a/users/1/USER.md` }, 'deny', 'another person\'s memory file'],
+      [tool, { path: 'AGENTS.md' }, 'deny', 'site-root AGENTS.md (Pi injects it as context)'],
+      [tool, { path: 'index.php' }, 'deny', 'a site-root file'],
+      [tool, { path: `${cwd}/.htaccess` }, 'deny', 'an absolute site-root file'],
+      [tool, { path: 'wp-includes/version.php' }, 'deny', 'a core file outside wp-content'],
+      [tool, { path: '../other/wp-config.php' }, 'deny', '.. out of the site'],
+      [tool, { path: `${cwd}/wp-content/plugins/../../wp-config.php` }, 'deny', 'absolute .. traversal'],
+      [tool, { path: '/etc/passwd' }, 'deny', 'an absolute path outside the site'],
+      [tool, { path: '/var/www/other/wp-content/plugins/x/x.php' }, 'deny', 'another site\'s wp-content'],
+      [tool, { path: '~/.roadie/pi-agent/auth.json' }, 'deny', '~ (Pi expands it to $HOME)'],
+      [tool, { path: '~/wp-content/plugins/x/x.php' }, 'deny', '~ wp-content'],
+      [tool, { path: '@wp-config.php' }, 'deny', '@ prefix (Pi strips it)'],
+      [tool, { path: '@.wp-coding-agents/wp-ai-gateway.env' }, 'deny', '@ env file'],
+      [tool, { path: 'wp-content/plugins/x/file.php' }, 'allow', 'plugin code'],
+      [tool, { path: './wp-content/themes/t/style.css' }, 'allow', './ theme code'],
+      [tool, { path: `${cwd}/wp-content/plugins/x/file.php` }, 'allow', 'absolute plugin code'],
+      [tool, { path: `${cwd}/wp-content/mu-plugins/x.php` }, 'allow', 'absolute mu-plugin code'],
+      [tool, { path: 'wp-content/plugins/x/.github/workflows/ci.yml' }, 'allow', '.github is not .git'],
+      [tool, { path: 'wp-content/plugins/x/environment.php' }, 'allow', 'a name containing env'],
+    ]),
+    ['read', {}, 'deny', 'read with no path'],
     ['bash', { command: 'ls wp-content/plugins' }, 'deny', 'bash'],
     ['bash', { command: 'grep -r DB_PASSWORD .' }, 'deny', 'bash grep'],
     ['edit', { path: 'wp-content/plugins/x.php' }, 'deny', 'edit'],
@@ -499,5 +535,5 @@ eval(file_get_contents(getenv('SNIPPET')));
       assert.equal(gate.decide({ rules: gate.parse([]), tool, input, cwd }).action, 'allow', `${name}: admin ${tool}`)
     }
   }
-  console.log(`PASS: team-seat grep/find/ls scoped to wp-content (no-path, site-root, .., ~, @ and wp-config.php denied; bash/edit/external denied; admin unrestricted) via ${gates.map(([name]) => name).join(' + ')}`)
+  console.log(`PASS: team-seat read/grep/find/ls scoped to wp-content (no-path, site-root, .., ~, @, wp-config.php, .env, .git and datamachine-files denied; bash/edit/external denied; admin unrestricted) via ${gates.map(([name]) => name).join(' + ')}`)
 }
