@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.11.75] - 2026-11-29
+
+### Fixed
+- guide team seats to discover public web fetch
+
 ## [3.11.74] - 2026-11-29
 
 ### Fixed
