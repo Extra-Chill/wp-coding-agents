@@ -6,21 +6,64 @@ agent_systemd_resource_policy() {
 }
 
 agent_systemd_slice_policy() {
-  local high="${AGENT_MEMORY_HIGH_PERCENT:-40}" max="${AGENT_MEMORY_MAX_PERCENT:-45}"
-  if ! [[ "$high" =~ ^[0-9]+$ && "$max" =~ ^[0-9]+$ ]] ||
-     [ "${#high}" -gt 2 ] || [ "${#max}" -gt 2 ] ||
-     [ "$((10#$high))" -lt 1 ] || [ "$((10#$max))" -lt "$((10#$high))" ] || [ "$((10#$max))" -gt 99 ]; then
-    echo 'Invalid agent memory percentages: require 1 <= high <= max <= 99' >&2
+  local high="${AGENT_MEMORY_HIGH_PERCENT:-}" max="${AGENT_MEMORY_MAX_PERCENT:-}"
+  local ram reserved floor ceiling throttle default_high
+  if { [ -n "$high" ] && ! host_resource_policy_valid_percent "$high"; } ||
+     { [ -n "$max" ] && ! host_resource_policy_valid_percent "$max"; }; then
+    echo 'Invalid agent memory percentages: expected integers from 1 to 99' >&2
     return 1
   fi
-  printf 'MemoryHigh=%s%%\nMemoryMax=%s%%\n' "$high" "$max"
+  if [ -n "$max" ]; then
+    max=$((10#$max))
+    high="${high:-$((max < 40 ? max : 40))}"
+    ceiling=$max throttle=$((10#$high))
+    high="$throttle%" max="$max%"
+  else
+    ram="$(host_resource_policy_memtotal)" || {
+      echo 'Cannot size agent slice: MemTotal unavailable' >&2
+      return 1
+    }
+    reserved="$(host_resource_policy_reserved_bytes "$ram")" || return $?
+    # Keep some room for maintenance even on overcommitted hosts. Verify
+    # still fails if that floor (or an override) overcommits physical RAM.
+    floor=$((ram / 10 < 536870912 ? ram / 10 : 536870912))
+    ceiling=$((ram - reserved > floor ? ram - reserved : floor))
+    if [ -n "$high" ]; then
+      throttle=$((ram * 10#$high / 100))
+      high="$((10#$high))%"
+    else
+      default_high=$((ram * 40 / 100))
+      throttle=$((default_high < ceiling * 9 / 10 ? default_high : ceiling * 9 / 10))
+      high=$throttle
+    fi
+    max=$ceiling
+  fi
+  if [ "$throttle" -gt "$ceiling" ]; then
+    echo 'Invalid agent memory policy: MemoryHigh exceeds MemoryMax' >&2
+    return 1
+  fi
+  printf 'MemoryHigh=%s\nMemoryMax=%s\n' "$high" "$max"
+}
+
+host_resource_policy_valid_percent() {
+  [[ "$1" =~ ^[0-9]{1,2}$ ]] && [ "$((10#$1))" -gt 0 ]
+}
+
+host_resource_policy_memtotal() {
+  local ram
+  ram="$(awk '/^MemTotal:/ {printf "%.0f", $2 * 1024; exit}' "${PROC_ROOT:-/proc}/meminfo" 2>/dev/null)" || return 1
+  [[ "$ram" =~ ^[1-9][0-9]*$ ]] || return 1
+  printf '%s\n' "$ram"
 }
 
 host_resource_policy_services() {
   [ "${PLATFORM:-linux}" != mac ] || return 0
   command -v systemctl >/dev/null 2>&1 || return 0
   systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null |
-    awk '$1 ~ /^(mariadb|mysql|mysqld|redis-server|redis|valkey|valkey-server|php-fpm|php[0-9.]+-fpm)\.service$/ {print $1}'
+    awk '$1 ~ /^(mariadb|mysql|mysqld|redis-server|redis|valkey|valkey-server|php-fpm|php[0-9.]+-fpm)\.service$/ {
+      if ($1 ~ /^php/ && $2 == "alias") next
+      print $1
+    }'
 }
 
 host_has_local_database() {
@@ -107,24 +150,121 @@ host_resource_policy_apply_live() {
   done < <(host_resource_policy_services)
 }
 
-# Conservative co-tenant allowances, once per service class (aliases are not
-# additional processes). Operators should size these to DB buffers, twice Redis
-# maxmemory for fork, and the FPM pool. Never reserve less than live usage.
+# Output each configured pool's max workers and its optional PHP memory limit.
+# Later assignments to a pool win, and admin values override ordinary values.
+host_resource_policy_fpm_pools() {
+  awk '
+    { sub(/[;#].*$/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, "") }
+    /^\[.*\]$/ { pool = substr($0, 2, length($0) - 2); next }
+    pool != "" && pool != "global" && /=/ {
+      key = value = $0
+      sub(/[[:space:]]*=.*/, "", key)
+      sub(/^[^=]*=[[:space:]]*/, "", value)
+      if (key == "pm.max_children") children[pool] = value
+      if (key == "php_value[memory_limit]") limit[pool] = value
+      if (key == "php_admin_value[memory_limit]") admin[pool] = value
+    }
+    END {
+      for (pool in children)
+        if (children[pool] ~ /^[0-9]+$/ && length(children[pool]) <= 6 && children[pool]+0 > 0)
+          printf "%d\t%s\t%s\n", children[pool], pool, (pool in admin ? admin[pool] : limit[pool])
+    }
+  ' "$@"
+}
+
+host_resource_policy_php_size() {
+  local value="${1//\"/}" factor=1
+  [[ "$value" =~ ^([0-9]{1,9})([kKmMgG]?)$ ]] || return 1
+  case "${BASH_REMATCH[2]}" in
+    [kK]) factor=1024 ;;
+    [mM]) factor=1048576 ;;
+    [gG]) factor=1073741824 ;;
+  esac
+  local bytes=$((10#${BASH_REMATCH[1]} * factor))
+  [ "$bytes" -gt 0 ] && [ "$bytes" -le 1099511627776 ] || return 1
+  printf '%s\n' "$bytes"
+}
+
+host_resource_policy_fpm_bytes() {
+  local unit="$1" version="${1#php}" dir="${PHP_FPM_CONFIG_ROOT:-/etc/php}" conf
+  local main pid title pool rss children limit worker workers ini_limit='' total=0
+  local -a configs=()
+  local -A samples=() count=()
+  version="${version%-fpm.service}"
+  [ "$unit" = php-fpm.service ] || dir="$dir/$version"
+  dir="$dir/fpm"
+  for conf in "$dir"/pool.d/*.conf; do
+    [ ! -r "$conf" ] || configs+=("$conf")
+  done
+  [ "${#configs[@]}" -gt 0 ] || return 1
+  main="$(systemctl show "$unit" --property=MainPID --value 2>/dev/null)" || main=0
+  if [[ "$main" =~ ^[1-9][0-9]*$ ]]; then
+    while IFS= read -r pid; do
+      [ "$pid" != "$main" ] || continue
+      IFS= read -r -d '' title 2>/dev/null < "${PROC_ROOT:-/proc}/$pid/cmdline" || continue
+      [[ "$title" == 'php-fpm: pool '?* ]] || continue
+      pool="${title#php-fpm: pool }"
+      rss="$(awk '$1 == "VmRSS:" && $2 ~ /^[0-9]+$/ {print $2; exit}' "${PROC_ROOT:-/proc}/$pid/status" 2>/dev/null)" || continue
+      [[ "$rss" =~ ^[1-9][0-9]*$ ]] || continue
+      samples["$pool"]=$(( ${samples[$pool]:-0} + rss * 1024 ))
+      count["$pool"]=$(( ${count[$pool]:-0} + 1 ))
+    done < <(host_resource_policy_pids "$main")
+  fi
+  if [ -r "$dir/php.ini" ]; then
+    ini_limit="$(awk '/^[[:space:]]*memory_limit[[:space:]]*=/ {
+      sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:];#].*$/, ""); value=$0
+    } END {print value}' "$dir/php.ini")"
+  fi
+  while IFS=$'\t' read -r children pool limit; do
+    workers="${count[$pool]:-0}"
+    if [ "$workers" -gt 0 ]; then
+      worker=$(( (${samples[$pool]} + workers - 1) / workers ))
+    else
+      worker="$(host_resource_policy_php_size "${limit:-$ini_limit}")" || worker=134217728
+    fi
+    total=$((total + children * worker))
+  done < <(host_resource_policy_fpm_pools "${configs[@]}")
+  [ "$total" -gt 0 ] || return 1
+  printf '%s\n' "$total"
+}
+
+host_resource_policy_mib_bytes() {
+  if [ -z "$1" ]; then
+    printf '%s\n' "$2"
+    return 0
+  fi
+  if ! [[ "$1" =~ ^[0-9]{1,9}$ ]]; then
+    echo 'Invalid host memory reservation (expected MiB)' >&2
+    return 1
+  fi
+  printf '%s\n' "$((10#$1 * 1048576))"
+}
+
+# Conservative co-tenant allowances plus OS/daemon headroom. DB/cache aliases
+# count once. Never reserve less than a service's live cgroup usage.
 host_resource_policy_reserved_bytes() {
-  local ram="$1" unit class current reserve total=0 seen=' '
+  local ram="$1" unit class current reserve total seen=' ' headroom
+  headroom=$((ram * 8 / 100 > 1073741824 ? ram * 8 / 100 : 1073741824))
+  total="$(host_resource_policy_mib_bytes "${HOST_OS_RESERVED_MB:-}" "$headroom")" || return $?
   while IFS= read -r unit; do
     case "$unit" in
-      mariadb.service|mysql.service|mysqld.service) class=db; reserve="${HOST_DB_RESERVED_MB:-$((ram * 25 / 100 / 1048576))}" ;;
-      redis*.service|valkey*.service) class=cache; reserve="${HOST_CACHE_RESERVED_MB:-$((ram * 10 / 100 / 1048576))}" ;;
-      *) class="$unit"; reserve="${HOST_FPM_RESERVED_MB:-$((ram * 20 / 100 / 1048576))}" ;;
+      mariadb.service|mysql.service|mysqld.service) class=db ;;
+      redis*.service|valkey*.service) class=cache ;;
+      *) class="$unit" ;;
     esac
     [[ "$seen" != *" $class "* ]] || continue
     seen+="$class "
-    if ! [[ "$reserve" =~ ^[0-9]+$ ]]; then
-      echo 'Invalid host service memory reservation (expected MiB)' >&2
-      return 1
-    fi
-    reserve=$((10#$reserve * 1048576))
+    case "$class" in
+      db) reserve="$(host_resource_policy_mib_bytes "${HOST_DB_RESERVED_MB:-}" "$((ram * 25 / 100))")" || return $? ;;
+      cache) reserve="$(host_resource_policy_mib_bytes "${HOST_CACHE_RESERVED_MB:-}" "$((ram * 10 / 100))")" || return $? ;;
+      *)
+        if [ -n "${HOST_FPM_RESERVED_MB:-}" ]; then
+          reserve="$(host_resource_policy_mib_bytes "$HOST_FPM_RESERVED_MB")" || return $?
+        else
+          # Retain the legacy allowance for nonstandard/missing pool configs.
+          reserve="$(host_resource_policy_fpm_bytes "$unit")" || reserve=$((ram * 20 / 100))
+        fi ;;
+    esac
     current="$(systemctl show "$unit" --property=MemoryCurrent --value 2>/dev/null)" || current=0
     if [[ "$current" =~ ^[0-9]+$ ]] && [ "$current" != 18446744073709551615 ] && [ "$current" -gt "$reserve" ]; then
       reserve="$current"
@@ -134,7 +274,7 @@ host_resource_policy_reserved_bytes() {
   echo "$total"
 }
 
-# warn() belongs to the verifier; keeping probes here makes them testable with
+# warn() and fail() belong to the verifier; these probes are testable with
 # synthetic procfs and systemctl, without touching running data services.
 host_resource_policy_verify() {
   [ "${PLATFORM:-linux}" != mac ] || return 0
@@ -152,15 +292,14 @@ host_resource_policy_verify() {
       fi
     done < <(host_resource_policy_pids "$main")
   done < <(host_resource_policy_services)
-  ram="$(awk '/^MemTotal:/ {printf "%.0f", $2 * 1024}' "${PROC_ROOT:-/proc}/meminfo" 2>/dev/null)"
-  [[ "$ram" =~ ^[1-9][0-9]*$ ]] || return 0
+  ram="$(host_resource_policy_memtotal)" || return 0
   reserved="$(host_resource_policy_reserved_bytes "$ram")" || { warn 'Invalid host memory reservations'; return 0; }
   ceiling="$(systemctl show wp-coding-agents.slice --property=MemoryMax --value 2>/dev/null)" || ceiling=infinity
   case "$ceiling" in
     ''|infinity|0|18446744073709551615) warn 'Combined agent slice has no effective memory ceiling; run upgrade.sh' ;;
     *)
       if [[ "$ceiling" =~ ^[0-9]+$ ]] && [ "$ceiling" -gt "$((ram - reserved))" ]; then
-        warn "Combined agent ceiling ($ceiling bytes) exceeds RAM minus reserved service memory ($((ram - reserved)) bytes)"
+        fail "Combined agent ceiling ($ceiling bytes) plus host reservations ($reserved bytes, including OS headroom) exceeds MemTotal ($ram bytes)"
       fi ;;
   esac
 }
