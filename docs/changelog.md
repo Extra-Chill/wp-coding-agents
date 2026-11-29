@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.11.78] - 2026-11-29
+
+### Fixed
+- preserve live Cook workers across restarts
+
 ## [3.11.77] - 2026-11-29
 
 ### Changed
