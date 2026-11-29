@@ -500,7 +500,7 @@ _report_systemd_unit_health() {
   esac
 }
 
-# _smart_update_systemd_unit <unit_file> <new_unit> [<label>]
+# _smart_update_systemd_unit <unit_file> <new_unit> [<label>] [<restart_note>]
 #
 # Diff + write + daemon-reload a single systemd unit. Records the change in
 # the caller's UPDATED_ITEMS array. NEVER restarts the unit — operator does
@@ -541,7 +541,7 @@ _smart_update_systemd_unit() {
   diff -u "${unit_file}.backup.$TIMESTAMP" "$unit_file" 2>/dev/null | _redact_secret_diff | head -30 | sed 's/^/    /' || true
   systemctl daemon-reload
   log "  systemctl daemon-reload complete"
-  log "  NOTE: $label NOT restarted — run the restart command in the summary when ready"
+  log "  NOTE: ${4:-$label NOT restarted — run the restart command in the summary when ready}"
   UPDATED_ITEMS+=("$label (daemon-reloaded, not restarted)")
 }
 

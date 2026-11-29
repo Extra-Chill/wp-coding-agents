@@ -1,6 +1,6 @@
 #!/bin/bash
-# Supervised Homeboy daemon unit (#659): rendering, applicability, adoption of
-# an unsupervised daemon, and binary convergence that never interrupts work.
+# Supervised Homeboy daemon and delegated job tree (#659, #911): rendering,
+# applicability, unsupervised adoption, and restart-safe reconciliation.
 set -eu
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -35,6 +35,10 @@ HOMEBOY_DAEMON_SYSTEMD_DIR="$TMP/systemd"
 WP_CODING_AGENTS_HOMEBOY_MANAGED_BIN="$TMP/prefix/wp-coding-agents/bin/homeboy"
 mkdir -p "$SERVICE_HOME" "$HOMEBOY_DAEMON_SYSTEMD_DIR" "$(dirname "$WP_CODING_AGENTS_HOMEBOY_MANAGED_BIN")"
 
+homeboy_daemon_service_applicable && fail "unit applies before the managed binary exists"
+printf '#!/bin/sh\n' > "$WP_CODING_AGENTS_HOMEBOY_MANAGED_BIN"
+chmod +x "$WP_CODING_AGENTS_HOMEBOY_MANAGED_BIN"
+
 # --- Rendering ---------------------------------------------------------------
 bridge_load roadie
 ROADIE_SYSTEM_PREFIX="$TMP/roadie-prefix"
@@ -50,7 +54,9 @@ unit_parses_without_assignment_warnings() {
   command -v systemd-analyze >/dev/null 2>&1 || return 0
   local out
   printf '%s\n' "$1" > "$TMP/verify/homeboy-daemon.service"
-  out="$(systemd-analyze verify "$TMP/verify/homeboy-daemon.service" 2>&1 || true)"
+  homeboy_daemon_render_systemd_jobs_service > "$TMP/verify/homeboy-daemon-jobs.service"
+  out="$(systemd-analyze verify "$TMP/verify/homeboy-daemon.service" "$TMP/verify/homeboy-daemon-jobs.service" 2>&1)" \
+    || fail "systemd rejected the daemon or job-tree unit: $out"
   case "$out" in *"Invalid environment assignment"*) fail "systemd rejects the rendered environment: $out" ;; esac
 }
 unit="$(homeboy_daemon_render_systemd_service)"
@@ -75,6 +81,22 @@ grep -qx "ExecStart=$WP_CODING_AGENTS_HOMEBOY_MANAGED_BIN daemon serve" <<< "$un
 grep -qx "Restart=always" <<< "$unit" || fail "unit is not always restarted"
 grep -qx "StartLimitIntervalSec=0" <<< "$unit" || fail "unit can give up while another daemon owns the lock"
 grep -qx "WantedBy=multi-user.target" <<< "$unit" || fail "unit is not enabled at boot"
+grep -Fxq 'KillMode=process' <<< "$unit" || fail "daemon stop does not target only the main process"
+! grep -Fq 'control-group' <<< "$unit" || fail "daemon unit still kills its cgroup"
+grep -Fxq 'Environment=HOMEBOY_JOB_CGROUP_UNIT=homeboy-daemon-jobs.service' <<< "$unit" || fail "daemon does not use the job tree"
+for directive in Wants After; do
+  grep -Eq "^$directive=(.* )?homeboy-daemon-jobs\.service( |$)" <<< "$unit" || fail "missing $directive on the job tree"
+done
+! grep -Eq '^(Requires|BindsTo|PartOf)=.*homeboy-daemon-jobs' <<< "$unit" || fail "daemon uses a hard job-tree dependency"
+jobs_unit="$(homeboy_daemon_render_systemd_jobs_service)"
+for line in 'Type=exec' 'ExecStart=/bin/sleep infinity' 'Restart=always' 'Delegate=yes' 'DelegateSubgroup=holder' 'WantedBy=multi-user.target'; do
+  grep -Fxq "$line" <<< "$jobs_unit" || fail "job-tree unit is missing $line"
+done
+! grep -Eq '^(Requires|BindsTo|PartOf)=.*homeboy-daemon\.service' <<< "$jobs_unit" || fail "job tree is tied to the daemon lifecycle"
+for directive in User Slice; do
+  expected="$(grep "^$directive=" <<< "$unit")" || fail "daemon unit is missing $directive"
+  grep -Fxq "$expected" <<< "$jobs_unit" || fail "job tree does not share the daemon's $directive"
+done
 case "$unit" in *roadie*|*kimaki*) fail "daemon unit names a chat bridge" ;; esac
 grep -q "HOMEBOY_DATA_DIR" <<< "$unit" && fail "unit sets HOMEBOY_DATA_DIR without a workspace root"
 unit="$(HOMEBOY_DATA_DIR=/srv/workspace/.homeboy homeboy_daemon_render_systemd_service)"
@@ -83,9 +105,6 @@ unit="$(AGENT_TMPDIR=/srv/workspace/.tmp homeboy_daemon_render_systemd_service)"
 grep -Fqx "Environment=\"TMPDIR=/srv/workspace/.tmp\"" <<< "$unit" || fail "unit does not put agent scratch on the workspace volume"
 
 # --- Applicability -------------------------------------------------------------
-homeboy_daemon_service_applicable && fail "unit applies before the managed binary exists"
-printf '#!/bin/sh\n' > "$WP_CODING_AGENTS_HOMEBOY_MANAGED_BIN"
-chmod +x "$WP_CODING_AGENTS_HOMEBOY_MANAGED_BIN"
 homeboy_daemon_service_applicable || fail "unit does not apply to a managed VPS install"
 LOCAL_MODE=true homeboy_daemon_service_applicable && fail "unit applies to a local install"
 EXTERNAL_WORDPRESS=true homeboy_daemon_service_applicable && fail "unit applies to external WordPress"
@@ -135,15 +154,30 @@ reset() {
   FAKE_RUNNING=true FAKE_FRESH=true FAKE_JOBS=0 FAKE_DAEMON_PID=4242 FAKE_UNIT_ACTIVE=false FAKE_UNIT_PID=0
 }
 
-# --- Fresh install: an idle unsupervised daemon is handed over -----------------
+unit_path="$(homeboy_daemon_unit_path)"
+jobs_path="$(homeboy_daemon_jobs_unit_path)"
+
+# --- Fresh install: start the holder before handing over the daemon ------------
 reset
+DRY_RUN=true homeboy_daemon_service_reconcile >/dev/null
+[ ! -e "$unit_path" ] && [ ! -e "$jobs_path" ] || fail "dry run wrote unit files"
+[ ! -s "$SYSTEMCTL_LOG" ] && [ -z "$STOPPED" ] || fail "dry run changed service state"
 homeboy_daemon_service_reconcile
-[ -f "$HOMEBOY_DAEMON_SYSTEMD_DIR/homeboy-daemon.service" ] || fail "unit file was not written"
+homeboy_daemon_service_verify || fail "both unit files were not written"
 [ "$STOPPED" = "daemon stop;" ] || fail "idle unsupervised daemon was not stopped for adoption (got '$STOPPED')"
-grep -qx "enable --now homeboy-daemon.service" "$SYSTEMCTL_LOG" || fail "unit was not enabled and started"
+expected_starts=$'enable --now homeboy-daemon-jobs.service\nenable --now homeboy-daemon.service'
+[ "$(grep '^enable --now ' "$SYSTEMCTL_LOG")" = "$expected_starts" ] || fail "job tree was not enabled and started before the daemon"
+
+# --- Missing job-tree file is detected and repaired without restarting ---------
+reset; FAKE_UNIT_ACTIVE=true FAKE_UNIT_PID=4242
+rm "$jobs_path"
+! homeboy_daemon_service_verify || fail "verify passed without the job-tree unit"
+homeboy_daemon_service_reconcile
+homeboy_daemon_service_verify || fail "reconcile did not restore the missing job-tree unit"
+! grep -q '^restart ' "$SYSTEMCTL_LOG" || fail "repair restarted a unit"
 
 # --- A busy unsupervised daemon is never stopped --------------------------------
-rm -f "$HOMEBOY_DAEMON_SYSTEMD_DIR/homeboy-daemon.service"
+rm "$unit_path"
 reset; FAKE_JOBS=1
 homeboy_daemon_service_reconcile
 [ -z "$STOPPED" ] || fail "busy unsupervised daemon was stopped"
@@ -156,19 +190,33 @@ homeboy_daemon_service_reconcile
 grep -q "^restart" "$SYSTEMCTL_LOG" && fail "fresh supervised daemon was restarted"
 [ -z "$STOPPED" ] || fail "supervised daemon was stopped"
 
-# --- Upgrade from the old PATH: re-render, reload, restart, then no-op ----------
-reset; FAKE_UNIT_ACTIVE=true FAKE_UNIT_PID=4242
-unit_path="$(homeboy_daemon_unit_path)"
+# --- Job-tree definition changes: reload while leaving the active units alone --
+reset; FAKE_UNIT_ACTIVE=true FAKE_UNIT_PID=4242 FAKE_JOBS=2
+printf '\n# stale job-tree unit\n' >> "$jobs_path"
+DRY_RUN=true homeboy_daemon_service_reconcile >/dev/null
+grep -Fxq '# stale job-tree unit' "$jobs_path" || fail "dry run rewrote the job-tree unit"
+! grep -Eq '^(daemon-reload|enable|start|restart)' "$SYSTEMCTL_LOG" || fail "dry run changed service state"
+homeboy_daemon_service_reconcile
+! grep -Fxq '# stale job-tree unit' "$jobs_path" || fail "job-tree unit was not updated"
+grep -Fxq 'daemon-reload' "$SYSTEMCTL_LOG" || fail "job-tree update did not reload systemd"
+! grep -q '^restart ' "$SYSTEMCTL_LOG" || fail "job-tree update restarted a unit"
+
+# --- Roll out the job tree to a busy legacy daemon, then reconcile again -------
+reset; FAKE_UNIT_ACTIVE=true FAKE_UNIT_PID=4242 FAKE_JOBS=2
+rm "$jobs_path"
 python3 - "$unit_path" "$TMP/prefix/wp-coding-agents/bin:/usr/local/bin:/usr/bin:/bin" <<'PY'
 import pathlib, sys
 path = pathlib.Path(sys.argv[1])
 lines = path.read_text().splitlines()
+lines = [line.replace(' homeboy-daemon-jobs.service', '').replace('KillMode=process', 'KillMode=control-group')
+         for line in lines if not line.startswith('Environment=HOMEBOY_JOB_CGROUP_UNIT=')]
 path.write_text('\n'.join('Environment="PATH=' + sys.argv[2] + '"' if line.startswith('Environment="PATH=') else line for line in lines) + '\n')
 PY
 homeboy_daemon_service_reconcile
 grep -Fqx "Environment=\"PATH=$TMP/prefix/wp-coding-agents/bin:$SERVICE_HOME/.local/bin:$SERVICE_HOME/.local/share/pnpm:$SERVICE_HOME/.bun/bin:$TMP/node-bin:/usr/local/bin:/usr/bin:/bin\"" "$unit_path" || fail "upgrade did not replace the legacy PATH"
 grep -qx "daemon-reload" "$SYSTEMCTL_LOG" || fail "PATH upgrade did not reload systemd"
-grep -qx "restart homeboy-daemon.service" "$SYSTEMCTL_LOG" || fail "PATH upgrade did not restart the idle daemon"
+expected_rollout=$'enable --now homeboy-daemon-jobs.service\nrestart homeboy-daemon.service'
+[ "$(grep -E '^(enable --now|restart) ' "$SYSTEMCTL_LOG")" = "$expected_rollout" ] || fail "legacy upgrade did not start the job tree before restarting only the daemon"
 reset; FAKE_UNIT_ACTIVE=true FAKE_UNIT_PID=4242
 homeboy_daemon_service_reconcile
 grep -qE '^(restart|daemon-reload)' "$SYSTEMCTL_LOG" && fail "unchanged PATH upgrade was not a no-op"
@@ -178,11 +226,10 @@ reset; FAKE_UNIT_ACTIVE=true FAKE_UNIT_PID=4242 FAKE_FRESH=false
 homeboy_daemon_service_reconcile
 grep -qx "restart homeboy-daemon.service" "$SYSTEMCTL_LOG" || fail "idle stale daemon was not restarted"
 
-# --- Supervised, replaced binary, busy: left serving its jobs -------------------
+# --- Supervised, replaced binary, busy: restarted for re-adoption --------------
 reset; FAKE_UNIT_ACTIVE=true FAKE_UNIT_PID=4242 FAKE_FRESH=false FAKE_JOBS=2
 homeboy_daemon_service_reconcile
-grep -q "^restart" "$SYSTEMCTL_LOG" && fail "busy stale daemon was restarted under in-flight work"
-case "$LOGGED" in *"jobs in flight"*) : ;; *) fail "deferred restart was not reported" ;; esac
+[ "$(grep '^restart ' "$SYSTEMCTL_LOG")" = 'restart homeboy-daemon.service' ] || fail "binary upgrade did not restart only the busy daemon"
 
 # --- Unknown daemon status is treated as busy -----------------------------------
 reset

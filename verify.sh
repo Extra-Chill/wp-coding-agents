@@ -285,12 +285,17 @@ UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 UNITS_CHECKED=0
 NON_ROOT_SERVICE=false
 host_resource_policy_verify
-for unit in "$UNIT_DIR"/roadie*.service "$UNIT_DIR"/datamachine-worker.service "$UNIT_DIR"/homeboy-daemon.service; do
+for unit in "$UNIT_DIR"/roadie*.service "$UNIT_DIR"/datamachine-worker.service \
+    "$UNIT_DIR"/homeboy-daemon.service "$UNIT_DIR"/homeboy-daemon-jobs.service; do
   [ -f "$unit" ] || continue
   UNITS_CHECKED=$((UNITS_CHECKED + 1))
   name="$(basename "$unit")"
   if [ "$(systemctl show "$name" --property=Slice --value 2>/dev/null)" != wp-coding-agents.slice ]; then
-    warn "$name is outside the combined agent memory budget; run upgrade.sh and restart the unit"
+    if [ "$name" = homeboy-daemon-jobs.service ]; then
+      warn "$name is outside the combined agent memory budget; run upgrade.sh and let the job tree pick up changes on its next start"
+    else
+      warn "$name is outside the combined agent memory budget; run upgrade.sh and restart the unit"
+    fi
   fi
   u_user="$(awk -F= '/^User=/ {print $2; exit}' "$unit")"
   [ -n "$u_user" ] || continue

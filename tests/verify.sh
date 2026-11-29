@@ -157,6 +157,13 @@ done
 rm "$TMP/units/homeboy-daemon.service"
 
 echo ""
+echo "verify: delegated Homeboy job tree (#911)"
+printf '[Service]\nUser=pi\n' > "$TMP/units/homeboy-daemon-jobs.service"
+OUT="$(run_verify)"
+assert_contains "$OUT" 'homeboy-daemon-jobs.service declares no HOME' "includes the job tree in service identity checks"
+rm "$TMP/units/homeboy-daemon-jobs.service"
+
+echo ""
 echo "verify: Composer version health (#917)"
 mkdir -p "$TMP/composer"
 touch "$TMP/composer/composer.phar"

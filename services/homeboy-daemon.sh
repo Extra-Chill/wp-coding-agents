@@ -15,8 +15,10 @@
 # into the unit rather than racing it.
 
 homeboy_daemon_unit_name() { echo "homeboy-daemon.service"; }
+homeboy_daemon_jobs_unit_name() { echo "homeboy-daemon-jobs.service"; }
 homeboy_daemon_systemd_dir() { printf '%s' "${HOMEBOY_DAEMON_SYSTEMD_DIR:-/etc/systemd/system}"; }
 homeboy_daemon_unit_path() { printf '%s/%s' "$(homeboy_daemon_systemd_dir)" "$(homeboy_daemon_unit_name)"; }
+homeboy_daemon_jobs_unit_path() { printf '%s/%s' "$(homeboy_daemon_systemd_dir)" "$(homeboy_daemon_jobs_unit_name)"; }
 
 # The unit only applies where wp-coding-agents owns a service-owned Homeboy
 # binary under systemd: managed VPS installs, not local or external-WordPress
@@ -28,9 +30,31 @@ homeboy_daemon_service_applicable() {
   [ -x "$(homeboy_service_bin)" ] || return 1
 }
 
-homeboy_daemon_render_systemd_service() {
+homeboy_daemon_render_systemd_jobs_service() {
   local resource_policy
-  resource_policy="$(agent_systemd_resource_policy)" || return $?
+  resource_policy="${1-$(agent_systemd_resource_policy)}" || return $?
+  cat <<EOF
+[Unit]
+Description=Homeboy daemon job cgroups (wp-coding-agents)
+
+[Service]
+$resource_policy
+Type=exec
+User=$SERVICE_USER
+ExecStart=/bin/sleep infinity
+Restart=always
+Delegate=yes
+DelegateSubgroup=holder
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+homeboy_daemon_render_systemd_service() {
+  local resource_policy jobs_unit
+  resource_policy="${1-$(agent_systemd_resource_policy)}" || return $?
+  jobs_unit="$(homeboy_daemon_jobs_unit_name)"
   local bin sender sender_env sender_dir path
   bin="$(homeboy_service_bin)"
   sender=""
@@ -51,8 +75,8 @@ homeboy_daemon_render_systemd_service() {
   cat <<EOF
 [Unit]
 Description=Homeboy daemon (wp-coding-agents)
-After=network-online.target
-Wants=network-online.target
+After=network-online.target $jobs_unit
+Wants=network-online.target $jobs_unit
 # Keep retrying while another launcher still owns the daemon lock.
 StartLimitIntervalSec=0
 
@@ -63,14 +87,15 @@ User=$SERVICE_USER
 WorkingDirectory=$SERVICE_HOME
 Environment=$(systemd_quote "HOME=$SERVICE_HOME")$(homeboy_data_dir_systemd_env)
 Environment=$(systemd_quote "PATH=$path")
+Environment=HOMEBOY_JOB_CGROUP_UNIT=$jobs_unit
 ${sender:+Environment=$(systemd_quote "HOMEBOY_SESSION_SEND_COMMAND=$sender")
 }${sender_env:+$sender_env
 }
 ExecStart=$bin daemon serve
 Restart=always
 RestartSec=10
-# Workloads the daemon runs are its children; stopping the daemon stops them.
-KillMode=control-group
+# Workloads outlive a daemon restart and the successor re-adopts them.
+KillMode=process
 TimeoutStopSec=60
 
 [Install]
@@ -117,8 +142,8 @@ else:
 ' "$field"
 }
 
-# True when no daemon job is in flight, so stopping or restarting the daemon
-# cannot interrupt work. Unknown status is treated as busy.
+# Check for in-flight work before migrating the data store or stopping an
+# unsupervised daemon. Unknown status is treated as busy.
 homeboy_daemon_idle() {
   [ "$(_homeboy_daemon_status_field active_jobs)" = 0 ]
 }
@@ -155,18 +180,12 @@ homeboy_daemon_adopt_unsupervised() {
   fi
 }
 
-# After the Homeboy binary changes, restart the supervised daemon onto it, but
-# never under in-flight work. A busy daemon keeps serving its jobs; the next
-# upgrade, or `systemctl restart homeboy-daemon`, converges it.
+# Restart onto the new binary so the successor can re-adopt in-flight work.
 homeboy_daemon_converge_binary() {
   _homeboy_daemon_owned_by_unit || return 0
   [ "$(_homeboy_daemon_status_field fresh)" = false ] || return 0
-  if homeboy_daemon_idle; then
-    log "  Homeboy daemon: restarting onto the installed binary"
-    systemctl restart "$(homeboy_daemon_unit_name)"
-  else
-    warn "  Homeboy daemon: running a replaced binary with jobs in flight; restart homeboy-daemon.service once idle"
-  fi
+  log "  Homeboy daemon: restarting onto the installed binary"
+  systemctl restart "$(homeboy_daemon_unit_name)"
 }
 
 # Move Homeboy's data root from the service user's home onto HOMEBOY_DATA_DIR
@@ -234,43 +253,61 @@ homeboy_data_dir_migrate() {
 
 homeboy_daemon_service_reconcile() {
   homeboy_daemon_service_applicable || return 0
-  local unit unit_path rendered changed=false
+  local unit unit_path jobs_unit jobs_path resource_policy rendered jobs_rendered
+  local changed=false new_unit=false new_jobs_unit=false
   unit="$(homeboy_daemon_unit_name)"
   unit_path="$(homeboy_daemon_unit_path)"
+  jobs_unit="$(homeboy_daemon_jobs_unit_name)"
+  jobs_path="$(homeboy_daemon_jobs_unit_path)"
+  # Homeboy resolves the job-tree unit as a sibling of the daemon's cgroup.
+  resource_policy="$(agent_systemd_resource_policy)" || return $?
+  rendered="$(homeboy_daemon_render_systemd_service "$resource_policy")" || return $?
+  jobs_rendered="$(homeboy_daemon_render_systemd_jobs_service "$resource_policy")" || return $?
 
-  if [ ! -f "$unit_path" ]; then
-    write_file "$unit_path" "$(homeboy_daemon_render_systemd_service)"
-    [ "${DRY_RUN:-false}" = true ] && return 0
-    systemctl daemon-reload
+  if [ -f "$jobs_path" ]; then
+    # Reload the definition without restarting the job tree. Delegate= and
+    # DelegateSubgroup= changes take effect on its next natural start.
+    _smart_update_systemd_unit "$jobs_path" "$jobs_rendered" "$jobs_unit" \
+      "$jobs_unit left running to preserve jobs; startup settings apply on its next start" || return $?
+  else
+    write_file "$jobs_path" "$jobs_rendered" || return $?
+    new_jobs_unit=true
+  fi
+
+  if [ -f "$unit_path" ]; then
+    cmp -s <(printf '%s\n' "$rendered") "$unit_path" || changed=true
+    _smart_update_systemd_unit "$unit_path" "$rendered" "$unit" || return $?
+  else
+    write_file "$unit_path" "$rendered" || return $?
+    new_unit=true
+  fi
+
+  [ "${DRY_RUN:-false}" = true ] && return 0
+  if [ "$new_jobs_unit" = true ] || [ "$new_unit" = true ]; then
+    systemctl daemon-reload || return $?
+  fi
+  # Starting an already-active unit is a no-op and leaves its jobs alone.
+  systemctl enable --now "$jobs_unit" || return $?
+  if [ "$new_unit" = true ]; then
     homeboy_daemon_adopt_unsupervised
-    systemctl enable --now "$unit"
+    systemctl enable --now "$unit" || return $?
     log "Homeboy daemon: supervised by $unit"
     return 0
   fi
 
-  rendered="$(homeboy_daemon_render_systemd_service)"
-  cmp -s <(printf '%s\n' "$rendered") "$unit_path" || changed=true
-  _smart_update_systemd_unit "$unit_path" "$rendered" "$unit"
-  [ "${DRY_RUN:-false}" = true ] && return 0
   systemctl enable "$unit" >/dev/null 2>&1 || true
   if ! systemctl is-active --quiet "$unit"; then
     homeboy_daemon_adopt_unsupervised
     systemctl start "$unit"
-    return 0
+  elif [ "$changed" = true ]; then
+    log "  Homeboy daemon: restarting onto the updated unit"
+    systemctl restart "$unit"
+  else
+    homeboy_daemon_converge_binary
   fi
-  if [ "$changed" = true ]; then
-    if homeboy_daemon_idle; then
-      log "  Homeboy daemon: restarting idle daemon onto the updated unit"
-      systemctl restart "$unit"
-    else
-      warn "  Homeboy daemon: updated unit will take effect after restart; daemon has jobs in flight"
-    fi
-    return 0
-  fi
-  homeboy_daemon_converge_binary
 }
 
 homeboy_daemon_service_verify() {
   homeboy_daemon_service_applicable || return 0
-  [ -f "$(homeboy_daemon_unit_path)" ]
+  [ -f "$(homeboy_daemon_unit_path)" ] && [ -f "$(homeboy_daemon_jobs_unit_path)" ]
 }

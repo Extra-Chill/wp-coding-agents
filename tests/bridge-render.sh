@@ -360,11 +360,12 @@ done
 if command -v systemd-analyze >/dev/null 2>&1; then
   (
     homeboy_service_bin() { printf '/bin/true'; }
+    homeboy_daemon_render_systemd_jobs_service > "$TMPDIR_NEW/homeboy-daemon-jobs.service"
     for scratch_dir in "$TMPDIR_NEW/scratch" "$TMPDIR_NEW/scratch with spaces"; do
       mkdir -p "$scratch_dir"
       export AGENT_TMPDIR="$scratch_dir"
       homeboy_daemon_render_systemd_service > "$TMPDIR_NEW/homeboy-daemon.service"
-      if ! systemd-analyze verify "$TMPDIR_NEW/homeboy-daemon.service" > "$TMPDIR_NEW/verify.log" 2>&1; then
+      if ! systemd-analyze verify "$TMPDIR_NEW/homeboy-daemon.service" "$TMPDIR_NEW/homeboy-daemon-jobs.service" > "$TMPDIR_NEW/verify.log" 2>&1; then
         cat "$TMPDIR_NEW/verify.log"
         echo "FAIL: systemd rejected rendered homeboy-daemon unit"
         exit 1

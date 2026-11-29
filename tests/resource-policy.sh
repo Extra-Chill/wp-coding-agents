@@ -36,14 +36,15 @@ _service_path_value() { echo /usr/local/bin:/usr/bin:/bin; }
 _resolve_node_bin_dir() { :; }
 _datamachine_worker_command() { echo 'wp datamachine worker run --once'; }
 homeboy_daemon_render_systemd_service > "$tmp/daemon"
+homeboy_daemon_render_systemd_jobs_service > "$tmp/daemon-jobs"
 datamachine_worker_render_systemd_service > "$tmp/worker"
-for rendered in daemon worker; do
+for rendered in daemon daemon-jobs worker; do
   assert_contains "$tmp/$rendered" 'Slice=wp-coding-agents.slice'
   if grep -q '^MemoryMax=' "$tmp/$rendered"; then exit 1; fi
 done
 # Check all templates retain the shared rendering call.
 for template in bridges/roadie.sh services/homeboy-daemon.sh services/datamachine-worker.sh; do
-  assert_contains "$ROOT/$template" 'resource_policy="$(agent_systemd_resource_policy)"'
+  assert_contains "$ROOT/$template" '$(agent_systemd_resource_policy)'
   assert_contains "$ROOT/$template" '$resource_policy'
 done
 services=$'mariadb.service enabled\nmysql.service alias\nphp8.4-fpm.service enabled\nredis-server.service enabled\nredis.service alias\nvalkey.service enabled\nvalkey-server.service enabled\nssh.service enabled'
