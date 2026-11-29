@@ -9,6 +9,6 @@ guidance_render() {
   cat <<'MD'
 ## Agent scratch
 Scratch files, ad-hoc clones, and build output live under `$TMPDIR`, the bind-mounted `/tmp` inside systemd services, and are reclaimed after the configured age.
-Ad-hoc Cargo builds use `CARGO_TARGET_DIR` under `$TMPDIR`. Long-lived work belongs in a Homeboy worktree.
+Long-lived work belongs in a Homeboy worktree.
 MD
 }

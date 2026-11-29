@@ -205,14 +205,15 @@ source "$ROOT_DIR/guidance/_dispatch.sh"
 AGENT_TMPDIR=/srv/workspace/.tmp
 scratch="$(guidance_call agent-scratch render)"
 grep -Fq '$TMPDIR' <<< "$scratch" || error "scratch guidance omitted TMPDIR"
-grep -Fq 'CARGO_TARGET_DIR' <<< "$scratch" || error "scratch guidance omitted Cargo output"
+grep -Fq 'build output live under `$TMPDIR`' <<< "$scratch" || error "scratch guidance omitted build output placement"
+grep -Fq 'Long-lived work belongs in a Homeboy worktree.' <<< "$scratch" || error "scratch guidance omitted worktree placement"
 guidance_call agent-scratch applies || error "configured scratch guidance did not apply"
 REGISTERED=""
 UNREGISTERED=""
 agents_md_guidance_register() { REGISTERED="$1:$5"; }
 agents_md_guidance_unregister() { UNREGISTERED="$1"; }
 guidance_sync_unit agent-scratch
-[[ "$REGISTERED" == agent-scratch:*CARGO_TARGET_DIR* ]] || error "scratch guidance was not registered"
+[ "$REGISTERED" = "agent-scratch:$scratch" ] || error "scratch guidance was not registered"
 AGENT_TMPDIR= guidance_sync_unit agent-scratch
 [ "$UNREGISTERED" = agent-scratch ] || error "unconfigured scratch guidance was not unregistered"
 unset AGENT_TMPDIR
