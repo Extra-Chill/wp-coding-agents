@@ -408,6 +408,7 @@ initialize_roadie_overrides() {
   ROADIE_DATA_DIR_EXPLICIT=false
   ROADIE_LOCK_PORT_EXPLICIT=false
   ROADIE_POOL_URL_EXPLICIT=false
+  ROADIE_SEND_LISTEN_EXPLICIT=false
   ROADIE_PI_MODEL_EXPLICIT=false
   ROADIE_PI_TITLE_MODEL_EXPLICIT=false
   AGENT_SLUG_EXPLICIT=false
@@ -427,6 +428,10 @@ initialize_roadie_overrides() {
   ROADIE_POOL_URL="${ROADIE_POOL_URL:-}"
   if [ -n "$ROADIE_POOL_URL" ]; then
     ROADIE_POOL_URL_EXPLICIT=true
+  fi
+  ROADIE_SEND_LISTEN="${ROADIE_SEND_LISTEN:-}"
+  if [ -n "$ROADIE_SEND_LISTEN" ]; then
+    ROADIE_SEND_LISTEN_EXPLICIT=true
   fi
   ROADIE_PI_MODEL="${ROADIE_PI_MODEL:-}"
   if [ -n "$ROADIE_PI_MODEL" ]; then

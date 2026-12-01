@@ -336,6 +336,11 @@ while [[ $# -gt 0 ]]; do
       ROADIE_POOL_URL_EXPLICIT=true
       shift 2
       ;;
+    --roadie-send-listen)
+      ROADIE_SEND_LISTEN="$2"
+      ROADIE_SEND_LISTEN_EXPLICIT=true
+      shift 2
+      ;;
     --help|-h)
       SHOW_HELP=true
       shift
@@ -428,6 +433,12 @@ OPTIONS:
                      or <secrets>/pool-admin-key lets /credentials and /login
                      manage the host's accounts. Pass "local" to return to
                      the bot's own pool.
+  --roadie-send-listen <host>:<port>
+                     Serve a send-only listener (POST /roadie/send, GET
+                     /health; same send token) so a runner on another
+                     machine can deliver Homeboy notifications. IPv6 as
+                     [addr]:port. Kept from the existing unit or plist on
+                     re-render; unset renders no listener.
   --no-chat          Skip the chat bridge
   --chat <bridge>    Chat bridge to install. The only bridge is roadie (Discord),
                      installed by default for the pi runtime
@@ -614,6 +625,12 @@ detect_apply_source_mode_identity_default
 if [ "$INSTALL_CHAT" = true ] && [ "$CHAT_BRIDGE" = "roadie" ] && [ "$LOCAL_MODE" = false ]; then
   bridge_load roadie
   _roadie_resolve_instance
+fi
+# Fail fast on a malformed --roadie-send-listen before anything is installed
+# (systemd hosts already validated it while resolving the instance).
+if [ "$INSTALL_CHAT" = true ] && [ "$CHAT_BRIDGE" = "roadie" ] && [ -n "${ROADIE_SEND_LISTEN:-}" ]; then
+  bridge_load roadie
+  _roadie_validate_send_listen
 fi
 
 # Persist only declarative installation intent after environment and optional

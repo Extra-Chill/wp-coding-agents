@@ -353,6 +353,7 @@ operator-entrypoints/wp-coding-agents-setup/setup.md
 | `--roadie-unit <unit>` | Target a Roadie systemd instance, such as `roadie-example.service`. |
 | `--roadie-data-dir <path>` | Override that Roadie instance's state directory. |
 | `--roadie-lock-port <port>` | Override that Roadie instance's lock port. |
+| `--roadie-send-listen <host>:<port>` | Render `ROADIE_SEND_LISTEN` so Roadie serves a send-only listener (`POST /roadie/send`, `GET /health`, same send token) for runners on other machines. IPv6 as `[addr]:port`. Kept from the existing unit or plist on re-render; unset renders nothing. The setup summary prints the `HOMEBOY_SESSION_SEND_URL` and `HOMEBOY_SESSION_SEND_TOKEN_FILE` a remote runner uses. |
 | `--chat <bridge>` | Chat bridge: `roadie` (the only bridge). |
 | `--no-chat` | Skip chat bridge setup. |
 | `--with-homeboy` | Enable optional Homeboy project/lab integration when available. |
