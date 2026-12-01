@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.12.0] - 2026-12-01
+
+### Added
+- add --roadie-send-listen option preserved across re-render
+
+### Changed
+- Update homeboy to 0.513.0
+- Update @extrachill/roadie to 0.91.0
+
 ## [3.11.92] - 2026-12-01
 
 ### Changed
