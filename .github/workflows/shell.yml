@@ -310,6 +310,7 @@ jobs:
           - roadie-pi-backend
           - roadie-boot-smoke
           - roadie-remote-pool
+          - roadie-send-listen
           - roadie-retire-kimaki
           - self-upgrade
           - php-upgrade

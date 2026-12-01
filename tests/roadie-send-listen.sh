@@ -1,0 +1,171 @@
+#!/bin/bash
+# tests/roadie-send-listen.sh — --roadie-send-listen renders ROADIE_SEND_LISTEN
+# (Roadie's send-only listener, roadie v0.91.0) into the systemd unit and the
+# launchd plist, survives re-renders without the flag, renders nothing when
+# unset, and refuses malformed values naming the option (#942).
+# shellcheck disable=SC2034,SC2319 # fixture globals; check() reads the test status
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+FAIL=0
+PASS=0
+check() {
+  if [ "$1" -eq 0 ]; then echo "  ok   $2"; PASS=$((PASS + 1)); else echo "  FAIL $2"; FAIL=$((FAIL + 1)); fi
+}
+
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/common.sh"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/grants.sh"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/homeboy.sh"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/bridges/_dispatch.sh"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/bridges/roadie.sh"
+
+log() { :; }
+warn() { :; }
+error() { printf 'ERROR: %s\n' "$*" >> "$TMP/error.log"; return 1; }
+systemctl() { :; }
+launchctl() { :; }
+
+LISTEN="100.64.0.7:47130"
+SYSTEMD_UNIT_DIR="$TMP/systemd"
+mkdir -p "$SYSTEMD_UNIT_DIR" "$TMP/site" "$TMP/home/Library/LaunchAgents"
+
+unset ROADIE_UNIT ROADIE_DATA_DIR ROADIE_LOCK_PORT AGENT_SLUG ROADIE_POOL_URL ROADIE_SEND_LISTEN \
+  ROADIE_PI_MODEL ROADIE_PI_TITLE_MODEL ROADIE_CHANNELS_CONFIG HOMEBOY_DATA_DIR AGENT_TMPDIR
+initialize_roadie_overrides
+ROADIE_UNIT=roadie.service
+SITE_PATH="$TMP/site"
+SERVICE_USER="$(id -un)"
+SERVICE_HOME="$TMP/home"
+SERVICE_USER_FORCED=true
+LOCAL_MODE=false
+ROADIE_DATA_DIR="$TMP/home/.roadie"
+ROADIE_DATA_DIR_EXPLICIT=true
+ROADIE_SYSTEM_PREFIX="$TMP/roadie-prefix"
+ROADIE_SECRETS_ROOT="$TMP/secrets"
+ROADIE_CONFIG_DIR="$TMP/config"
+DRY_RUN=false
+TIMESTAMP="test"
+UPDATED_ITEMS=()
+PENDING_ITEMS=()
+WP_CMD=wp
+WP_CLI_TRANSPORT=(wp)
+IS_STUDIO=false
+ROADIE_PI_VERIFIED=none
+_roadie_select_pi() { ROADIE_PI_BIN=/fixture/pi; }
+ROADIE_BIN="$(roadie_bin)"
+UNIT="$SYSTEMD_UNIT_DIR/roadie.service"
+
+write_unit() {
+  cat > "$UNIT" <<EOF
+[Service]
+User=$SERVICE_USER
+WorkingDirectory=$TMP/site
+Environment=HOME=$TMP/home
+Environment=PATH=/usr/bin:/bin
+Environment=ROADIE_DATA_DIR=$TMP/home/.roadie
+Environment=DATAMACHINE_SITE_PATH=$TMP/site
+$1
+ExecStart=/usr/bin/roadie --data-dir $TMP/home/.roadie --auto-restart
+EOF
+}
+count() { grep -cFx "Environment=$1" "$UNIT"; }
+fresh_overrides() {
+  unset ROADIE_SEND_LISTEN
+  initialize_roadie_overrides
+  ROADIE_UNIT=roadie.service
+  ROADIE_DATA_DIR="$TMP/home/.roadie" ROADIE_DATA_DIR_EXPLICIT=true
+}
+
+echo "==> systemd: the option renders the env line"
+write_unit ""
+ROADIE_SEND_LISTEN="$LISTEN" ROADIE_SEND_LISTEN_EXPLICIT=true
+_roadie_resolve_instance
+[ "$ROADIE_SEND_LISTEN" = "$LISTEN" ]; check $? "explicit value wins over the unit"
+bridge_update_systemd >/dev/null 2>&1
+[ "$(count "ROADIE_SEND_LISTEN=$LISTEN")" -eq 1 ]; check $? "ROADIE_SEND_LISTEN rendered once"
+fresh_render="$(_roadie_template_env /usr/bin)"
+grep -qFx "Environment=ROADIE_SEND_LISTEN=$LISTEN" <<< "$fresh_render"; check $? "fresh install env block carries the line"
+
+echo "==> systemd: re-render without the option keeps the unit's value"
+fresh_overrides
+_roadie_resolve_instance
+[ "$ROADIE_SEND_LISTEN" = "$LISTEN" ]; check $? "instance resolution adopts ROADIE_SEND_LISTEN"
+bridge_update_systemd >/dev/null 2>&1
+[ "$(count "ROADIE_SEND_LISTEN=$LISTEN")" -eq 1 ]; check $? "value kept without the flag"
+cp "$UNIT" "$TMP/converged"
+bridge_update_systemd >/dev/null 2>&1
+cmp -s "$UNIT" "$TMP/converged"; check $? "re-runs are byte-identical"
+
+echo "==> systemd: a new explicit value replaces the old one"
+ROADIE_SEND_LISTEN="[fd7a:115c::1]:47131" ROADIE_SEND_LISTEN_EXPLICIT=true
+bridge_update_systemd >/dev/null 2>&1
+[ "$(grep -c '^Environment=ROADIE_SEND_LISTEN=' "$UNIT")" -eq 1 ]; check $? "exactly one line after override"
+[ "$(count "ROADIE_SEND_LISTEN=[fd7a:115c::1]:47131")" -eq 1 ]; check $? "IPv6 value rendered"
+
+echo "==> systemd: unset renders no line"
+write_unit ""
+fresh_overrides
+_roadie_resolve_instance
+[ -z "$ROADIE_SEND_LISTEN" ]; check $? "nothing adopted from a unit without it"
+bridge_update_systemd >/dev/null 2>&1
+! grep -q '^Environment=ROADIE_SEND_LISTEN=' "$UNIT"; check $? "no env line"
+! grep -q 'ROADIE_SEND_LISTEN' <<< "$(_roadie_template_env /usr/bin)"; check $? "fresh env block has no line"
+
+echo "==> launchd: the option renders, re-render keeps it, unset renders nothing"
+PLIST="$TMP/home/Library/LaunchAgents/com.wp.roadie.plist"
+ROADIE_SEND_LISTEN="$LISTEN" ROADIE_SEND_LISTEN_EXPLICIT=true
+bridge_render_launchd com.wp.roadie > "$PLIST"
+grep -A1 '<key>ROADIE_SEND_LISTEN</key>' "$PLIST" | grep -qF "<string>$LISTEN</string>"; check $? "plist carries ROADIE_SEND_LISTEN"
+if command -v plutil >/dev/null 2>&1; then
+  plutil -lint "$PLIST" >/dev/null; check $? "plist stays valid"
+fi
+fresh_overrides
+HOME="$TMP/home" bridge_update_launchd >/dev/null 2>&1
+[ "$ROADIE_SEND_LISTEN" = "$LISTEN" ]; check $? "plist value adopted without the flag"
+grep -A1 '<key>ROADIE_SEND_LISTEN</key>' "$PLIST" | grep -qF "<string>$LISTEN</string>"; check $? "plist re-render keeps the value"
+fresh_overrides
+ROADIE_SEND_LISTEN=""
+! bridge_render_launchd com.wp.roadie | grep -q 'ROADIE_SEND_LISTEN'; check $? "plist without the option has no key"
+
+echo "==> summary prints the remote sender settings"
+ROADIE_SEND_LISTEN="$LISTEN"
+summary="$(roadie_send_listen_summary)"
+grep -qF "HOMEBOY_SESSION_SEND_URL=http://$LISTEN/roadie/send" <<< "$summary"; check $? "send URL"
+grep -qF "HOMEBOY_SESSION_SEND_TOKEN_FILE=$(_roadie_send_token_file)" <<< "$summary"; check $? "send token file"
+ROADIE_SEND_LISTEN="[fd7a:115c::1]:47131"
+grep -qF "HOMEBOY_SESSION_SEND_URL=http://[fd7a:115c::1]:47131/roadie/send" <<< "$(roadie_send_listen_summary)"; check $? "IPv6 send URL"
+ROADIE_SEND_LISTEN=""
+[ -z "$(roadie_send_listen_summary)" ]; check $? "no summary without a listener"
+
+echo "==> invalid values fail naming the option"
+for bad in "nohost" ":47130" "host:" "host:0" "host:65536" "host:port" "fd7a::1:47130" "[]:47130" "[fd7a::1]" "bad host:1"; do
+  : > "$TMP/error.log"
+  ROADIE_SEND_LISTEN="$bad"
+  if ( _roadie_validate_send_listen ) >/dev/null 2>&1; then rc=1; else rc=0; fi
+  check "$rc" "rejects '$bad'"
+  grep -qF -- "--roadie-send-listen '$bad'" "$TMP/error.log"; check $? "error names the option for '$bad'"
+done
+for good in "127.0.0.1:1" "0.0.0.0:65535" "my-host.tailnet.ts.net:47130" "[::]:47130"; do
+  ROADIE_SEND_LISTEN="$good"
+  ( _roadie_validate_send_listen ) >/dev/null 2>&1; check $? "accepts '$good'"
+done
+: > "$TMP/error.log"
+write_unit ""
+ROADIE_SEND_LISTEN="host:99999" ROADIE_SEND_LISTEN_EXPLICIT=true
+( _roadie_resolve_instance ) >/dev/null 2>&1
+grep -qF -- "--roadie-send-listen" "$TMP/error.log"; check $? "instance resolution refuses an invalid value"
+
+echo
+if [ "$FAIL" -ne 0 ]; then
+  echo "FAIL: tests/roadie-send-listen.sh ($FAIL failed, $PASS passed)"
+  exit 1
+fi
+echo "PASS: tests/roadie-send-listen.sh ($PASS assertions)"

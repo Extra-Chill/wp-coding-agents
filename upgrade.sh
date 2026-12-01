@@ -173,6 +173,7 @@ while [[ $# -gt 0 ]]; do
     --roadie-data-dir) ROADIE_DATA_DIR="$2"; ROADIE_DATA_DIR_EXPLICIT=true; shift 2 ;;
     --roadie-lock-port) ROADIE_LOCK_PORT="$2"; ROADIE_LOCK_PORT_EXPLICIT=true; shift 2 ;;
     --roadie-pool-url) ROADIE_POOL_URL="$2"; ROADIE_POOL_URL_EXPLICIT=true; shift 2 ;;
+    --roadie-send-listen) ROADIE_SEND_LISTEN="$2"; ROADIE_SEND_LISTEN_EXPLICIT=true; shift 2 ;;
     --local)         LOCAL_MODE=true; RUN_AS_ROOT=false; shift ;;
     --root)          RUN_AS_ROOT=true;  SERVICE_USER_FORCED=true; shift ;;
     --non-root)      RUN_AS_ROOT=false; SERVICE_USER_FORCED=true; shift ;;
@@ -259,6 +260,10 @@ USAGE:
                                  optional admin key for /credentials and /login:
                                  ROADIE_POOL_ADMIN_KEY env or <secrets>/pool-admin-key);
                                  "local" returns to the bot's own pool
+  ./upgrade.sh --roadie-send-listen <host>:<port>
+                                 Serve Roadie's send-only listener for remote
+                                 runners ([addr]:port for IPv6); kept from the
+                                 installed unit or plist when omitted
   ./upgrade.sh --local          Local mode (no systemd; auto-on on macOS)
   ./upgrade.sh --root           Force root service identity (skips adoption
                                 of the existing unit's User=)

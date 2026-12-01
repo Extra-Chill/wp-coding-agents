@@ -77,6 +77,9 @@ print_summary() {
     echo "  Bridge:   $CHAT_BRIDGE"
   fi
   echo ""
+  if [ "$INSTALL_CHAT" = true ] && declare -F roadie_send_listen_summary >/dev/null; then
+    roadie_send_listen_summary
+  fi
 
   # Save credentials (VPS only)
   if [ "$LOCAL_MODE" = false ]; then

@@ -88,6 +88,55 @@ _roadie_validate_lock_port() {
   fi
 }
 
+# ROADIE_SEND_LISTEN (Roadie v0.91.0): a send-only listener serving just
+# POST /roadie/send and GET /health behind the same send token, so a runner on
+# another (tailnet) machine can deliver Homeboy run-completion notifications.
+# Accepted forms: <host>:<port> or [<ipv6>]:<port>, port 1-65535. Unset means
+# no listener and no rendered env line.
+_roadie_validate_send_listen() {
+  local value="${ROADIE_SEND_LISTEN:-}" host port
+  [ -n "$value" ] || return 0
+  case "$value" in
+    \[*\]:*)
+      host="${value%%]:*}"; host="${host#[}"; port="${value##*]:}"
+      case "$host" in ''|*[!0-9A-Fa-f:.%]*) host="" ;; esac
+      ;;
+    *:*:*) host="" ;;
+    *:*)
+      host="${value%:*}"; port="${value##*:}"
+      case "$host" in *[!A-Za-z0-9.-]*) host="" ;; esac
+      ;;
+    *) host="" ;;
+  esac
+  case "${port:-}" in ''|*[!0-9]*|??????*) port="" ;; esac
+  if [ -z "$host" ] || [ -z "$port" ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+    error "Invalid --roadie-send-listen '$value' (expected <host>:<port> or [<ipv6>]:<port>, port 1-65535)"
+    return 1
+  fi
+}
+
+# The URL a remote runner posts to. A wildcard bind is not an address a peer
+# can dial, so the summary leaves a placeholder for this machine's address.
+_roadie_send_listen_url() {
+  local value="${ROADIE_SEND_LISTEN:-}" host port
+  [ -n "$value" ] || return 0
+  port="${value##*:}"
+  host="${value%:*}"
+  case "$host" in 0.0.0.0|'[::]'|'[0:0:0:0:0:0:0:0]') host="<this-host>" ;; esac
+  printf 'http://%s:%s/roadie/send\n' "$host" "$port"
+}
+
+# Remote sender settings for the setup summary; silent without a listener.
+roadie_send_listen_summary() {
+  [ -n "${ROADIE_SEND_LISTEN:-}" ] || return 0
+  echo "Roadie send listener:"
+  echo "  Listen:    $ROADIE_SEND_LISTEN"
+  echo "  Remote runners send with:"
+  echo "    HOMEBOY_SESSION_SEND_URL=$(_roadie_send_listen_url)"
+  echo "    HOMEBOY_SESSION_SEND_TOKEN_FILE=$(_roadie_send_token_file)"
+  echo ""
+}
+
 _roadie_normalize_unit_name() {
   local unit="$1" stem
   [ -n "$unit" ] || error "Invalid Roadie unit: name cannot be empty"
@@ -154,6 +203,7 @@ _roadie_resolve_instance() {
   local unit_file="$unit_dir/$ROADIE_UNIT"
   if [ ! -f "$unit_file" ]; then
     _roadie_validate_lock_port
+    _roadie_validate_send_listen
     return 0
   fi
 
@@ -181,6 +231,9 @@ _roadie_resolve_instance() {
   if [ "${ROADIE_POOL_URL_EXPLICIT:-false}" != true ]; then
     ROADIE_POOL_URL=$(_roadie_unit_env_value "$unit_file" ROADIE_POOL_URL)
   fi
+  if [ "${ROADIE_SEND_LISTEN_EXPLICIT:-false}" != true ]; then
+    ROADIE_SEND_LISTEN=$(_roadie_unit_env_value "$unit_file" ROADIE_SEND_LISTEN)
+  fi
   if [ "${ROADIE_PI_MODEL_EXPLICIT:-false}" != true ]; then
     ROADIE_PI_MODEL=$(_roadie_unit_env_value "$unit_file" ROADIE_PI_MODEL)
   fi
@@ -191,6 +244,7 @@ _roadie_resolve_instance() {
     AGENT_SLUG=$(_roadie_unit_env_value "$unit_file" DATAMACHINE_AGENT_SLUG)
   fi
   _roadie_validate_lock_port
+  _roadie_validate_send_listen
 }
 
 _roadie_instance_suffix() {
@@ -1832,6 +1886,9 @@ EOF
   if [ -n "${ROADIE_LOCK_PORT:-}" ]; then
     echo "Environment=ROADIE_LOCK_PORT=$ROADIE_LOCK_PORT"
   fi
+  if [ -n "${ROADIE_SEND_LISTEN:-}" ]; then
+    echo "Environment=ROADIE_SEND_LISTEN=$ROADIE_SEND_LISTEN"
+  fi
   if [ -n "${AGENT_SLUG:-}" ]; then
     echo "Environment=DATAMACHINE_AGENT_SLUG=$AGENT_SLUG"
   fi
@@ -1871,6 +1928,7 @@ $wordpress_chat_env_line"
 _roadie_install_systemd() {
   local unit_dir env_block
   unit_dir="$(_roadie_unit_dir)"
+  _roadie_validate_send_listen || return $?
   env_block="$(_roadie_append_env_files "$(_roadie_template_env "$(_roadie_path_value)")")"
   write_file "$unit_dir/$ROADIE_UNIT" "$(bridge_render_systemd "$ROADIE_UNIT" "$env_block")"
   run_cmd systemctl daemon-reload
@@ -1886,6 +1944,10 @@ _roadie_install_launchd() {
   if [ "${ROADIE_PI_TITLE_MODEL_EXPLICIT:-false}" != true ] && [ -f "$plist" ]; then
     ROADIE_PI_TITLE_MODEL="$(_plist_string_after_key "$plist" ROADIE_PI_TITLE_MODEL || true)"
   fi
+  if [ "${ROADIE_SEND_LISTEN_EXPLICIT:-false}" != true ] && [ -f "$plist" ]; then
+    ROADIE_SEND_LISTEN="$(_plist_string_after_key "$plist" ROADIE_SEND_LISTEN || true)"
+  fi
+  _roadie_validate_send_listen || return $?
   run_cmd mkdir -p "$ROADIE_DATA_DIR" "$plist_dir"
   write_file "$plist" "$(bridge_render_launchd "$label")"
   _roadie_install_upgrade_launchd "$plist_dir"
@@ -2038,6 +2100,7 @@ bridge_update_systemd() {
   fi
 
   ROADIE_BIN="$(roadie_bin)"
+  _roadie_validate_send_listen || return $?
   _roadie_select_pi || return $?
   # Report a missing pool key here: the renderers run in subshells.
   _roadie_remote_pool_ready >/dev/null || true
@@ -2048,11 +2111,12 @@ bridge_update_systemd() {
   local installed_plugins
   installed_plugins=$(printf '%s\n' "$current_env" | sed -n 's/^Environment=ROADIE_PLUGINS=//p' | tail -n 1 | tr -d '"')
   # Pi keys are installer-owned: ROADIE_PI_BIN is re-verified every run and
-  # ROADIE_PI_MODEL / ROADIE_PI_TITLE_MODEL were resolved from this unit (or
-  # the operator) already.
+  # ROADIE_PI_MODEL / ROADIE_PI_TITLE_MODEL / ROADIE_SEND_LISTEN were resolved
+  # from this unit (or the operator) already.
   # ROADIE_BACKEND is no longer rendered (Pi is Roadie's only backend, and any
   for key in DATAMACHINE_WP_CMD DATAMACHINE_WP_TRANSPORT_JSON ROADIE_BOT_TOKEN \
-    ROADIE_BACKEND ROADIE_PI_BIN ROADIE_PI_MODEL ROADIE_PI_TITLE_MODEL ROADIE_POOL_URL ROADIE_POOL_KEY_FILE ROADIE_POOL_ADMIN_KEY_FILE; do
+    ROADIE_BACKEND ROADIE_PI_BIN ROADIE_PI_MODEL ROADIE_PI_TITLE_MODEL ROADIE_POOL_URL ROADIE_POOL_KEY_FILE ROADIE_POOL_ADMIN_KEY_FILE \
+    ROADIE_SEND_LISTEN; do
     current_env=$(_roadie_remove_systemd_env_key "$current_env" "$key")
   done
   # Installer-owned plugin list: managed set plus operator extras (#724),
@@ -2140,6 +2204,10 @@ bridge_update_launchd() {
   if [ "${ROADIE_PI_TITLE_MODEL_EXPLICIT:-false}" != true ]; then
     ROADIE_PI_TITLE_MODEL="$(_plist_string_after_key "$plist" ROADIE_PI_TITLE_MODEL || true)"
   fi
+  if [ "${ROADIE_SEND_LISTEN_EXPLICIT:-false}" != true ]; then
+    ROADIE_SEND_LISTEN="$(_plist_string_after_key "$plist" ROADIE_SEND_LISTEN || true)"
+  fi
+  _roadie_validate_send_listen || return $?
   local new_plist
   new_plist=$(bridge_render_launchd com.wp.roadie)
   if echo "$new_plist" | cmp -s - "$plist"; then
@@ -2168,6 +2236,7 @@ bridge_render_systemd() {
   normalized_unit=$(_roadie_normalize_unit_name "$unit")
   [ "$normalized_unit" = "$unit" ] || { echo "roadie has no unit '$unit'" >&2; return 1; }
   _roadie_validate_lock_port
+  _roadie_validate_send_listen || return $?
 
   # The lock port is part of instance identity: two instances on one port
   # evict each other. Re-assert it even if the caller's env block lost it.
@@ -2247,7 +2316,7 @@ bridge_render_launchd() {
         <key>ROADIE_PLUGINS</key>
         <string>$(xml_escape "$(roadie_plugins_value)")</string>
         <key>ROADIE_SERVICE_TOKEN_FILE</key>
-        <string>$(xml_escape "$(_roadie_send_token_file)")</string>
+        <string>$(xml_escape "$(_roadie_send_token_file)")</string>$(if [ -n "${ROADIE_SEND_LISTEN:-}" ]; then printf '\n        <key>ROADIE_SEND_LISTEN</key>\n        <string>%s</string>' "$(xml_escape "$ROADIE_SEND_LISTEN")"; fi)
         <key>DATAMACHINE_SITE_PATH</key>
         <string>$(xml_escape "$SITE_PATH")</string>
         <key>DATAMACHINE_WP_TRANSPORT_JSON</key>

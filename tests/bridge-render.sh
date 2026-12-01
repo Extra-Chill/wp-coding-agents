@@ -20,7 +20,7 @@ set -eu
 # Snapshots describe a host without a workspace data root; the operator shell may set one.
 unset HOMEBOY_DATA_DIR AGENT_TMPDIR
 # Nor any Roadie service env (an agent shell under Roadie carries its own).
-unset ROADIE_PI_MODEL ROADIE_PI_BIN ROADIE_POOL_URL ROADIE_CHANNELS_CONFIG
+unset ROADIE_PI_MODEL ROADIE_PI_BIN ROADIE_POOL_URL ROADIE_CHANNELS_CONFIG ROADIE_SEND_LISTEN
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$SCRIPT_DIR"
