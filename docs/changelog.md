@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.12.10] - 2026-12-02
+
+### Fixed
+- skip symlinked installs and swap subtree updates atomically
+
 ## [3.12.9] - 2026-12-02
 
 ### Changed
