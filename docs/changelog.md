@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.12.18] - 2026-12-02
+
+### Changed
+- Update homeboy to 0.518.3
+- Update @extrachill/roadie to 0.92.1
+
 ## [3.12.17] - 2026-12-02
 
 ### Changed
