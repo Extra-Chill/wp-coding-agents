@@ -58,7 +58,19 @@ if [ "$1" = "ls-remote" ]; then
   printf 'def\trefs/tags/v0.5.0\n'
   exit 0
 fi
-# Any clone/sparse-checkout in these tests is unexpected; make it loud.
+# clone/sparse-checkout are only allowed when a fake upstream subtree is
+# provided via FAKE_WP_CODEBOX_SRC; otherwise make it loud.
+if [ -n "${FAKE_WP_CODEBOX_SRC:-}" ]; then
+  if [ "$1" = "clone" ]; then
+    dest="${!#}"
+    mkdir -p "$dest/packages"
+    cp -a "$FAKE_WP_CODEBOX_SRC" "$dest/packages/wordpress-plugin"
+    exit 0
+  fi
+  if [ "$1" = "-C" ] && [ "$3" = "sparse-checkout" ]; then
+    exit 0
+  fi
+fi
 echo "unexpected git invocation: $*" >&2
 exit 1
 SH
@@ -128,5 +140,65 @@ LOG_LINES=()
 update_wp_codebox_plugin_subtree
 [ "${#LOG_LINES[@]}" -eq 0 ] || fail "Case 5: expected a clean skip when Data Machine install is disabled"
 INSTALL_DATA_MACHINE=true
+
+# --- Case 6: symlinked install (e.g. Homeboy release dir) → skip untouched. ---
+SITE_PATH="$TMP/link-site"
+release_dir="$TMP/.homeboy-releases/wp-codebox/r1/wp-codebox"
+mkdir -p "$release_dir/src" "$SITE_PATH/wp-content/plugins"
+cat > "$release_dir/wp-codebox.php" <<'PHP'
+<?php
+/**
+ * Plugin Name: WP Codebox
+ * Version: 0.4.0
+ */
+PHP
+echo "<?php // trait" > "$release_dir/src/trait-wp-codebox-abilities-permissions.php"
+ln -s "$release_dir" "$SITE_PATH/wp-content/plugins/wp-codebox"
+before="$(cd "$release_dir" && find . -type f -exec sha256sum {} + | sort)"
+FAKE_WP_CODEBOX_SRC="$TMP/upstream-unused"
+export FAKE_WP_CODEBOX_SRC
+UPDATED_ITEMS=()
+LOG_LINES=()
+update_wp_codebox_plugin_subtree
+unset FAKE_WP_CODEBOX_SRC
+logged_contains "managed outside wp-coding-agents" || fail "Case 6: expected managed-outside skip for symlinked install"
+[ -L "$SITE_PATH/wp-content/plugins/wp-codebox" ] || fail "Case 6: symlink must remain"
+after="$(cd "$release_dir" && find . -type f -exec sha256sum {} + | sort)"
+[ "$before" = "$after" ] || fail "Case 6: symlink target must be untouched"
+[ "${#UPDATED_ITEMS[@]}" -eq 0 ] || fail "Case 6: must not record an update for a symlinked install"
+
+# --- Case 7: owned copied install behind → staged swap with new files. --------
+SITE_PATH="$TMP/site"
+plugin_dir="$(make_plugin_dir "0.4.0")"
+echo "old" > "$plugin_dir/src/old-only.php"
+mkdir -p "$plugin_dir/vendor"
+echo "keep" > "$plugin_dir/vendor/autoload.php"
+upstream="$TMP/upstream/wordpress-plugin"
+mkdir -p "$upstream/src" "$upstream/assets"
+cat > "$upstream/wp-codebox.php" <<'PHP'
+<?php
+/**
+ * Plugin Name: WP Codebox
+ * Version: 0.5.0
+ */
+PHP
+echo "<?php // trait" > "$upstream/src/trait-wp-codebox-abilities-permissions.php"
+echo "css" > "$upstream/assets/app.css"
+echo "# readme" > "$upstream/README.md"
+FAKE_WP_CODEBOX_SRC="$upstream"
+export FAKE_WP_CODEBOX_SRC
+UPDATED_ITEMS=()
+LOG_LINES=()
+update_wp_codebox_plugin_subtree
+unset FAKE_WP_CODEBOX_SRC
+[ "$(_wp_codebox_header_version "$plugin_dir/wp-codebox.php")" = "0.5.0" ] || fail "Case 7: main file not updated"
+[ -f "$plugin_dir/src/trait-wp-codebox-abilities-permissions.php" ] || fail "Case 7: new src file missing"
+[ ! -e "$plugin_dir/src/old-only.php" ] || fail "Case 7: stale src file should be replaced"
+[ -f "$plugin_dir/assets/app.css" ] || fail "Case 7: assets not synced"
+[ -f "$plugin_dir/README.md" ] || fail "Case 7: README not synced"
+[ "$(cat "$plugin_dir/vendor/autoload.php")" = "keep" ] || fail "Case 7: extra pre-existing file must survive"
+leftovers="$(find "$SITE_PATH/wp-content/plugins" -maxdepth 1 -name 'wp-codebox.wca-*')"
+[ -z "$leftovers" ] || fail "Case 7: staging/backup dirs left behind: $leftovers"
+[ "${#UPDATED_ITEMS[@]}" -eq 1 ] || fail "Case 7: expected one recorded update"
 
 echo "wp-codebox-subtree tests passed"

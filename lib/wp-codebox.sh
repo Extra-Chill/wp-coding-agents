@@ -37,14 +37,53 @@ _wp_codebox_fail() {
   [ "${PLUGIN_UPDATE_ACTIVE:-false}" != true ]
 }
 
+# Build the complete new plugin tree in a sibling staging directory (same
+# filesystem as the live plugin dir) and swap it into place with renames, so a
+# live request never observes a partially populated plugin (e.g. missing src/).
+# The staging tree is seeded from the existing install so files outside the
+# synced set (vendor/, local extras) survive the update.
 _wp_codebox_sync_files() {
   local src="$1" plugin_dir="$2"
-  rm -rf "$plugin_dir/src"
-  cp -a "$src/src" "$plugin_dir/src"
-  [ -d "$src/assets" ] && { rm -rf "$plugin_dir/assets"; cp -a "$src/assets" "$plugin_dir/assets"; }
-  cp -a "$src/wp-codebox.php" "$plugin_dir/wp-codebox.php"
-  [ ! -f "$src/README.md" ] || cp -a "$src/README.md" "$plugin_dir/README.md"
-  [ ! -f "$src/package.json" ] || cp -a "$src/package.json" "$plugin_dir/package.json"
+  local staging="${plugin_dir}.wca-staging.$$"
+  local backup="${plugin_dir}.wca-backup.$$"
+
+  if [ -L "$plugin_dir" ]; then
+    warn "WP Codebox plugin dir is a symlink — refusing to sync into it"
+    return 1
+  fi
+
+  rm -rf "$staging" "$backup"
+
+  if ! {
+    cp -a "$plugin_dir" "$staging" \
+      && rm -rf "$staging/src" \
+      && cp -a "$src/src" "$staging/src" \
+      && { [ ! -d "$src/assets" ] || { rm -rf "$staging/assets" && cp -a "$src/assets" "$staging/assets"; }; } \
+      && cp -a "$src/wp-codebox.php" "$staging/wp-codebox.php" \
+      && { [ ! -f "$src/README.md" ] || cp -a "$src/README.md" "$staging/README.md"; } \
+      && { [ ! -f "$src/package.json" ] || cp -a "$src/package.json" "$staging/package.json"; }
+  }; then
+    rm -rf "$staging"
+    warn "Could not stage WP Codebox update — copied install unchanged"
+    return 1
+  fi
+
+  if ! mv "$plugin_dir" "$backup"; then
+    rm -rf "$staging"
+    warn "Could not move existing WP Codebox install aside — copied install unchanged"
+    return 1
+  fi
+
+  if ! mv "$staging" "$plugin_dir"; then
+    if [ ! -e "$plugin_dir" ]; then
+      mv "$backup" "$plugin_dir" || warn "Could not restore WP Codebox install from $backup"
+    fi
+    rm -rf "$staging"
+    warn "Could not swap in WP Codebox update — original install restored"
+    return 1
+  fi
+
+  rm -rf "$backup"
 }
 
 # Read the Version: header from a plugin main file.
@@ -64,6 +103,13 @@ update_wp_codebox_plugin_subtree() {
 
   if [ ! -d "$plugin_dir" ]; then
     log "WP Codebox not installed — skipping subtree update"
+    return 0
+  fi
+
+  # A symlinked install (e.g. into an immutable Homeboy release dir) is owned
+  # by whatever manages the link target — never mutate it from here.
+  if [ -L "$plugin_dir" ]; then
+    log "Plugin wp-codebox is managed outside wp-coding-agents (symlinked install) — skipping"
     return 0
   fi
 
