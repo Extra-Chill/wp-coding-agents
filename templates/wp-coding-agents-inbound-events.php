@@ -95,16 +95,21 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			do_action( 'wp_coding_agents_runtime_requested', $runtime_id, $wake_reason );
 		}
 
-		/** @return true|WP_Error */
-		private static function schedule_runtime_wake( string $runtime_id ) {
+		/**
+		 * Schedule one coalesced runtime wake. A delayed wake uses its own reason
+		 * so a pending immediate wake never hides it.
+		 *
+		 * @return true|WP_Error
+		 */
+		public static function schedule_runtime_wake( string $runtime_id, int $delay = 0, string $reason = 'inbound_event' ) {
 			$hook = 'wp_coding_agents_runtime_wake';
-			$args = array( $runtime_id, 'inbound_event' );
+			$args = array( $runtime_id, $reason );
 			if ( wp_next_scheduled( $hook, $args ) ) { return true; }
-			$scheduled = wp_schedule_single_event( time(), $hook, $args, true );
+			$scheduled = wp_schedule_single_event( time() + max( 0, $delay ), $hook, $args, true );
 			if ( is_wp_error( $scheduled ) || false === $scheduled ) {
 				return new WP_Error( 'wp_coding_agents_inbound_wake_unavailable', 'Inbound event queued; runtime wake will be retried.', array( 'status' => 503 ) );
 			}
-			if ( function_exists( 'spawn_cron' ) ) { spawn_cron( time() ); }
+			if ( 0 === $delay && function_exists( 'spawn_cron' ) ) { spawn_cron( time() ); }
 			return true;
 		}
 
@@ -145,7 +150,10 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			 * Configuration comes only from the generic adapter-config filter, or the
 			 * optional WP_CODING_AGENTS_INBOUND_EVENT_ADAPTER_CONFIG constant. Its
 			 * `slack` entry contains signing_secret, runtime_id, allowed_team_ids, and
-			 * allowed_channel_ids.
+			 * allowed_channel_ids. Optional: allowed_user_ids limits who may drive
+			 * the runtime; bot_user_id drops the `message` copy of a mention, which
+			 * Slack also delivers as `app_mention`; bot_token lets HTTP runtime
+			 * delivery post replies.
 		 */
 		public static function slack( WP_REST_Request $request ) {
 			$config = self::adapter_config( 'slack' );
@@ -175,6 +183,10 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			$message_ts = $event['ts'] ?? null;
 			$thread = $event['thread_ts'] ?? $event['ts'] ?? null;
 			if ( ! is_string( $channel ) || ! preg_match( '/^[A-Z0-9]{1,64}$/', $channel ) || ! in_array( $channel, $allowed, true ) ) { return array( 'response' => array( 'accepted' => true ) ); }
+			$users = $config['allowed_user_ids'] ?? null;
+			if ( null !== $users && ( ! self::valid_ids( $users, '/^[UW][A-Z0-9]{1,63}$/' ) || ! in_array( $actor, $users, true ) ) ) { return array( 'response' => array( 'accepted' => true ) ); }
+			$bot = $config['bot_user_id'] ?? null;
+			if ( 'message' === $event_type && is_string( $bot ) && '' !== $bot && is_string( $event['text'] ?? null ) && str_contains( $event['text'], '<@' . $bot . '>' ) ) { return array( 'response' => array( 'accepted' => true ) ); }
 			if ( ! is_string( $actor ) || ! preg_match( '/^[UW][A-Z0-9]{1,63}$/', $actor ) || ! is_string( $message_ts ) || ! preg_match( '/^\d{1,20}\.\d{1,6}$/', $message_ts ) || ! is_string( $thread ) || ! preg_match( '/^\d{1,20}\.\d{1,6}$/', $thread ) || ! is_string( $payload['event_id'] ?? null ) || ! preg_match( '/^[A-Za-z0-9_-]{1,191}$/', $payload['event_id'] ) || ! is_string( $event['text'] ?? null ) || '' === trim( $event['text'] ) ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_payload', 'Invalid event payload.', array( 'status' => 400 ) ); }
 			return array( 'source' => 'slack', 'external_id' => $payload['event_id'], 'type' => $event_type, 'conversation_id' => $channel . ':' . $thread, 'runtime_id' => $runtime_id, 'message' => $event['text'], 'attributes' => array( 'team_id' => $team, 'channel_id' => $channel, 'actor_id' => $actor, 'message_ts' => $message_ts, 'thread_ts' => $thread ) );
 		}
@@ -218,13 +230,14 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			if ( ! is_array( $row ) ) { return null; }
 			$changed = $wpdb->query( $wpdb->prepare( "UPDATE " . self::table() . " SET status = 'leased', lease_token = %s, lease_expires_at = %s, attempts = attempts + 1, updated_at = %s WHERE id = %d AND status = 'queued' AND {$owner}", $token, $until, $now, $row['id'] ) );
 			if ( 1 !== $changed ) { return null; }
-			$event = $wpdb->get_row( $wpdb->prepare( 'SELECT id, envelope FROM ' . self::table() . ' WHERE id = %d AND lease_token = %s', $row['id'], $token ), ARRAY_A );
+			$event = $wpdb->get_row( $wpdb->prepare( 'SELECT id, envelope, attempts FROM ' . self::table() . ' WHERE id = %d AND lease_token = %s', $row['id'], $token ), ARRAY_A );
 			$envelope = is_array( $event ) ? json_decode( $event['envelope'], true ) : null;
-			return is_array( $envelope ) ? array( 'id' => (int) $row['id'], 'lease_token' => $token, 'event' => $envelope ) : null;
+			return is_array( $envelope ) ? array( 'id' => (int) $row['id'], 'lease_token' => $token, 'attempts' => (int) ( $event['attempts'] ?? 1 ), 'event' => $envelope ) : null;
 		}
 
 		public static function acknowledge( int $id, string $token ): bool { global $wpdb; return 1 === $wpdb->query( $wpdb->prepare( "UPDATE " . self::table() . " SET status = 'acked', lease_token = NULL, lease_expires_at = NULL, updated_at = %s WHERE id = %d AND status = 'leased' AND lease_token = %s", current_time( 'mysql', true ), $id, $token ) ); }
 		public static function retry( int $id, string $token, int $delay = 0 ): bool { global $wpdb; $at = gmdate( 'Y-m-d H:i:s', time() + max( 0, $delay ) ); return 1 === $wpdb->query( $wpdb->prepare( "UPDATE " . self::table() . " SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, available_at = %s, updated_at = %s WHERE id = %d AND status = 'leased' AND lease_token = %s", $at, current_time( 'mysql', true ), $id, $token ) ); }
+		public static function lease_seconds(): int { return self::LEASE_SECONDS; }
 		private static function table(): string { global $wpdb; return $wpdb->prefix . self::TABLE_SUFFIX; }
 		public static function conversations_table(): string { global $wpdb; return $wpdb->prefix . self::CONVERSATIONS_SUFFIX; }
 		public static function valid_runtime_id( string $runtime_id ): bool { return (bool) preg_match( '/^[A-Za-z0-9][A-Za-z0-9._-]{0,190}$/', $runtime_id ); }
@@ -491,5 +504,104 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 	}
 }
 
+/**
+ * Delivery of queued events to a runtime reached over HTTP.
+ *
+ * A runtime listed in the `runtime-http` entry of the inbound adapter config
+ * (filter or constant) is driven by the site: each wake claims that runtime's
+ * queued events, POSTs `{"message": …}` to its `turn_url` with a bearer token,
+ * and posts the reply (`reply.text`, or a string `reply`) back to the event's
+ * source. For example:
+ * `array( 'runtime-http' => array( 'runtimes' => array( '<runtime-id>' => array( 'turn_url' => 'https://…', 'bearer_token' => '…', 'timeout' => 240 ) ) ) )`.
+ * Unconfigured runtimes are untouched. Slack replies use the `slack` adapter's
+ * bot_token; other sources receive the reply through the
+ * `wp_coding_agents_runtime_http_reply` action. Tokens never reach the queue
+ * or logs.
+ */
+if ( ! class_exists( 'WpCodingAgents_Runtime_Http', false ) ) {
+	class WpCodingAgents_Runtime_Http {
+		private const MAX_ATTEMPTS = 5;
+		private const RUN_SECONDS = 300;
+		private const SLACK_TEXT_MAX = 39000;
+
+		public static function register(): void {
+			add_action( 'wp_coding_agents_runtime_requested', array( self::class, 'deliver' ), 10, 2 );
+		}
+
+		/** Deliver this runtime's queued events until the queue is empty or the run budget is spent. */
+		public static function deliver( string $runtime_id, string $reason = '' ): void {
+			$runtime = self::runtime( $runtime_id );
+			if ( null === $runtime ) { return; }
+			$deadline = time() + self::RUN_SECONDS;
+			while ( null !== ( $claim = WpCodingAgents_Inbound_Events::claim( $runtime_id ) ) ) {
+				self::deliver_one( $runtime_id, $runtime, $claim );
+				if ( time() >= $deadline ) {
+					WpCodingAgents_Inbound_Events::schedule_runtime_wake( $runtime_id, 0, 'continue' );
+					return;
+				}
+			}
+		}
+
+		/** @param array{turn_url:string,bearer_token:string,timeout:int} $runtime */
+		private static function deliver_one( string $runtime_id, array $runtime, array $claim ): void {
+			$event = $claim['event'];
+			$message = trim( (string) preg_replace( '/^\s*(<@[A-Z0-9]+>\s*)+/', '', (string) ( $event['message'] ?? '' ) ) );
+			if ( '' === $message ) { WpCodingAgents_Inbound_Events::acknowledge( $claim['id'], $claim['lease_token'] ); return; }
+			$response = wp_remote_post( $runtime['turn_url'], array(
+				'timeout' => $runtime['timeout'],
+				'headers' => array( 'Authorization' => 'Bearer ' . $runtime['bearer_token'], 'Content-Type' => 'application/json' ),
+				'body' => wp_json_encode( array( 'message' => $message ) ),
+			) );
+			$status = is_wp_error( $response ) ? 0 : (int) wp_remote_retrieve_response_code( $response );
+			if ( $status >= 200 && $status < 300 ) {
+				$body = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+				$reply = is_array( $body ) ? ( $body['reply'] ?? null ) : null;
+				$text = is_array( $reply ) ? ( $reply['text'] ?? null ) : $reply;
+				self::reply( $event, is_string( $text ) && '' !== trim( $text ) ? $text : 'The agent finished without a reply.' );
+				WpCodingAgents_Inbound_Events::acknowledge( $claim['id'], $claim['lease_token'] );
+				return;
+			}
+			$transient = 0 === $status || 429 === $status || $status >= 500;
+			if ( $transient && $claim['attempts'] < self::MAX_ATTEMPTS ) {
+				$delay = min( 300, 15 * ( 2 ** ( $claim['attempts'] - 1 ) ) );
+				WpCodingAgents_Inbound_Events::retry( $claim['id'], $claim['lease_token'], $delay );
+				WpCodingAgents_Inbound_Events::schedule_runtime_wake( $runtime_id, $delay, 'retry' );
+				return;
+			}
+			self::reply( $event, sprintf( 'The agent runtime did not answer (%s). Please try again.', 0 === $status ? 'unreachable' : 'HTTP ' . $status ) );
+			WpCodingAgents_Inbound_Events::acknowledge( $claim['id'], $claim['lease_token'] );
+		}
+
+		private static function reply( array $event, string $text ): void {
+			if ( 'slack' !== ( $event['source'] ?? null ) ) {
+				do_action( 'wp_coding_agents_runtime_http_reply', $text, $event );
+				return;
+			}
+			$token = WpCodingAgents_Inbound_Events::adapter_config( 'slack' )['bot_token'] ?? null;
+			$attributes = is_array( $event['attributes'] ?? null ) ? $event['attributes'] : array();
+			if ( ! is_string( $token ) || '' === $token || ! isset( $attributes['channel_id'], $attributes['thread_ts'] ) ) { return; }
+			wp_remote_post( 'https://slack.com/api/chat.postMessage', array(
+				'timeout' => 15,
+				'headers' => array( 'Authorization' => 'Bearer ' . $token, 'Content-Type' => 'application/json; charset=utf-8' ),
+				'body' => wp_json_encode( array( 'channel' => $attributes['channel_id'], 'thread_ts' => $attributes['thread_ts'], 'text' => mb_substr( $text, 0, self::SLACK_TEXT_MAX ) ) ),
+			) );
+		}
+
+		/** @return array{turn_url:string,bearer_token:string,timeout:int}|null */
+		private static function runtime( string $runtime_id ): ?array {
+			$runtimes = WpCodingAgents_Inbound_Events::adapter_config( 'runtime-http' )['runtimes'] ?? null;
+			$runtime = is_array( $runtimes ) ? ( $runtimes[ $runtime_id ] ?? null ) : null;
+			if ( ! is_array( $runtime ) ) { return null; }
+			$url = $runtime['turn_url'] ?? null;
+			$token = $runtime['bearer_token'] ?? null;
+			if ( ! is_string( $url ) || 0 !== strpos( $url, 'https://' ) || ! is_string( $token ) || '' === $token ) { return null; }
+			// The turn must finish inside the claim lease, or another wake could deliver the same event twice.
+			$timeout = max( 10, min( (int) ( $runtime['timeout'] ?? 240 ), WpCodingAgents_Inbound_Events::lease_seconds() - 30 ) );
+			return array( 'turn_url' => $url, 'bearer_token' => $token, 'timeout' => $timeout );
+		}
+	}
+}
+
 WpCodingAgents_Inbound_Events::register();
 WpCodingAgents_Runtime_Chat::register();
+WpCodingAgents_Runtime_Http::register();
