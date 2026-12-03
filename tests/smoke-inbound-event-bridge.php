@@ -18,6 +18,10 @@ function add_filter( string $hook, callable $callback, int $priority = 10, int $
 function apply_filters( string $hook, mixed $value, mixed ...$args ): mixed { global $filters; foreach ( $filters[ $hook ] ?? array() as $callback ) $value = $callback( $value, ...$args ); return $value; }
 function wp_next_scheduled( string $hook, array $args = array() ): int|false { global $scheduled; foreach ( $scheduled as $event ) if ( $event['hook'] === $hook && $event['args'] === $args ) return $event['timestamp']; return false; }
 function wp_schedule_single_event( int $timestamp, string $hook, array $args = array(), bool $wp_error = false ): bool|WP_Error { global $scheduled, $schedule_calls, $schedule_row_counts, $schedule_fail, $wpdb; $schedule_calls[] = array( $hook, $args ); $schedule_row_counts[] = count( $wpdb->rows ); if ( $schedule_fail ) return new WP_Error( 'schedule_failed' ); $scheduled[] = compact( 'timestamp', 'hook', 'args' ); return true; }
+$http_calls = array(); $http_responses = array();
+function wp_remote_post( string $url, array $args ): array|WP_Error { global $http_calls, $http_responses; $http_calls[] = array( $url, $args ); foreach ( $http_responses as $prefix => $queue ) if ( str_starts_with( $url, $prefix ) ) return array_shift( $http_responses[ $prefix ] ) ?? array( 'code' => 200, 'body' => '{"ok":true}' ); return array( 'code' => 200, 'body' => '{"ok":true}' ); }
+function wp_remote_retrieve_response_code( array $response ): int { return $response['code']; }
+function wp_remote_retrieve_body( array $response ): string { return $response['body']; }
 function spawn_cron( int $timestamp = 0 ): bool { global $spawn_calls; ++$spawn_calls; return true; }
 class WP_REST_Request implements ArrayAccess {
 	public function __construct( private array $params, private array $headers, private string $body ) {}
@@ -39,11 +43,11 @@ class FakeDb {
 		if ( str_contains( $sql, "SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at") && str_contains( $sql, "lease_expires_at <") ) { foreach ( $this->rows as &$r ) if ( $r['status'] === 'leased' && $r['lease_expires_at'] < $a[1] ) { $r['status'] = 'queued'; $r['lease_token'] = null; $r['lease_expires_at'] = null; } return 1; }
 		if ( str_contains( $sql, "SET status = 'leased'" ) ) { preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', $sql, $owner ); foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[3] && $r['status'] === 'queued' && ( empty( $owner[1] ) || $r['runtime_id'] === $owner[1] ) ) { $r['status'] = 'leased'; $r['lease_token'] = $a[0]; $r['lease_expires_at'] = $a[1]; ++$r['attempts']; return 1; } return 0; }
 		if ( str_contains( $sql, "SET status = 'acked'" ) ) { foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[1] && $r['status'] === 'leased' && $r['lease_token'] === $a[2] ) { $r['status'] = 'acked'; return 1; } return 0; }
-		if ( str_contains( $sql, "SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, available_at") ) { foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[2] && $r['status'] === 'leased' && $r['lease_token'] === $a[3] ) { $r['status'] = 'queued'; $r['lease_token'] = null; return 1; } return 0; }
+		if ( str_contains( $sql, "SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, available_at") ) { foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[2] && $r['status'] === 'leased' && $r['lease_token'] === $a[3] ) { $r['status'] = 'queued'; $r['lease_token'] = null; $r['available_at'] = $a[0]; return 1; } return 0; }
 		return 0;
 	}
 	public function get_var( string $prepared ): mixed { [$sql, $a] = json_decode( $prepared, true ); if ( str_starts_with( $sql, 'SHOW TABLES LIKE' ) ) return $a[0]; foreach ( $this->rows as $r ) if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] ) return $r['id']; return null; }
-	public function get_row( string $prepared, mixed $format ): ?array { [$sql, $a] = json_decode( $prepared, true ); if ( str_contains( $sql, "WHERE") && str_contains( $sql, "status = 'queued'") ) { preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', $sql, $owner ); foreach ( $this->rows as $r ) if ( $r['status'] === 'queued' && '' !== $r['runtime_id'] && ( empty( $owner[1] ) || $r['runtime_id'] === $owner[1] ) ) return array( 'id' => $r['id'] ); } foreach ( $this->rows as $r ) if ( $r['id'] === (int) $a[0] && $r['lease_token'] === $a[1] ) return array( 'id' => $r['id'], 'envelope' => $r['envelope'] ); return null; }
+	public function get_row( string $prepared, mixed $format ): ?array { [$sql, $a] = json_decode( $prepared, true ); if ( str_contains( $sql, "WHERE") && str_contains( $sql, "status = 'queued'") ) { preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', $sql, $owner ); foreach ( $this->rows as $r ) if ( $r['status'] === 'queued' && $r['available_at'] <= $a[0] && '' !== $r['runtime_id'] && ( empty( $owner[1] ) || $r['runtime_id'] === $owner[1] ) ) return array( 'id' => $r['id'] ); } foreach ( $this->rows as $r ) if ( $r['id'] === (int) $a[0] && $r['lease_token'] === $a[1] ) return array( 'id' => $r['id'], 'envelope' => $r['envelope'], 'attempts' => $r['attempts'] ); return null; }
 	public function get_results( string $sql, mixed $format ): array { return array_values( array_filter( $this->rows, static fn( $row ) => '' === $row['runtime_id'] ) ); }
 }
 $wpdb = new FakeDb();
@@ -117,4 +121,30 @@ $legacy = $event; $legacy['external_id'] = 'legacy-event'; $legacy['runtime_id']
 $assert( 'v1 migration backfills valid envelope owners and leaves invalid rows fail-closed', 4 <= $db_delta_calls && 'runtime-legacy' === $wpdb->rows[ count( $wpdb->rows ) - 2 ]['runtime_id'] && '' === $wpdb->rows[ count( $wpdb->rows ) - 1 ]['runtime_id'] );
 $runtime_a = array_merge( $event, array( 'external_id' => 'runtime-a-event', 'runtime_id' => 'runtime-a' ) ); $runtime_b = array_merge( $event, array( 'external_id' => 'runtime-b-event', 'runtime_id' => 'runtime-b' ) ); WpCodingAgents_Inbound_Events::enqueue( $runtime_a ); WpCodingAgents_Inbound_Events::enqueue( $runtime_b ); $claimed_a = WpCodingAgents_Inbound_Events::claim( 'runtime-a' ); $claimed_b = WpCodingAgents_Inbound_Events::claim( 'runtime-b' );
 $assert( 'runtime-filtered claims cannot cross-claim queued rows', is_array( $claimed_a ) && is_array( $claimed_b ) && 'runtime-a' === $claimed_a['event']['runtime_id'] && 'runtime-b' === $claimed_b['event']['runtime_id'] );
+
+// HTTP runtime delivery: the site claims a configured runtime's events, calls its turn URL, and replies in the Slack thread.
+add_filter( 'wp_coding_agents_inbound_event_adapter_config', static function( array $config ): array { $config['slack']['bot_token'] = 'xoxb-test-bot'; $config['slack']['allowed_user_ids'] = array( 'U123' ); $config['slack']['bot_user_id'] = 'UBOT'; $config['runtime-http'] = array( 'runtimes' => array( 'http-runtime' => array( 'turn_url' => 'https://runtime.example/turn', 'bearer_token' => 'runtime-bearer' ) ) ); return $config; } );
+$slack_event = static function( string $id, string $type, string $user, string $text ) use ( $timestamp ): WP_REST_Request { $body = json_encode( array( 'type' => 'event_callback', 'team_id' => 'T123', 'event_id' => $id, 'event' => array( 'type' => $type, 'user' => $user, 'channel' => 'C123', 'ts' => '1710000100.000001', 'thread_ts' => '1710000050.000001', 'text' => $text ) ) ); return new WP_REST_Request( array( 'adapter' => 'slack' ), array( 'x-slack-request-timestamp' => $timestamp, 'x-slack-signature' => 'v0=' . hash_hmac( 'sha256', 'v0:' . $timestamp . ':' . $body, 'test-signing-secret' ) ), $body ); };
+$rows_before = count( $wpdb->rows );
+WpCodingAgents_Inbound_Events::ingress( $slack_event( 'gate-stranger', 'app_mention', 'U999', '<@UBOT> hi' ) );
+WpCodingAgents_Inbound_Events::ingress( $slack_event( 'gate-message-copy', 'message', 'U123', '<@UBOT> hi' ) );
+$assert( 'Slack drops disallowed users and the message copy of a bot mention', $rows_before === count( $wpdb->rows ) );
+$cases = array(
+	'2xx reply is posted to the thread and acked' => array( array( array( 'code' => 200, 'body' => '{"status":"running","reply":{"text":"done"}}' ) ), 'acked', 'done' ),
+	'503 is retried with backoff' => array( array( array( 'code' => 503, 'body' => '{}' ) ), 'queued', null ),
+	'403 is not retried and posts a failure note' => array( array( array( 'code' => 403, 'body' => '{}' ) ), 'acked', 'The agent runtime did not answer (HTTP 403). Please try again.' ),
+);
+foreach ( $cases as $name => [ $responses, $status, $posted ] ) {
+	foreach ( $wpdb->rows as &$row ) { if ( 'http-runtime' !== $row['runtime_id'] && 'queued' === $row['status'] ) { $row['status'] = 'acked'; } } unset( $row );
+	$wpdb->rows = array_values( array_filter( $wpdb->rows, static fn( $r ) => 'http-runtime' !== $r['runtime_id'] ) );
+	$http_calls = array(); $http_responses = array( 'https://runtime.example' => $responses ); $scheduled = array();
+	WpCodingAgents_Inbound_Events::submit( array( 'source' => 'slack', 'external_id' => 'http-' . md5( $name ), 'type' => 'app_mention', 'conversation_id' => 'C123:1710000050.000001', 'runtime_id' => 'http-runtime', 'message' => '<@UBOT> do the thing', 'attributes' => array( 'channel_id' => 'C123', 'thread_ts' => '1710000050.000001' ) ) );
+	WpCodingAgents_Runtime_Http::deliver( 'http-runtime', 'inbound_event' );
+	$row = end( $wpdb->rows ); $turn = $http_calls[0] ?? null; $post = $http_calls[1] ?? null;
+	$ok = $status === $row['status'] && is_array( $turn ) && 'https://runtime.example/turn' === $turn[0] && 'Bearer runtime-bearer' === $turn[1]['headers']['Authorization'] && '{"message":"do the thing"}' === $turn[1]['body'] && ! str_contains( $row['envelope'], 'runtime-bearer' ) && ! str_contains( $row['envelope'], 'xoxb' );
+	$ok = $ok && ( null === $posted ? 1 === count( $http_calls ) && 1 === count( array_filter( $scheduled, static fn( $e ) => array( 'http-runtime', 'retry' ) === $e['args'] && $e['timestamp'] > time() ) ) : 'https://slack.com/api/chat.postMessage' === $post[0] && 'Bearer xoxb-test-bot' === $post[1]['headers']['Authorization'] && array( 'channel' => 'C123', 'thread_ts' => '1710000050.000001', 'text' => $posted ) === json_decode( $post[1]['body'], true ) );
+	$assert( "HTTP runtime: $name", $ok );
+}
+$http_calls = array(); WpCodingAgents_Inbound_Events::enqueue( array_merge( $event, array( 'external_id' => 'unconfigured-http', 'runtime_id' => 'runtime-unconfigured' ) ) ); WpCodingAgents_Runtime_Http::deliver( 'runtime-unconfigured', 'inbound_event' );
+$assert( 'HTTP runtime: unconfigured runtimes stay queued for their own consumer', array() === $http_calls && 'queued' === end( $wpdb->rows )['status'] );
 exit( $failures ? 1 : 0 );
