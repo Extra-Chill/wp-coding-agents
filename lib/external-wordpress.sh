@@ -50,12 +50,6 @@ PY
   fi
 }
 
-external_wordpress_validate() {
-  [ "${EXTERNAL_WORDPRESS:-false}" = true ] || return 0
-  [ "${DRY_RUN:-false}" = true ] && return 0
-  external_wordpress_wp_cmd core is-installed >/dev/null 2>&1 || error "External WordPress validation failed through the supplied control transport"
-}
-
 external_wordpress_wp_cmd() {
   local attempt=1 delay=1
   while [ "$attempt" -le 5 ]; do
@@ -74,7 +68,8 @@ external_wordpress_wp_cmd() {
 external_wordpress_project_context() {
   [ "${EXTERNAL_WORDPRESS:-false}" = true ] || return 0
   [ "${DRY_RUN:-false}" = true ] && return 0
-  local root parent generations lock lock_owner attempts staging generation raw json record filename layer destination content agent_args=()
+  local root parent generations lock lock_owner attempts staging generation raw paths filename layer needs_read content
+  local with_content=true agent_args=()
   [ -z "${AGENT_SLUG:-}" ] || agent_args=("--agent=$AGENT_SLUG")
   root="$(runtime_project_root)/.wp-coding-agents/context"
   parent="${root%/*}"
@@ -106,24 +101,61 @@ external_wordpress_project_context() {
   done
   printf '%s\n' "$lock_owner" > "$lock/pid"
 
-  raw="$(external_wordpress_wp_cmd datamachine memory injectable-files --format=json "${agent_args[@]}" 2>/dev/null)" || error "Could not list injectable Data Machine context through the external control transport"
-  json="$(printf '%s\n' "$raw" | sed -n '/^\[/,/^\]/p')"
-  [ -n "$json" ] || error "External Data Machine context listing returned no JSON"
+  # The listing also validates the external WordPress connection. Remove the
+  # plain listing and per-file reads once the minimum Data Machine supports
+  # --with-content. Older releases may reject the flag or omit the content key.
+  if ! raw="$(wp_cmd datamachine memory injectable-files --with-content --format=json "${agent_args[@]}" </dev/null 2>/dev/null)"; then
+    with_content=false
+    raw="$(external_wordpress_wp_cmd datamachine memory injectable-files --format=json "${agent_args[@]}" 2>/dev/null)" || error "Could not list injectable Data Machine context through the external control transport. Check that WordPress is reachable and installed and Data Machine is active."
+  fi
   mkdir -p "$generations"
   staging=$(mktemp -d "$generations/.tmp.XXXXXX") || error "Could not create projected context staging directory"
+  paths=$(python3 - "$staging" "$with_content" 3<<<"$raw" <<'PY'
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+staging = Path(sys.argv[1])
+with_content = sys.argv[2] == "true"
+with os.fdopen(3, encoding="utf-8") as stream:
+    raw = stream.read()
+# Ignore transport notices around the JSON array, including on compact output.
+start = re.search(r"^\[", raw, re.MULTILINE)
+if not start:
+    raise SystemExit("External Data Machine context listing returned no JSON")
+entries, _ = json.JSONDecoder().raw_decode(raw, start.start())
+
+# Only validated path metadata goes back to Bash, never embedded content.
+for item in entries:
+    if not isinstance(item, dict):
+        continue
+    filename, layer = item.get("filename"), item.get("layer")
+    if not isinstance(filename, str) or not isinstance(layer, str):
+        continue
+    if filename in ("", ".") or ".." in filename or any(c in filename for c in "/\0\t\n"):
+        raise SystemExit(f"Unsafe injectable context filename: {filename!r}")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", layer):
+        raise SystemExit(f"Unsafe injectable context layer: {layer!r}")
+    destination = staging / layer / filename
+    destination.parent.mkdir(exist_ok=True)
+    needs_read = not with_content or "content" not in item
+    if not needs_read:
+        # Match the per-file read, which ends the file with exactly one newline.
+        destination.write_bytes((item["content"].rstrip("\n") + "\n").encode("utf-8"))
+    print(filename, layer, int(needs_read), sep="\t")
+PY
+  ) || error "Could not materialize injectable Data Machine context"
   DM_AGENT_FILES=""
-  while IFS= read -r record; do
-    [ -n "$record" ] || continue
-    filename="${record%%$'\t'*}"
-    layer="${record#*$'\t'}"
-    case "$filename" in ''|*/*|*'..'*) error "Unsafe injectable context filename: $filename" ;; esac
-    case "$layer" in ''|*[!A-Za-z0-9_-]*) error "Unsafe injectable context layer: $layer" ;; esac
-    destination="$staging/$layer/$filename"
-    mkdir -p "$(dirname "$destination")"
-    content="$(external_wordpress_wp_cmd datamachine memory read "$filename" "${agent_args[@]}" 2>/dev/null)" || error "Could not read injectable Data Machine context '$filename' through the external control transport"
-    printf '%s\n' "$content" > "$destination"
+  while IFS=$'\t' read -r filename layer needs_read; do
+    [ -n "$filename" ] || continue
+    if [ "$needs_read" = 1 ]; then
+      content="$(external_wordpress_wp_cmd datamachine memory read "$filename" "${agent_args[@]}" 2>/dev/null)" || error "Could not read injectable Data Machine context '$filename' through the external control transport"
+      printf '%s\n' "$content" > "$staging/$layer/$filename"
+    fi
     DM_AGENT_FILES="${DM_AGENT_FILES}${DM_AGENT_FILES:+$'\n'}.wp-coding-agents/context/$layer/$filename"
-  done < <(printf '%s' "$json" | python3 -c 'import json,sys; [print(item["filename"] + "\t" + item["layer"]) for item in json.load(sys.stdin) if isinstance(item, dict) and isinstance(item.get("filename"), str) and isinstance(item.get("layer"), str)]')
+  done <<< "$paths"
   [ -n "$DM_AGENT_FILES" ] || error "External Data Machine context listing contains no file paths"
   generation="${staging##*/}"
   python3 - "$root" "$parent" "$generations" "$generation" <<'PY' || error "Could not atomically activate projected Data Machine context"
