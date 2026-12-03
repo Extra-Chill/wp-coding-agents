@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.12.28] - 2026-12-03
+
+### Changed
+- Inbound bridge: deliver queued events to an HTTP runtime and post Slack replies
+- Update homeboy to 0.520.0
+
 ## [3.12.27] - 2026-12-03
 
 ### Changed
