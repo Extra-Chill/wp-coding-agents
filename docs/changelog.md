@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.12.30] - 2026-12-04
+
+### Changed
+- Accept already-fetched Data Machine context for external WordPress setups
+- Update @extrachill/roadie to 0.94.0
+
 ## [3.12.29] - 2026-12-04
 
 ### Changed
