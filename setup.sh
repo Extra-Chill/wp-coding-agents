@@ -119,6 +119,10 @@ while [[ $# -gt 0 ]]; do
       WORDPRESS_USER="$2"
       shift 2
       ;;
+    --context-file)
+      EXTERNAL_WORDPRESS_CONTEXT_FILE="$2"
+      shift 2
+      ;;
     --local)
       LOCAL_MODE=true
       MODE="existing"
@@ -376,6 +380,11 @@ OPTIONS:
                       WordPress-side path passed only to the control transport
   --wordpress-user <user>
                       Optional WordPress user passed only to the control transport
+  --context-file <path>
+                      With --external-wordpress, project this already-fetched
+                      context instead of fetching it through the transport: the
+                      JSON array 'wp datamachine memory injectable-files
+                      --with-content --format=json' prints
   --local            Local machine mode (skip infrastructure: no apt, nginx,
                      systemd, SSL, service users). Works with any local
                      WordPress install (Studio, MAMP, manual, etc.)

@@ -74,12 +74,14 @@ check_context() {
   cmp "$TMP/SOUL.md" "$context/agent/SOUL.md"
   cmp "$TMP/SITE.md" "$context/site/SITE.md"
   [ "$DM_AGENT_FILES" = $'.wp-coding-agents/context/agent/SOUL.md\n.wp-coding-agents/context/site/SITE.md' ]
-  diff -u <(printf '%s\n' "$@") <(grep -E '^(CALL|injectable-files|--with-content|read|.*\.md|--agent=)' "$WP_TEST_ARGS")
+  diff -u <([ "$#" -eq 0 ] || printf '%s\n' "$@") <(grep -E '^(CALL|injectable-files|--with-content|read|.*\.md|--agent=)' "$WP_TEST_ARGS")
 }
 check_context inline CALL injectable-files --with-content --agent=test-agent
 check_context partial CALL injectable-files --with-content --agent=test-agent CALL read SITE.md --agent=test-agent
 check_context reject CALL injectable-files --with-content --agent=test-agent CALL injectable-files --agent=test-agent \
   CALL read SOUL.md --agent=test-agent CALL read SITE.md --agent=test-agent
+# Supplied context projects without a WordPress call.
+EXTERNAL_WORDPRESS_CONTEXT_FILE="$TMP/inline.json" check_context reject
 ! grep -R -F 'secret value with spaces' "$RUNTIME_PROJECT_ROOT"
 # Gateway credentials on external hosts remain environment-only.
 WITH_AI_GATEWAY=true
