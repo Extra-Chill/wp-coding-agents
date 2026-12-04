@@ -670,9 +670,45 @@ runtime_generate_instructions() {
     echo -e "${BLUE}[dry-run]${NC} Would symlink CLAUDE.md → AGENTS.md (Claude-model context)"
   else
     sed "s|{{WP_CLI_CMD}}|$wp_cli_display|g" "$agents_tmpl" > "$SITE_PATH/AGENTS.md"
+    if [ "${EXTERNAL_WORDPRESS:-false}" = true ]; then
+      agents_md_render_external_site "$SITE_PATH/AGENTS.md"
+    fi
     service_file_normalize_perms "$SITE_PATH/AGENTS.md"
     agents_md_symlink_claude_md
   fi
+}
+
+# Describe how an external runtime reaches the site: always through the control command, and,
+# when the runtime supplies them, through a mount of the site's files and a command that runs on
+# the WordPress host. Only facts the runtime supplied are stated.
+agents_md_render_external_site() {
+  local site_exec=""
+  [ -z "${SITE_EXEC_TRANSPORT_JSON:-}" ] || site_exec="./.wp-coding-agents/bin/site-exec"
+  python3 - "$1" "$WORDPRESS_PATH" "${WORDPRESS_MOUNT:-}" "$site_exec" <<'PY'
+import sys
+path, wordpress_path, mount, site_exec = sys.argv[1:]
+lines = []
+if mount:
+    lines.append(f"The WordPress files at `{wordpress_path}` are mounted at `{mount}`. Edits there change the live site at once.")
+else:
+    lines.append("The WordPress filesystem is not mounted in this runtime.")
+if site_exec:
+    lines.append(
+        f"`{site_exec} <command> [args...]` runs a command on the WordPress host, where the site lives at "
+        f"`{wordpress_path}`. Search the site there, for example `{site_exec} grep -rl <text> {wordpress_path}/wp-content`: "
+        "it runs where the files are, so it is far faster than searching through a mount."
+    )
+lines.append("Use the control command for live WordPress state and abilities.")
+if not mount:
+    lines.append(
+        "Make code changes only in the explicitly configured Git checkout roots; do not invent local "
+        "installed-source paths or repository authority."
+    )
+with open(path, encoding="utf-8") as stream:
+    content = stream.read()
+with open(path, "w", encoding="utf-8") as stream:
+    stream.write(content.replace("{{WORDPRESS_SITE}}", "\n\n".join(lines)))
+PY
 }
 
 # cwd; Pi reads it too. Relative target survives directory moves.

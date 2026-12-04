@@ -119,6 +119,10 @@ while [[ $# -gt 0 ]]; do
       WORDPRESS_USER="$2"
       shift 2
       ;;
+    --wordpress-mount)
+      WORDPRESS_MOUNT="$2"
+      shift 2
+      ;;
     --context-file)
       EXTERNAL_WORDPRESS_CONTEXT_FILE="$2"
       shift 2
@@ -380,6 +384,8 @@ OPTIONS:
                       WordPress-side path passed only to the control transport
   --wordpress-user <user>
                       Optional WordPress user passed only to the control transport
+  --wordpress-mount <path>
+                      Optional local directory where --wordpress-path is mounted
   --context-file <path>
                       With --external-wordpress, project this already-fetched
                       context instead of fetching it through the transport: the
@@ -574,6 +580,8 @@ ENVIRONMENT VARIABLES:
                      Explicit WP-CLI argv JSON (e.g., '["studio","wp"]')
   WP_CMD             Legacy command-string input; parsed once into argv
   WP_CONTROL_TRANSPORT_JSON  JSON argv array used by --external-wordpress
+  SITE_EXEC_TRANSPORT_JSON   Optional JSON argv array that runs a command on the
+                             WordPress host, for --external-wordpress
   HOMEBOY_EXTENSIONS_SOURCE  Homeboy extensions git URL/path
                      (default: https://github.com/Extra-Chill/homeboy-extensions.git)
 

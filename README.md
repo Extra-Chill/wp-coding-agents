@@ -302,8 +302,19 @@ Machine injectable files below `$RUNTIME_PROJECT_ROOT/.wp-coding-agents/context`
 runtime root. The transport must provide WordPress commands and must not be
 stored in project files.
 
+Two optional inputs describe more of how the runtime reaches the site, and the
+generated AGENTS.md states them for the agent:
+
+- `--wordpress-mount <path>`: the local directory where `--wordpress-path` is
+  mounted, so the agent can read and edit the site's files there.
+- `SITE_EXEC_TRANSPORT_JSON`: a JSON argv array that runs one command on the
+  WordPress host. Setup then installs `.wp-coding-agents/bin/site-exec`, which
+  appends its arguments to the transport. Searching the site through it runs
+  where the files are, which is far faster than searching a network mount.
+
 Start Roadie from the same runtime environment so the generated
-`.wp-coding-agents/bin/wp-control` wrapper can read the transport variables.
+`.wp-coding-agents/bin/wp-control` and `site-exec` wrappers can read the
+transport variables.
 External profiles deliberately avoid writing those variables to launchd or
 systemd units. Re-run setup to refresh projected Data Machine context.
 

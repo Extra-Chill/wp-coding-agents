@@ -1,5 +1,5 @@
 #!/bin/bash
-# External WordPress control transport for runtimes that do not mount the site.
+# External WordPress control transport for runtimes attached to a site they do not host.
 
 runtime_project_root() {
   printf '%s' "${RUNTIME_PROJECT_ROOT:-$SITE_PATH}"
@@ -7,6 +7,10 @@ runtime_project_root() {
 
 external_wordpress_control_command() {
   printf '%s' "$(runtime_project_root)/.wp-coding-agents/bin/wp-control"
+}
+
+external_wordpress_site_exec_command() {
+  printf '%s' "$(runtime_project_root)/.wp-coding-agents/bin/site-exec"
 }
 
 # Launcher that starts the chat bridge with the external site mapping. The bot
@@ -20,6 +24,10 @@ external_wordpress_prepare_transport() {
   [ -n "${RUNTIME_PROJECT_ROOT:-}" ] || error "--external-wordpress requires --runtime-project-root or RUNTIME_PROJECT_ROOT"
   [ -n "${WORDPRESS_PATH:-}" ] || error "--external-wordpress requires --wordpress-path or WORDPRESS_PATH"
   [ -n "${WP_CONTROL_TRANSPORT_JSON:-}" ] || error "--external-wordpress requires WP_CONTROL_TRANSPORT_JSON, a JSON argv array"
+  [ -z "${WORDPRESS_MOUNT:-}" ] || [[ "$WORDPRESS_MOUNT" == /* ]] || error "--wordpress-mount must be an absolute path"
+  if [ -n "${SITE_EXEC_TRANSPORT_JSON:-}" ]; then
+    wp_cli_transport_parse_json "$SITE_EXEC_TRANSPORT_JSON" || error "SITE_EXEC_TRANSPORT_JSON must be a non-empty JSON array of non-empty strings without NUL bytes"
+  fi
   wp_cli_transport_set_json "$WP_CONTROL_TRANSPORT_JSON"
   WP_CONTROL_TRANSPORT=("${WP_CLI_TRANSPORT[@]}")
 
@@ -37,6 +45,14 @@ external_wordpress_prepare_transport() {
     mkdir -p "$control_dir"
     cp "$SCRIPT_DIR/scripts/wp-control-transport.py" "$control_command"
     cp "$SCRIPT_DIR/scripts/external-wordpress-roadie.py" "$bridge_command"
+    # The wrapper exists only when the runtime supplies a transport, so AGENTS.md never names a
+    # command that cannot run.
+    if [ -n "${SITE_EXEC_TRANSPORT_JSON:-}" ]; then
+      cp "$SCRIPT_DIR/scripts/site-exec-transport.py" "$(external_wordpress_site_exec_command)"
+      chmod 0755 "$(external_wordpress_site_exec_command)"
+    else
+      rm -f "$(external_wordpress_site_exec_command)"
+    fi
     rm -f "$control_dir/kimaki" "$control_dir/kimaki-seed-credential"
     chmod 0755 "$control_command"
     chmod 0755 "$bridge_command"
