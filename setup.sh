@@ -603,7 +603,6 @@ install_source_report_integrity
 
 external_wordpress_prepare_transport
 detect_environment
-external_wordpress_validate
 
 # The source mode must resolve BEFORE anything that enforces it: the plugin set, the
 # runtime permission surfaces, and the AGENTS.md guidance all derive from it.

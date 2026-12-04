@@ -10,7 +10,7 @@ source "$SCRIPT_DIR/lib/external-wordpress.sh"
 source "$SCRIPT_DIR/lib/ai-gateway.sh"
 log() { :; }
 warn() { :; }
-error() { printf '%s\n' "$*" >&2; return 1; }
+error() { printf '%s\n' "$*" >&2; exit 1; }
 DRY_RUN=false
 LOCAL_MODE=true
 EXTERNAL_WORDPRESS=true
@@ -20,25 +20,66 @@ WORDPRESS_PATH='/remote/site root'
 WORDPRESS_USER='agent user'
 UPDATED_ITEMS=()
 mkdir -p "$RUNTIME_PROJECT_ROOT" "$TMP/bin"
+export WP_TEST_FIXTURES="$TMP"
+python3 - "$TMP" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+entries = [
+    {"filename": "SOUL.md", "layer": "agent", "content": "Tabs\t, quotes\"' and $backticks` 雪\r\n" * 4096},
+    {"filename": "SITE.md", "layer": "site", "content": "Site context\n"},
+]
+for entry in entries:
+    (root / entry["filename"]).write_bytes(entry["content"].encode("utf-8"))
+(root / "inline.json").write_text(json.dumps(entries))
+del entries[1]["content"]
+(root / "partial.json").write_text(json.dumps(entries))
+del entries[0]["content"]
+(root / "plain.json").write_text(json.dumps(entries))
+PY
 cat > "$TMP/bin/wp" <<'SH'
 #!/bin/bash
-printf '%s\n' "$@" >> "$WP_TEST_ARGS"
+printf '%s\n' 'CALL' "$@" >> "$WP_TEST_ARGS"
+shift 3 # Transport credential, WordPress user and WordPress path.
 case "$*" in
-  *'core is-installed'*) exit 0 ;;
-  *'option get siteurl'*) echo https://example.test ;;
-  *'datamachine agent paths'*) echo '{}' ;;
+  'option get siteurl') echo https://example.test ;;
+  'datamachine memory injectable-files --with-content --format=json '*)
+    [ "$WP_TEST_MODE" != reject ] || exit 1
+    printf '%s\n' 'Bootstrap notice'
+    cat "$WP_TEST_FIXTURES/$WP_TEST_MODE.json"
+    ;;
+  'datamachine memory injectable-files --format=json '*) cat "$WP_TEST_FIXTURES/plain.json" ;;
+  'datamachine memory read '*) cat "$WP_TEST_FIXTURES/$4" ;;
+  *) exit 1 ;;
 esac
 SH
 chmod +x "$TMP/bin/wp"
 export WP_TEST_ARGS="$TMP/args"
 export WP_CONTROL_TRANSPORT_JSON="[\"$TMP/bin/wp\",\"secret value with spaces\"]"
 external_wordpress_prepare_transport
-external_wordpress_validate
-"$RUNTIME_PROJECT_ROOT/.wp-coding-agents/bin/wp-control" core is-installed
+"$RUNTIME_PROJECT_ROOT/.wp-coding-agents/bin/wp-control" option get siteurl
 # Runtime launchers preserve path/user without writing transport credentials.
 grep -Fx -- '--path=/remote/site root' "$WP_TEST_ARGS"
 grep -Fx -- '--user=agent user' "$WP_TEST_ARGS"
 grep -Fx -- 'secret value with spaces' "$WP_TEST_ARGS"
+AGENT_SLUG=test-agent
+check_context() {
+  export WP_TEST_MODE="$1"
+  shift
+  : > "$WP_TEST_ARGS"
+  external_wordpress_project_context
+  context="$RUNTIME_PROJECT_ROOT/.wp-coding-agents/context"
+  cmp "$TMP/SOUL.md" "$context/agent/SOUL.md"
+  cmp "$TMP/SITE.md" "$context/site/SITE.md"
+  [ "$DM_AGENT_FILES" = $'.wp-coding-agents/context/agent/SOUL.md\n.wp-coding-agents/context/site/SITE.md' ]
+  diff -u <(printf '%s\n' "$@") <(grep -E '^(CALL|injectable-files|--with-content|read|.*\.md|--agent=)' "$WP_TEST_ARGS")
+}
+check_context inline CALL injectable-files --with-content --agent=test-agent
+check_context partial CALL injectable-files --with-content --agent=test-agent CALL read SITE.md --agent=test-agent
+check_context reject CALL injectable-files --with-content --agent=test-agent CALL injectable-files --agent=test-agent \
+  CALL read SOUL.md --agent=test-agent CALL read SITE.md --agent=test-agent
 ! grep -R -F 'secret value with spaces' "$RUNTIME_PROJECT_ROOT"
 # Gateway credentials on external hosts remain environment-only.
 WITH_AI_GATEWAY=true
@@ -50,7 +91,8 @@ ai_gateway_write_env
 [ ! -e "$RUNTIME_PROJECT_ROOT/wp-content" ]
 WP_CONTROL_TRANSPORT_JSON='["/does/not/exist"]'
 external_wordpress_prepare_transport
-if external_wordpress_validate; then
-  echo 'FAIL: unavailable transport validated'; exit 1
+if (sleep() { :; }; external_wordpress_project_context) > "$TMP/failure" 2>&1; then
+  echo 'FAIL: unavailable transport projected context'; exit 1
 fi
+grep -F 'Could not list injectable Data Machine context through the external control transport' "$TMP/failure"
 echo 'PASS: external WordPress Pi-only transport'
