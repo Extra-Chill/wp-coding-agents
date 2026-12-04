@@ -101,10 +101,15 @@ external_wordpress_project_context() {
   done
   printf '%s\n' "$lock_owner" > "$lock/pid"
 
-  # The listing also validates the external WordPress connection. Remove the
-  # plain listing and per-file reads once the minimum Data Machine supports
-  # --with-content. Older releases may reject the flag or omit the content key.
-  if ! raw="$(wp_cmd datamachine memory injectable-files --with-content --format=json "${agent_args[@]}" </dev/null 2>/dev/null)"; then
+  # A caller that already fetched the context, such as a control plane that
+  # reads it over REST, passes it in and spares a WordPress boot here.
+  # Otherwise the listing also validates the external WordPress connection.
+  # Remove the plain listing and per-file reads once the minimum Data Machine
+  # supports --with-content. Older releases may reject the flag or omit the
+  # content key.
+  if [ -n "${EXTERNAL_WORDPRESS_CONTEXT_FILE:-}" ]; then
+    raw="$(<"$EXTERNAL_WORDPRESS_CONTEXT_FILE")" || error "Could not read the supplied Data Machine context file: $EXTERNAL_WORDPRESS_CONTEXT_FILE"
+  elif ! raw="$(wp_cmd datamachine memory injectable-files --with-content --format=json "${agent_args[@]}" </dev/null 2>/dev/null)"; then
     with_content=false
     raw="$(external_wordpress_wp_cmd datamachine memory injectable-files --format=json "${agent_args[@]}" 2>/dev/null)" || error "Could not list injectable Data Machine context through the external control transport. Check that WordPress is reachable and installed and Data Machine is active."
   fi
