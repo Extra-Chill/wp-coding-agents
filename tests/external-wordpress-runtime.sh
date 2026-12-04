@@ -8,6 +8,7 @@ source "$SCRIPT_DIR/lib/common.sh"
 source "$SCRIPT_DIR/lib/wordpress.sh"
 source "$SCRIPT_DIR/lib/external-wordpress.sh"
 source "$SCRIPT_DIR/lib/ai-gateway.sh"
+source "$SCRIPT_DIR/lib/agents-md-guidance.sh"
 log() { :; }
 warn() { :; }
 error() { printf '%s\n' "$*" >&2; exit 1; }
@@ -64,6 +65,27 @@ external_wordpress_prepare_transport
 grep -Fx -- '--path=/remote/site root' "$WP_TEST_ARGS"
 grep -Fx -- '--user=agent user' "$WP_TEST_ARGS"
 grep -Fx -- 'secret value with spaces' "$WP_TEST_ARGS"
+# A runtime without site-exec gets no wrapper, and AGENTS.md says the site is not mounted.
+[ ! -e "$RUNTIME_PROJECT_ROOT/.wp-coding-agents/bin/site-exec" ]
+IS_STUDIO=false
+runtime_generate_instructions
+grep -Fx 'The WordPress filesystem is not mounted in this runtime.' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
+grep -F 'site-exec' "$RUNTIME_PROJECT_ROOT/AGENTS.md" && exit 1
+# A runtime that supplies a mount and site-exec gets the wrapper and both facts in AGENTS.md.
+export SITE_EXEC_TRANSPORT_JSON="[\"$TMP/bin/wp\",\"exec secret\"]"
+WORDPRESS_MOUNT=/workspace/site
+external_wordpress_prepare_transport
+: > "$WP_TEST_ARGS"
+"$RUNTIME_PROJECT_ROOT/.wp-coding-agents/bin/site-exec" grep -rl 'two words' /remote 2>/dev/null || true
+diff -u <(printf '%s\n' CALL 'exec secret' grep -rl 'two words' /remote) "$WP_TEST_ARGS"
+rm "$RUNTIME_PROJECT_ROOT/AGENTS.md"
+runtime_generate_instructions
+grep -F 'The WordPress files at `/remote/site root` are mounted at `/workspace/site`.' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
+grep -F '`./.wp-coding-agents/bin/site-exec <command> [args...]` runs a command on the WordPress host' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
+grep -F -e 'not mounted' -e '{{' -e 'exec secret' "$RUNTIME_PROJECT_ROOT/AGENTS.md" && exit 1
+unset SITE_EXEC_TRANSPORT_JSON WORDPRESS_MOUNT
+external_wordpress_prepare_transport
+[ ! -e "$RUNTIME_PROJECT_ROOT/.wp-coding-agents/bin/site-exec" ]
 AGENT_SLUG=test-agent
 check_context() {
   export WP_TEST_MODE="$1"
