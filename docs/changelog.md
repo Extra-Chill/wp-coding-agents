@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.13.0] - 2026-12-04
+
+### Added
+- host-config opt-in and multisite drain
+
 ## [3.12.41] - 2026-12-04
 
 ### Changed
