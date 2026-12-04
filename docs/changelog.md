@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.13.1] - 2026-12-04
+
+### Added
+- describe a mounted site and a site-exec command
+
+### Changed
+- Update homeboy to 0.530.0
+
 ## [3.13.0] - 2026-12-04
 
 ### Added
