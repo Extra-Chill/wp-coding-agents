@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.12.29] - 2026-12-04
+
+### Changed
+- fetch external WordPress context in one WP-CLI call
+- Update @extrachill/roadie to 0.93.2
+
 ## [3.12.28] - 2026-12-03
 
 ### Changed
