@@ -1,0 +1,12 @@
+[Unit]
+Description=Optional Data Machine queue worker (wp-coding-agents)
+After=network.target
+
+[Service]
+Slice=wp-coding-agents.slice
+Type=oneshot
+User=www-data
+WorkingDirectory=/var/www/site
+Environment=HOME=/var/www
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/sh -lc 'cd "/var/www/site" && urls=$$(wp site list --field=url --archived=0 --deleted=0) || exit 1; failed=0; for url in $$urls; do wp --url="$$url" cli has-command "datamachine worker" </dev/null >/dev/null 2>&1 || continue; wp datamachine worker run --once --url="$$url" </dev/null || { echo "datamachine-worker: $$url failed" >&2; failed=1; }; done; exit $$failed'
