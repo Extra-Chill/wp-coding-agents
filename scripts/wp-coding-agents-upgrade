@@ -181,7 +181,7 @@ host_config_account_valid() {
 # Any unknown key, malformed line, or invalid value is a parse failure and
 # upgrade.sh must not run. Sets HOST_CONFIG_FLAGS.
 host_config_parse() {
-  local content="$1" line key value chat_agent= users= user
+  local content="$1" line key value chat_agent= users= user worker=
   local -a accounts=()
   HOST_CONFIG_FLAGS=()
   while IFS= read -r line; do
@@ -205,6 +205,12 @@ host_config_parse() {
         done
         users="$value"
         ;;
+      DATAMACHINE_WORKER)
+        case "$value" in
+          enabled|disabled) worker="$value" ;;
+          *) log "host config: invalid DATAMACHINE_WORKER value (expected enabled|disabled)"; return 1 ;;
+        esac
+        ;;
       *) log "host config: unknown key '$key'"; return 1 ;;
     esac
   done <<< "$content"
@@ -217,6 +223,13 @@ host_config_parse() {
   fi
   # Always pass the desired list, including empty on removal. No durable copy.
   HOST_CONFIG_FLAGS+=(--self-upgrade-users "$users")
+  # The worker opt-in persists through its state file, so absence must pass
+  # the explicit default (disabled) to remove it on the next self-upgrade.
+  if [ "$worker" = enabled ]; then
+    HOST_CONFIG_FLAGS+=(--with-datamachine-worker)
+  else
+    HOST_CONFIG_FLAGS+=(--no-datamachine-worker)
+  fi
 }
 
 # Fetch, read and validate the host config; fail closed before upgrade.sh

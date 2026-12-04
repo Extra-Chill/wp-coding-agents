@@ -197,15 +197,24 @@ push_content 'WORDPRESS_CHAT_AGENT=$(reboot)'
 refused; check $? "a command substitution in the value fails closed"
 
 push_content 'SELF_UPGRADE_USERS=root, root'
-[ "$(collect)" = "$(printf -- '--no-wordpress-chat\n--self-upgrade-users\nroot, root')" ]; check $? "reviewed local account list becomes one upgrade flag argument"
+[ "$(collect)" = "$(printf -- '--no-wordpress-chat\n--self-upgrade-users\nroot, root\n--no-datamachine-worker')" ]; check $? "reviewed local account list becomes one upgrade flag argument"
 for bad in no_such_wca_user_871 'root;id' '%root' 'ROOT' 'root ALL'; do
   push_content "SELF_UPGRADE_USERS=$bad"
   refused; check $? "host config rejects account '$bad' before upgrade"
 done
 
+push_content 'DATAMACHINE_WORKER=enabled'
+[ "$(collect | tail -1)" = "--with-datamachine-worker" ]; check $? "DATAMACHINE_WORKER=enabled maps to --with-datamachine-worker"
+push_content 'DATAMACHINE_WORKER=disabled'
+[ "$(collect | tail -1)" = "--no-datamachine-worker" ]; check $? "DATAMACHINE_WORKER=disabled maps to --no-datamachine-worker"
+for bad in true 1 Enabled 'enabled;id' ''; do
+  push_content "DATAMACHINE_WORKER=$bad"
+  refused; check $? "host config rejects DATAMACHINE_WORKER='$bad'"
+done
+
 # Removing keys must remove their effects, including an explicit empty list.
 push_content '# opt-in removed'
-[ "$(collect)" = "$(printf -- '--no-wordpress-chat\n--self-upgrade-users')" ]; check $? "absent keys disable chat and clear extra upgrade users"
+[ "$(collect)" = "$(printf -- '--no-wordpress-chat\n--self-upgrade-users\n\n--no-datamachine-worker')" ]; check $? "absent keys disable chat, clear extra upgrade users, and restore the default-disabled worker"
 
 # Missing file, ref, or repo are hard failures recorded through record.
 hard_fail() { rm -f "$TMP/record"; ( host_config_collect_flags ) >/dev/null 2>&1 && return 1; grep -qx "$1" "$TMP/record"; }

@@ -54,12 +54,73 @@ _datamachine_worker_command() {
     printf -v quoted '%q' "$argument"
     command="${command:+$command }$quoted"
   done
+  if [ "${MULTISITE:-false}" = true ]; then
+    # One process per live network site: Action Scheduler tables and active
+    # plugins are per site, and switch_to_blog would not load per-site
+    # plugins. Sites are resolved each tick (no hand-maintained list). Sites
+    # without Data Machine are skipped; one site's failure does not stop the
+    # rest, but makes the tick exit non-zero so it stays visible.
+    printf 'cd "%s" && urls=$(%s site list --field=url --archived=0 --deleted=0) || exit 1; failed=0; for url in $urls; do %s --url="$url" cli has-command "datamachine worker" </dev/null >/dev/null 2>&1 || continue; %s datamachine worker run --once --url="$url" </dev/null || { echo "datamachine-worker: $url failed" >&2; failed=1; }; done; exit $failed' \
+      "$SITE_PATH" "$command" "$command" "$command"
+    return
+  fi
   printf 'cd "%s" && %s datamachine worker run --once' "$SITE_PATH" "$command"
 }
 
+# systemd expands $VAR and %specifiers in ExecStart; escape them so the shell
+# receives the command verbatim.
+_datamachine_worker_systemd_exec() {
+  local command
+  command="$(_datamachine_worker_command)" || return 1
+  command="${command//%/%%}"
+  command="${command//\$/\$\$}"
+  printf '%s' "$command"
+}
+
+# The worker must run as the WordPress file owner (the web user), not the
+# agent account: Data Machine writes job files under uploads that the web
+# user later rewrites. Resolution: explicit DATAMACHINE_WORKER_USER override,
+# then the non-root owner of wp-content/uploads, then of wp-content, then the
+# service user.
+datamachine_worker_service_user() {
+  local candidate owner
+  if [ -n "${DATAMACHINE_WORKER_USER:-}" ]; then
+    printf '%s' "$DATAMACHINE_WORKER_USER"
+    return
+  fi
+  for candidate in "$SITE_PATH/wp-content/uploads" "$SITE_PATH/wp-content"; do
+    [ -e "$candidate" ] || continue
+    owner="$(file_owner "$candidate" 2>/dev/null || true)"
+    if [ -n "$owner" ] && [ "$owner" != root ] && [ "$owner" != UNKNOWN ]; then
+      printf '%s' "$owner"
+      return
+    fi
+  done
+  printf '%s' "$SERVICE_USER"
+}
+
+datamachine_worker_service_home() {
+  local user="$1" home=""
+  if [ "$user" = "$SERVICE_USER" ]; then
+    printf '%s' "$SERVICE_HOME"
+    return
+  fi
+  if [ -n "${DATAMACHINE_WORKER_HOME:-}" ]; then
+    printf '%s' "$DATAMACHINE_WORKER_HOME"
+    return
+  fi
+  if command -v getent >/dev/null 2>&1; then
+    home="$(getent passwd "$user" 2>/dev/null | cut -d: -f6)"
+  fi
+  printf '%s' "${home:-$SITE_PATH}"
+}
+
 datamachine_worker_render_systemd_service() {
-  local resource_policy
+  local resource_policy worker_user worker_home exec_command
   resource_policy="$(agent_systemd_resource_policy)" || return $?
+  worker_user="$(datamachine_worker_service_user)"
+  worker_home="$(datamachine_worker_service_home "$worker_user")"
+  exec_command="$(_datamachine_worker_systemd_exec)" || return 1
   cat <<EOF
 [Unit]
 Description=Optional Data Machine queue worker (wp-coding-agents)
@@ -68,11 +129,11 @@ After=network.target
 [Service]
 $resource_policy
 Type=oneshot
-User=$SERVICE_USER
+User=$worker_user
 WorkingDirectory=$SITE_PATH
-Environment=HOME=$SERVICE_HOME$(homeboy_data_dir_systemd_env)
+Environment=HOME=$worker_home$(homeboy_data_dir_systemd_env)
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=/bin/sh -lc '$(_datamachine_worker_command)'
+ExecStart=/bin/sh -lc '$exec_command'
 EOF
 }
 

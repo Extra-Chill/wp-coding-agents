@@ -22,6 +22,65 @@ if grep -q 'wp cron event run --due-now' <<< "$service"; then
   exit 1
 fi
 grep -q '^OnUnitActiveSec=2min$' <<< "$timer"
+
+# The worker runs as the WordPress file owner (web user), not the agent
+# account (#955 addendum). Explicit override wins; otherwise the non-root owner
+# of wp-content/uploads; root-owned or missing trees fall back to SERVICE_USER.
+override_service="$(DATAMACHINE_WORKER_USER=www-data DATAMACHINE_WORKER_HOME=/var/www datamachine_worker_render_systemd_service)"
+grep -q '^User=www-data$' <<< "$override_service"
+grep -q '^Environment=HOME=/var/www$' <<< "$override_service"
+(
+  file_owner() { case "$1" in */wp-content/uploads) echo web-owner ;; *) echo root ;; esac; }
+  owner_root="$(mktemp -d)"
+  mkdir -p "$owner_root/wp-content/uploads"
+  SITE_PATH="$owner_root"
+  [ "$(datamachine_worker_service_user)" = web-owner ]
+  file_owner() { echo root; }
+  [ "$(datamachine_worker_service_user)" = chubes ]
+  rm -rf "$owner_root"
+)
+
+# Multisite drains every live site, one process per site with --url. systemd
+# receives $$-escaped variables; single-site output above stays unchanged.
+multisite_service="$(MULTISITE=true DATAMACHINE_WORKER_USER=www-data DATAMACHINE_WORKER_HOME=/var/www datamachine_worker_render_systemd_service)"
+diff -u "$snapshot_dir/systemd-service-multisite" <(printf '%s\n' "$multisite_service")
+grep -Fq 'wp site list --field=url --archived=0 --deleted=0' <<< "$multisite_service"
+grep -Fq 'wp datamachine worker run --once --url="$$url"' <<< "$multisite_service"
+
+# Execute the rendered multisite command against a stub wp: a site without
+# Data Machine is a no-op, a failing site does not stop the next one, and the
+# tick exits non-zero so the failure stays visible.
+ms_root="$(mktemp -d)"
+mkdir -p "$ms_root/bin" "$ms_root/site"
+cat > "$ms_root/bin/wp" <<'STUB'
+#!/bin/sh
+echo "$*" >> "$WP_STUB_LOG"
+case "$*" in
+  "site list --field=url --archived=0 --deleted=0") printf 'https://a.test/\nhttps://nodm.test/\nhttps://bad.test/\nhttps://c.test/\n' ;;
+  *nodm.test*"cli has-command"*) exit 1 ;;
+  *"cli has-command"*) exit 0 ;;
+  *"--url=https://bad.test/"*) exit 1 ;;
+  *) exit 0 ;;
+esac
+STUB
+chmod +x "$ms_root/bin/wp"
+ms_status=0
+(
+  MULTISITE=true SITE_PATH="$ms_root/site"
+  DATAMACHINE_WORKER_TRANSPORT=(wp)
+  ms_command="$(_datamachine_worker_command)"
+  PATH="$ms_root/bin:$PATH" WP_STUB_LOG="$ms_root/log" /bin/sh -c "$ms_command" 2>"$ms_root/err"
+) || ms_status=$?
+[ "$ms_status" -eq 1 ]
+grep -qx 'datamachine worker run --once --url=https://a.test/' "$ms_root/log"
+grep -qx 'datamachine worker run --once --url=https://c.test/' "$ms_root/log"
+grep -qx 'datamachine worker run --once --url=https://bad.test/' "$ms_root/log"
+if grep -q 'worker run --once --url=https://nodm.test/' "$ms_root/log"; then
+  echo "FAIL: site without Data Machine must be skipped" >&2
+  exit 1
+fi
+grep -q 'datamachine-worker: https://bad.test/ failed' "$ms_root/err"
+rm -rf "$ms_root"
 grep -q '<integer>120</integer>' <<< "$plist"
 grep -q 'com.wp.datamachine-worker' <<< "$plist"
 

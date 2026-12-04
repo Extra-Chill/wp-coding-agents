@@ -194,9 +194,31 @@ present:
 ```
 
 The choice persists across upgrades. Disable it and remove the managed launchd
-or systemd service with `./upgrade.sh --no-datamachine-worker`. The worker runs
-one bounded `wp datamachine worker run --once` pass every two minutes; it does
-not execute generic due WP-Cron events.
+or systemd service with `./upgrade.sh --no-datamachine-worker`. Hosts using
+self-upgrade can opt in from their reviewed host config with
+`DATAMACHINE_WORKER=enabled`; removing the key restores the default (disabled).
+
+The worker runs one bounded `wp datamachine worker run --once` pass every two
+minutes; it does not execute generic due WP-Cron events. `--once` is used
+instead of a long `--time-limit` on purpose: each pass is bounded by Data
+Machine's default drain limits, the systemd unit is `Type=oneshot` so a tick
+never overlaps the next, and on multisite the per-site passes run sequentially
+inside one tick, where a per-process time limit near the interval would starve
+later sites. If one pass per tick does not keep up, shorten the cadence rather
+than lengthening a single pass.
+
+On multisite, each tick resolves the live sites at runtime
+(`wp site list --field=url --archived=0 --deleted=0`) and runs one
+`datamachine worker run --once --url=<site>` per site: Action Scheduler tables
+and active plugins are per site. Sites without Data Machine are skipped, and a
+failing site does not stop the rest (the tick exits non-zero so it is visible).
+
+The systemd unit runs as the WordPress file owner (the web user), not the agent
+service account, because Data Machine writes job files under `uploads/` that
+WP-Cron later rewrites as the web user. The user is the non-root owner of
+`wp-content/uploads` (then `wp-content`), falling back to the service user;
+override with `DATAMACHINE_WORKER_USER=<user>` (and optionally
+`DATAMACHINE_WORKER_HOME`) in the setup/upgrade environment.
 
 ### Linux runtime memory policy
 
@@ -644,7 +666,7 @@ sudo /usr/local/sbin/wp-coding-agents-upgrade status
 
 Roadie's `/upgrade-and-restart` and `roadie upgrade` call `start` through the bundled `host-upgrade.mjs` Roadie plugin (`ROADIE_PLUGINS`). `start` launches the upgrade in its own transient systemd unit (`wp-coding-agents-upgrade.service`), so it survives the bridge restart it causes. That unit fetches the root-owned checkout setup ran from, checks out `origin/main` detached, runs `upgrade.sh`, and restarts the site's enabled Roadie unit on success. The caller supplies no path, ref or content, so the agent decides when an upgrade runs, never what runs. The command is installed only when the checkout and every parent directory are root-owned and not group- or world-writable; otherwise the grant would amount to a root shell. Config: `/etc/wp-coding-agents/self-upgrade.conf`. One site per host.
 
-Opt-in flags for that unattended `upgrade.sh` run (`--wordpress-chat-agent` and `--self-upgrade-users`) are declared in a reviewed git repo, not passed by the agent. Record it once with `--host-config-repo <git-url> --host-config-path <path-in-repo>` (and optionally `--host-config-ref`, default `main`); the values persist in `self-upgrade.conf` across upgrades. During `apply` the wrapper fetches that repo into a root-owned bare mirror (`/var/lib/wp-coding-agents/host-config.git`) and reads the file with `git show <ref>:<path>` — never a working tree — so only merged content takes effect. The file is `KEY=value` lines against an allowlist (`WORDPRESS_CHAT_AGENT=<slug>`, `SELF_UPGRADE_USERS=<accounts>`); unknown keys, malformed lines or invalid values fail the apply before `upgrade.sh` runs, and a key removed from the repo removes its effect (`--no-wordpress-chat` tears the connector down and deletes its durable env file). `SELF_UPGRADE_USERS=deploy` opts existing local accounts into the same bounded sudo grant as the service user: exactly `start` and `status`, never `apply`. Multiple accounts may be comma- or space-separated (no shell quoting in host.conf). Names must match `[a-z_][a-z0-9_-]*` with an optional trailing `$`, at most 32 characters, and exist in `/etc/passwd`; unknown or malformed accounts fail closed. Setup and upgrade also accept `--self-upgrade-users 'deploy otheruser'`. The list is not persisted in `self-upgrade.conf`: omitting the flag, or removing the host.conf key, removes additional grants on the next upgrade while preserving the service user's grant. A host can bootstrap this by adding the key to its reviewed config: the next self-upgrade runs `upgrade.sh` as root and installs the grant.
+Opt-in flags for that unattended `upgrade.sh` run (`--wordpress-chat-agent`, `--self-upgrade-users`, and `--with-datamachine-worker`/`--no-datamachine-worker`) are declared in a reviewed git repo, not passed by the agent. Record it once with `--host-config-repo <git-url> --host-config-path <path-in-repo>` (and optionally `--host-config-ref`, default `main`); the values persist in `self-upgrade.conf` across upgrades. During `apply` the wrapper fetches that repo into a root-owned bare mirror (`/var/lib/wp-coding-agents/host-config.git`) and reads the file with `git show <ref>:<path>` — never a working tree — so only merged content takes effect. The file is `KEY=value` lines against an allowlist (`WORDPRESS_CHAT_AGENT=<slug>`, `SELF_UPGRADE_USERS=<accounts>`, `DATAMACHINE_WORKER=enabled|disabled`); unknown keys, malformed lines or invalid values fail the apply before `upgrade.sh` runs, and a key removed from the repo removes its effect (`--no-wordpress-chat` tears the connector down and deletes its durable env file; a removed `DATAMACHINE_WORKER` passes `--no-datamachine-worker`, restoring the default-disabled worker). `SELF_UPGRADE_USERS=deploy` opts existing local accounts into the same bounded sudo grant as the service user: exactly `start` and `status`, never `apply`. Multiple accounts may be comma- or space-separated (no shell quoting in host.conf). Names must match `[a-z_][a-z0-9_-]*` with an optional trailing `$`, at most 32 characters, and exist in `/etc/passwd`; unknown or malformed accounts fail closed. Setup and upgrade also accept `--self-upgrade-users 'deploy otheruser'`. The list is not persisted in `self-upgrade.conf`: omitting the flag, or removing the host.conf key, removes additional grants on the next upgrade while preserving the service user's grant. A host can bootstrap this by adding the key to its reviewed config: the next self-upgrade runs `upgrade.sh` as root and installs the grant.
 
 For CI, `sudo /usr/local/sbin/wp-coding-agents-upgrade status` prints `running` or `idle` on the first line, then `last: none` or `last: <UTC timestamp> exit=<result> commit=<sha>`. Poll until `idle` with a new last-result timestamp; require `exit=0` for success (failures may use a symbolic result). Status exits zero when it prints, not according to the last upgrade's outcome. `start` exits 3 if an upgrade is already running.
 
