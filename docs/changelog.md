@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.16.0] - 2026-12-05
+
+### Added
+- read adapter config from an option
+
 ## [3.15.0] - 2026-12-05
 
 ### Added
