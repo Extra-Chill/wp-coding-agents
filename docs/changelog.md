@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.14.0] - 2026-12-05
+
+### Added
+- add wp-coding-agents-runtime dispatch transport
+
 ## [3.13.13] - 2026-12-05
 
 ### Changed
