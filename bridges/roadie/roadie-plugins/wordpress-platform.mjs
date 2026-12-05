@@ -394,6 +394,7 @@ const RUNTIME_MODULES = [
   'conversation-intake.js',
   'hrana-server.js',
   'session-handler/thread-session-runtime.js',
+  'session-handler/runtime-registry.js',
 ]
 
 // The Roadie worker inherits the wrapper's argv[1]. On managed installs that
