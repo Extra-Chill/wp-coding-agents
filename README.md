@@ -229,8 +229,18 @@ service reservations and OS headroom, with a floor of 512 MiB or 10% of RAM,
 whichever is smaller. The default `MemoryHigh` is the smaller of 40% of RAM and
 90% of the computed ceiling. Override either limit in the setup/upgrade environment
 with `AGENT_MEMORY_HIGH_PERCENT` or `AGENT_MEMORY_MAX_PERCENT` (integers from 1
-through 99, with high no greater than max). When only max is overridden, high
-defaults to the smaller of 40% and the overridden max.
+through 99, with high no greater than max), or pass `upgrade.sh
+--agent-memory-high-percent <n>` / `--agent-memory-max-percent <n>`. When only
+max is overridden, high defaults to the smaller of 40% and the overridden max.
+Hosts using the agent self-upgrade can pin these in their reviewed host config
+instead (see below), so the next upgrade does not overwrite a hand edit.
+
+The slice is sized only from configured inputs: the per-service defaults, the
+FPM pool math, and the `HOST_*_RESERVED_MB` overrides. Live service usage
+(`MemoryCurrent`, which includes page cache and load spikes) is never consulted,
+so the same host config always produces the same slice, however busy the host
+is when upgrade runs. Every reconcile logs the computed `MemoryHigh` and
+`MemoryMax` with their inputs (overrides, `MemTotal`, and each reservation).
 
 Linux VPS service reconciliation also writes
 `/etc/systemd/system/<unit>.d/wp-coding-agents-oom.conf` for installed
@@ -261,9 +271,10 @@ worker if the limit is unavailable or unlimited. FPM units without readable,
 sized pools retain a 20% allowance. Set `PHP_FPM_CONFIG_ROOT` to replace `/etc/php`.
 
 Set `HOST_DB_RESERVED_MB`, `HOST_CACHE_RESERVED_MB`, `HOST_FPM_RESERVED_MB` (per
-FPM unit), or `HOST_OS_RESERVED_MB` in MiB to override these defaults. Pass the
-same reservation overrides to setup, upgrade, and verify. Service reservations
-never fall below live cgroup usage. Rerun upgrade after changing pool sizes to
+FPM unit), or `HOST_OS_RESERVED_MB` in MiB to override these defaults (or pass
+`upgrade.sh --host-db-reserved-mb`, `--host-cache-reserved-mb`,
+`--host-fpm-reserved-mb`, `--host-os-reserved-mb`). Pass the same reservation
+overrides to setup, upgrade, and verify. Rerun upgrade after changing pool sizes to
 update the agent ceiling. OOM scores and the slice cannot prevent data services
 from exhausting RAM on their own. Existing agents join the slice on restart
 through the normal service upgrade lifecycle.
@@ -692,7 +703,7 @@ sudo /usr/local/sbin/wp-coding-agents-upgrade status
 
 Roadie's `/upgrade-and-restart` and `roadie upgrade` call `start` through the bundled `host-upgrade.mjs` Roadie plugin (`ROADIE_PLUGINS`). `start` launches the upgrade in its own transient systemd unit (`wp-coding-agents-upgrade.service`), so it survives the bridge restart it causes. That unit fetches the root-owned checkout setup ran from, checks out `origin/main` detached, runs `upgrade.sh`, and restarts the site's enabled Roadie unit on success. The caller supplies no path, ref or content, so the agent decides when an upgrade runs, never what runs. The command is installed only when the checkout and every parent directory are root-owned and not group- or world-writable; otherwise the grant would amount to a root shell. Config: `/etc/wp-coding-agents/self-upgrade.conf`. One site per host.
 
-Opt-in flags for that unattended `upgrade.sh` run (`--wordpress-chat-agent`, `--self-upgrade-users`, and `--with-datamachine-worker`/`--no-datamachine-worker`) are declared in a reviewed git repo, not passed by the agent. Record it once with `--host-config-repo <git-url> --host-config-path <path-in-repo>` (and optionally `--host-config-ref`, default `main`); the values persist in `self-upgrade.conf` across upgrades. During `apply` the wrapper fetches that repo into a root-owned bare mirror (`/var/lib/wp-coding-agents/host-config.git`) and reads the file with `git show <ref>:<path>` — never a working tree — so only merged content takes effect. The file is `KEY=value` lines against an allowlist (`WORDPRESS_CHAT_AGENT=<slug>`, `SELF_UPGRADE_USERS=<accounts>`, `DATAMACHINE_WORKER=enabled|disabled`); unknown keys, malformed lines or invalid values fail the apply before `upgrade.sh` runs, and a key removed from the repo removes its effect (`--no-wordpress-chat` tears the connector down and deletes its durable env file; a removed `DATAMACHINE_WORKER` passes `--no-datamachine-worker`, restoring the default-disabled worker). `SELF_UPGRADE_USERS=deploy` opts existing local accounts into the same bounded sudo grant as the service user: exactly `start` and `status`, never `apply`. Multiple accounts may be comma- or space-separated (no shell quoting in host.conf). Names must match `[a-z_][a-z0-9_-]*` with an optional trailing `$`, at most 32 characters, and exist in `/etc/passwd`; unknown or malformed accounts fail closed. Setup and upgrade also accept `--self-upgrade-users 'deploy otheruser'`. The list is not persisted in `self-upgrade.conf`: omitting the flag, or removing the host.conf key, removes additional grants on the next upgrade while preserving the service user's grant. A host can bootstrap this by adding the key to its reviewed config: the next self-upgrade runs `upgrade.sh` as root and installs the grant.
+Opt-in flags for that unattended `upgrade.sh` run (`--wordpress-chat-agent`, `--self-upgrade-users`, `--with-datamachine-worker`/`--no-datamachine-worker`, and the agent slice budget pins) are declared in a reviewed git repo, not passed by the agent. Record it once with `--host-config-repo <git-url> --host-config-path <path-in-repo>` (and optionally `--host-config-ref`, default `main`); the values persist in `self-upgrade.conf` across upgrades. During `apply` the wrapper fetches that repo into a root-owned bare mirror (`/var/lib/wp-coding-agents/host-config.git`) and reads the file with `git show <ref>:<path>` — never a working tree — so only merged content takes effect. The file is `KEY=value` lines against an allowlist (`WORDPRESS_CHAT_AGENT=<slug>`, `SELF_UPGRADE_USERS=<accounts>`, `DATAMACHINE_WORKER=enabled|disabled`, `AGENT_MEMORY_HIGH_PERCENT=<1-99>`, `AGENT_MEMORY_MAX_PERCENT=<1-99>`, and `HOST_DB_RESERVED_MB`/`HOST_CACHE_RESERVED_MB`/`HOST_FPM_RESERVED_MB`/`HOST_OS_RESERVED_MB=<MiB>`); unknown keys, malformed lines or invalid values fail the apply before `upgrade.sh` runs, and a key removed from the repo removes its effect (`--no-wordpress-chat` tears the connector down and deletes its durable env file; a removed `DATAMACHINE_WORKER` passes `--no-datamachine-worker`, restoring the default-disabled worker; removed memory keys pass no flag, restoring the computed slice). `AGENT_MEMORY_MAX_PERCENT=18` renders the slice with `MemoryMax=18%`; percentages must be integers from 1 through 99 with high no greater than max, and reservations must be whole MiB. `SELF_UPGRADE_USERS=deploy` opts existing local accounts into the same bounded sudo grant as the service user: exactly `start` and `status`, never `apply`. Multiple accounts may be comma- or space-separated (no shell quoting in host.conf). Names must match `[a-z_][a-z0-9_-]*` with an optional trailing `$`, at most 32 characters, and exist in `/etc/passwd`; unknown or malformed accounts fail closed. Setup and upgrade also accept `--self-upgrade-users 'deploy otheruser'`. The list is not persisted in `self-upgrade.conf`: omitting the flag, or removing the host.conf key, removes additional grants on the next upgrade while preserving the service user's grant. A host can bootstrap this by adding the key to its reviewed config: the next self-upgrade runs `upgrade.sh` as root and installs the grant.
 
 For CI, `sudo /usr/local/sbin/wp-coding-agents-upgrade status` prints `running` or `idle` on the first line, then `last: none` or `last: <UTC timestamp> exit=<result> commit=<sha>`. Poll until `idle` with a new last-result timestamp; require `exit=0` for success (failures may use a symbolic result). Status exits zero when it prints, not according to the last upgrade's outcome. `start` exits 3 if an upgrade is already running.
 

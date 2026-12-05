@@ -212,6 +212,14 @@ for bad in true 1 Enabled 'enabled;id' ''; do
   refused; check $? "host config rejects DATAMACHINE_WORKER='$bad'"
 done
 
+# Agent slice pins (#976) become upgrade.sh flags; invalid values fail closed.
+push_content $'AGENT_MEMORY_MAX_PERCENT=18\nHOST_FPM_RESERVED_MB=3072'
+[ "$(collect | tail -4)" = "$(printf -- '--agent-memory-max-percent\n18\n--host-fpm-reserved-mb\n3072')" ]; check $? "AGENT_MEMORY_MAX_PERCENT and HOST_*_RESERVED_MB map to upgrade.sh flags"
+for bad in AGENT_MEMORY_MAX_PERCENT=100 AGENT_MEMORY_HIGH_PERCENT=0 'AGENT_MEMORY_MAX_PERCENT=18;id' HOST_DB_RESERVED_MB=1G; do
+  push_content "$bad"
+  refused; check $? "host config rejects '$bad' before upgrade"
+done
+
 # Removing keys must remove their effects, including an explicit empty list.
 push_content '# opt-in removed'
 [ "$(collect)" = "$(printf -- '--no-wordpress-chat\n--self-upgrade-users\n\n--no-datamachine-worker')" ]; check $? "absent keys disable chat, clear extra upgrade users, and restore the default-disabled worker"

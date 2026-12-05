@@ -182,7 +182,8 @@ host_config_account_valid() {
 # upgrade.sh must not run. Sets HOST_CONFIG_FLAGS.
 host_config_parse() {
   local content="$1" line key value chat_agent= users= user worker=
-  local -a accounts=()
+  local high='' max='' flag
+  local -a accounts=() budget_pins=()
   HOST_CONFIG_FLAGS=()
   while IFS= read -r line; do
     line="${line%$'\r'}"
@@ -211,6 +212,20 @@ host_config_parse() {
           *) log "host config: invalid DATAMACHINE_WORKER value (expected enabled|disabled)"; return 1 ;;
         esac
         ;;
+      AGENT_MEMORY_HIGH_PERCENT|AGENT_MEMORY_MAX_PERCENT)
+        # Same contract as the slice policy: integers from 1 to 99.
+        [[ "$value" =~ ^[0-9]{1,2}$ ]] && [ "$((10#$value))" -gt 0 ] \
+          || { log "host config: invalid $key value (expected an integer from 1 to 99)"; return 1; }
+        if [ "$key" = AGENT_MEMORY_HIGH_PERCENT ]; then high="$value"; else max="$value"; fi
+        flag="--$(printf '%s' "$key" | tr 'A-Z_' 'a-z-')"
+        budget_pins+=("$flag" "$value")
+        ;;
+      HOST_DB_RESERVED_MB|HOST_CACHE_RESERVED_MB|HOST_FPM_RESERVED_MB|HOST_OS_RESERVED_MB)
+        [[ "$value" =~ ^[0-9]{1,9}$ ]] \
+          || { log "host config: invalid $key value (expected MiB)"; return 1; }
+        flag="--$(printf '%s' "$key" | tr 'A-Z_' 'a-z-')"
+        budget_pins+=("$flag" "$value")
+        ;;
       *) log "host config: unknown key '$key'"; return 1 ;;
     esac
   done <<< "$content"
@@ -230,6 +245,12 @@ host_config_parse() {
   else
     HOST_CONFIG_FLAGS+=(--no-datamachine-worker)
   fi
+  if [ -n "$high" ] && [ -n "$max" ] && [ "$((10#$high))" -gt "$((10#$max))" ]; then
+    log "host config: AGENT_MEMORY_HIGH_PERCENT exceeds AGENT_MEMORY_MAX_PERCENT"
+    return 1
+  fi
+  # Budget pins are not persisted: absence restores the computed default.
+  HOST_CONFIG_FLAGS+=(${budget_pins[@]+"${budget_pins[@]}"})
 }
 
 # Fetch, read and validate the host config; fail closed before upgrade.sh

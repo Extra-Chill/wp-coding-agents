@@ -74,6 +74,7 @@ host_resource_policy_reconcile() {
   [ "${PLATFORM:-linux}" != mac ] && [ "${LOCAL_MODE:-false}" != true ] || return 0
   local unit score file content changed=false policy
   policy="$(agent_systemd_slice_policy)" || return $?
+  log "agent slice: ${policy//$'\n'/ } from $(agent_systemd_slice_inputs)"
   file="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}/wp-coding-agents.slice"
   content="$(printf '[Unit]\nDescription=Combined managed agent memory budget\n[Slice]\n%s\n' "$policy")"
   if [ ! -f "$file" ] || [ "$(<"$file")" != "$content" ]; then
@@ -240,12 +241,15 @@ host_resource_policy_mib_bytes() {
   printf '%s\n' "$((10#$1 * 1048576))"
 }
 
-# Conservative co-tenant allowances plus OS/daemon headroom. DB/cache aliases
-# count once. Never reserve less than a service's live cgroup usage.
-host_resource_policy_reserved_bytes() {
-  local ram="$1" unit class current reserve total seen=' ' headroom
+# Conservative co-tenant allowances plus OS/daemon headroom, one
+# "<name>\t<bytes>" line each. DB/cache aliases count once. Sized only from
+# configured inputs (defaults, FPM pool math, HOST_*_RESERVED_MB), never from
+# live cgroup usage, so the same host config always yields the same slice.
+host_resource_policy_reservations() {
+  local ram="$1" unit class reserve seen=' ' headroom
   headroom=$((ram * 8 / 100 > 1073741824 ? ram * 8 / 100 : 1073741824))
-  total="$(host_resource_policy_mib_bytes "${HOST_OS_RESERVED_MB:-}" "$headroom")" || return $?
+  reserve="$(host_resource_policy_mib_bytes "${HOST_OS_RESERVED_MB:-}" "$headroom")" || return $?
+  printf 'os\t%s\n' "$reserve"
   while IFS= read -r unit; do
     case "$unit" in
       mariadb.service|mysql.service|mysqld.service) class=db ;;
@@ -265,13 +269,57 @@ host_resource_policy_reserved_bytes() {
           reserve="$(host_resource_policy_fpm_bytes "$unit")" || reserve=$((ram * 20 / 100))
         fi ;;
     esac
-    current="$(systemctl show "$unit" --property=MemoryCurrent --value 2>/dev/null)" || current=0
-    if [[ "$current" =~ ^[0-9]+$ ]] && [ "$current" != 18446744073709551615 ] && [ "$current" -gt "$reserve" ]; then
-      reserve="$current"
-    fi
-    total=$((total + reserve))
+    printf '%s\t%s\n' "${class%.service}" "$reserve"
   done < <(host_resource_policy_services)
+}
+
+host_resource_policy_reserved_bytes() {
+  local lines name bytes total=0
+  lines="$(host_resource_policy_reservations "$1")" || return $?
+  while IFS=$'\t' read -r name bytes; do
+    [ -n "$name" ] || continue
+    total=$((total + bytes))
+  done <<< "$lines"
   echo "$total"
+}
+
+# One line describing what the slice was sized from, for the reconcile log.
+agent_systemd_slice_inputs() {
+  local ram lines name bytes out
+  out="AGENT_MEMORY_HIGH_PERCENT=${AGENT_MEMORY_HIGH_PERCENT:-default} AGENT_MEMORY_MAX_PERCENT=${AGENT_MEMORY_MAX_PERCENT:-default}"
+  ram="$(host_resource_policy_memtotal)" || { printf '%s MemTotal=unavailable\n' "$out"; return 0; }
+  out+=" MemTotal=$ram"
+  if [ -z "${AGENT_MEMORY_MAX_PERCENT:-}" ]; then
+    lines="$(host_resource_policy_reservations "$ram" 2>/dev/null)" || lines=''
+    out+=" reserved=$(host_resource_policy_reserved_bytes "$ram" 2>/dev/null || echo invalid)"
+    while IFS=$'\t' read -r name bytes; do
+      [ -n "$name" ] && out+=" $name=$bytes"
+    done <<< "$lines"
+  fi
+  printf '%s\n' "$out"
+}
+
+# Map an upgrade.sh resource flag to its environment variable. Host config
+# (scripts/wp-coding-agents-upgrade) pins the slice budget through these.
+host_resource_policy_flag() {
+  local flag="$1" value="$2" var
+  case "$flag" in
+    --agent-memory-high-percent) var=AGENT_MEMORY_HIGH_PERCENT ;;
+    --agent-memory-max-percent) var=AGENT_MEMORY_MAX_PERCENT ;;
+    --host-db-reserved-mb) var=HOST_DB_RESERVED_MB ;;
+    --host-cache-reserved-mb) var=HOST_CACHE_RESERVED_MB ;;
+    --host-fpm-reserved-mb) var=HOST_FPM_RESERVED_MB ;;
+    --host-os-reserved-mb) var=HOST_OS_RESERVED_MB ;;
+    *) echo "Unknown resource policy flag: $flag" >&2; return 1 ;;
+  esac
+  case "$var" in
+    AGENT_MEMORY_*) host_resource_policy_valid_percent "$value" || {
+      echo "Invalid $flag: expected an integer from 1 to 99" >&2; return 1; } ;;
+    *) [[ "$value" =~ ^[0-9]{1,9}$ ]] || {
+      echo "Invalid $flag: expected MiB" >&2; return 1; } ;;
+  esac
+  printf -v "$var" '%s' "$value"
+  export "${var?}"
 }
 
 # warn() and fail() belong to the verifier; these probes are testable with

@@ -155,6 +155,8 @@ while [[ $# -gt 0 ]]; do
     --no-wordpress-chat) WORDPRESS_CHAT_DISABLE=true; shift ;;
     --agent-tmpdir) AGENT_TMPDIR_REQUEST="$2"; shift 2 ;;
     --self-upgrade-users) SELF_UPGRADE_USERS="$2"; shift 2 ;;
+    --agent-memory-high-percent|--agent-memory-max-percent|--host-db-reserved-mb|--host-cache-reserved-mb|--host-fpm-reserved-mb|--host-os-reserved-mb)
+      host_resource_policy_flag "$1" "${2:-}" || exit 1; shift 2 ;;
     --host-config-repo) HOST_CONFIG_REPO="$2"; shift 2 ;;
     --host-config-path) HOST_CONFIG_PATH="$2"; shift 2 ;;
     --host-config-ref) HOST_CONFIG_REF="$2"; shift 2 ;;
@@ -295,6 +297,17 @@ USAGE:
   ./upgrade.sh --self-upgrade-users <users>
                                 Grant start/status to existing local accounts
                                 (comma/space-separated; default empty).
+  ./upgrade.sh --agent-memory-high-percent <1-99>
+  ./upgrade.sh --agent-memory-max-percent <1-99>
+                                Pin the combined agent slice MemoryHigh /
+                                MemoryMax as a percentage of RAM (same as
+                                AGENT_MEMORY_HIGH_PERCENT / _MAX_PERCENT).
+  ./upgrade.sh --host-db-reserved-mb <MiB>  (also --host-cache-reserved-mb,
+               --host-fpm-reserved-mb, --host-os-reserved-mb)
+                                Override a host reservation used to size the
+                                agent slice (same as HOST_*_RESERVED_MB).
+                                Not persisted; pass on every run or declare
+                                in the host config.
   ./upgrade.sh --host-config-repo <git-url>
   ./upgrade.sh --host-config-path <path-in-repo>
   ./upgrade.sh --host-config-ref <branch>

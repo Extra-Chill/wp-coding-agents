@@ -116,9 +116,10 @@ assert_contains "$tmp/warnings" 'exceeds MemTotal'
 echo -500 > "$PROC_ROOT/123/oom_score_adj"
 host_resource_policy_verify > "$tmp/healthy"
 [ ! -s "$tmp/healthy" ]
-# Live cgroup usage above the configured allowance also reduces headroom.
+# Live cgroup usage (page cache, load spikes) never changes the reservations.
+[ "$(current=4294967296 host_resource_policy_reserved_bytes 10737418240)" -eq 6979321856 ]
 current=4294967296 host_resource_policy_verify > "$tmp/live-usage"
-assert_contains "$tmp/live-usage" 'FAIL: Combined agent ceiling'
+[ ! -s "$tmp/live-usage" ]
 ceiling=infinity host_resource_policy_verify > "$tmp/unbounded"
 assert_contains "$tmp/unbounded" 'no effective memory ceiling'
 # Regression: a 16 GiB host, 60 children, and a roughly 5.2 GiB saturated pool.
@@ -142,6 +143,11 @@ ram=17179869184
 agent_systemd_slice_policy > "$tmp/production"
 assert_contains "$tmp/production" 'MemoryMax=4256044156'
 assert_contains "$tmp/production" 'MemoryHigh=3830439740'
+# A saturated host at upgrade time produces the same slice as an idle one.
+current=8589934592 agent_systemd_slice_policy > "$tmp/production-busy"
+cmp -s "$tmp/production" "$tmp/production-busy"
+current=17179869184 agent_systemd_slice_policy > "$tmp/production-busy"
+cmp -s "$tmp/production" "$tmp/production-busy"
 ceiling=7730941132 host_resource_policy_verify > "$tmp/old-ceiling"
 assert_contains "$tmp/old-ceiling" 'FAIL: Combined agent ceiling'
 ceiling=4256044156 host_resource_policy_verify > "$tmp/new-ceiling"
@@ -221,4 +227,65 @@ echo 0 > "$PROC_ROOT/123/oom_score_adj"
 rm "$PROC_ROOT/201/oom_score_adj"
 host_resource_policy_apply_live > /dev/null
 [ "$(<"$PROC_ROOT/123/oom_score_adj")" = -550 ]
+# Every reconcile logs the computed limits and the inputs they came from.
+host_resource_policy_reconcile > "$tmp/reconcile-log"
+assert_contains "$tmp/reconcile-log" 'agent slice: MemoryHigh='
+assert_contains "$tmp/reconcile-log" 'MemoryMax='
+assert_contains "$tmp/reconcile-log" 'MemTotal=17179869184'
+assert_contains "$tmp/reconcile-log" 'reserved='
+assert_contains "$tmp/reconcile-log" 'AGENT_MEMORY_MAX_PERCENT=default'
+AGENT_MEMORY_MAX_PERCENT=18 host_resource_policy_reconcile > "$tmp/reconcile-log"
+assert_contains "$tmp/reconcile-log" 'MemoryMax=18%'
+assert_contains "$tmp/reconcile-log" 'AGENT_MEMORY_MAX_PERCENT=18'
+# Host config pins (#976): the reviewed file parses into upgrade.sh flags,
+# upgrade.sh routes them to host_resource_policy_flag, and the slice uses them.
+W="$ROOT/scripts/wp-coding-agents-upgrade"
+eval "$(sed -n '/^host_config_account_valid() {/,/^}/p' "$W")"
+eval "$(sed -n '/^host_config_parse() {/,/^}/p' "$W")"
+grep -Fq -- '--agent-memory-max-percent|' "$ROOT/upgrade.sh"
+grep -Fq 'host_resource_policy_flag "$1" "${2:-}" || exit 1; shift 2' "$ROOT/upgrade.sh"
+# Mirror upgrade.sh's argument loop for the resource flags.
+apply_host_config() {
+  local -a args
+  host_config_parse "$1" || return 1
+  args=("${HOST_CONFIG_FLAGS[@]}")
+  while [ "${#args[@]}" -gt 0 ]; do
+    case "${args[0]}" in
+      --agent-memory-*|--host-*-reserved-mb)
+        host_resource_policy_flag "${args[0]}" "${args[1]:-}" || return 1
+        args=("${args[@]:2}") ;;
+      --self-upgrade-users|--wordpress-chat-agent) args=("${args[@]:2}") ;;
+      *) args=("${args[@]:1}") ;;
+    esac
+  done
+}
+(
+  unset AGENT_MEMORY_HIGH_PERCENT AGENT_MEMORY_MAX_PERCENT
+  apply_host_config $'# pinned budget\nAGENT_MEMORY_MAX_PERCENT=18' > /dev/null
+  printf '%s\n' "${HOST_CONFIG_FLAGS[@]}" > "$tmp/host-flags"
+  assert_contains "$tmp/host-flags" '--agent-memory-max-percent'
+  [ "$AGENT_MEMORY_MAX_PERCENT" = 18 ]
+  agent_systemd_slice_policy > "$tmp/host-pinned"
+  assert_contains "$tmp/host-pinned" 'MemoryMax=18%'
+  assert_contains "$tmp/host-pinned" 'MemoryHigh=18%'
+)
+(
+  apply_host_config $'AGENT_MEMORY_HIGH_PERCENT=12\nAGENT_MEMORY_MAX_PERCENT=18\nHOST_DB_RESERVED_MB=2048\nHOST_CACHE_RESERVED_MB=512\nHOST_FPM_RESERVED_MB=3072\nHOST_OS_RESERVED_MB=1024' > /dev/null
+  [ "$AGENT_MEMORY_HIGH_PERCENT" = 12 ] && [ "$HOST_DB_RESERVED_MB" = 2048 ]
+  [ "$HOST_CACHE_RESERVED_MB" = 512 ] && [ "$HOST_FPM_RESERVED_MB" = 3072 ] && [ "$HOST_OS_RESERVED_MB" = 1024 ]
+  agent_systemd_slice_policy > "$tmp/host-pinned"
+  assert_contains "$tmp/host-pinned" 'MemoryHigh=12%'
+)
+# Absent keys pass no resource flags, so the computed default returns.
+( host_config_parse '# nothing pinned' > /dev/null; ! printf '%s\n' "${HOST_CONFIG_FLAGS[@]}" | grep -q -- '--agent-memory\|reserved-mb' )
+for bad in AGENT_MEMORY_MAX_PERCENT=100 AGENT_MEMORY_MAX_PERCENT=0 AGENT_MEMORY_MAX_PERCENT=18% \
+  AGENT_MEMORY_MAX_PERCENT= AGENT_MEMORY_HIGH_PERCENT=abc 'AGENT_MEMORY_MAX_PERCENT=18;id' \
+  HOST_DB_RESERVED_MB=-1 HOST_OS_RESERVED_MB=1G HOST_FPM_RESERVED_MB=1234567890 \
+  AGENT_MEMORY_LOW_PERCENT=10 $'AGENT_MEMORY_HIGH_PERCENT=50\nAGENT_MEMORY_MAX_PERCENT=18'; do
+  if ( host_config_parse "$bad" ) > /dev/null 2>&1; then echo "Accepted host config: $bad"; exit 1; fi
+done
+for bad in '--agent-memory-max-percent 100' '--agent-memory-high-percent x' '--host-db-reserved-mb 1G' '--host-os-reserved-mb'; do
+  read -r flag value <<< "$bad"
+  if ( host_resource_policy_flag "$flag" "${value:-}" ) 2>/dev/null; then echo "Accepted flag: $bad"; exit 1; fi
+done
 echo 'PASS: resource policy'
