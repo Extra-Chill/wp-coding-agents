@@ -26,7 +26,8 @@ try {
   for (const name of ['database.js', 'channel-policy.js', 'conversation-intake.js', 'hrana-server.js']) {
     fs.writeFileSync(path.join(dist, name), `export const ${name.replace(/[^a-z]/g, '_')} = true\n`)
   }
-  fs.writeFileSync(path.join(dist, 'session-handler/thread-session-runtime.js'), 'export function getOrCreateRuntime() { return "rt" }\n')
+  fs.writeFileSync(path.join(dist, 'session-handler/thread-session-runtime.js'), 'export const threadSessionRuntime = true\n')
+  fs.writeFileSync(path.join(dist, 'session-handler/runtime-registry.js'), 'export function getOrCreateRuntime() { return "rt" }\n')
   fs.mkdirSync(path.join(temp, 'bin'))
   const link = path.join(temp, 'bin/roadie')
   fs.symlinkSync(path.join(pkg, 'bin.js'), link)
