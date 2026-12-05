@@ -338,9 +338,9 @@ reconciler_run_bounded() {
         timeout=$((elapsed + progress_grace))
         continue
       fi
-      warn "[desired-state] record=$record operation=$operation $phase=deadline-exceeded elapsed=${elapsed}s timeout=${timeout}s"
-      # Record when TERM went out so the parent can finish the escalation.
-      date +%s > "$deadline_file"
+      # Record when TERM went out (plus elapsed/timeout) so the parent can
+      # emit the deadline evidence in its own shell and finish the escalation.
+      printf '%s %s %s\n' "$(date +%s)" "$elapsed" "$timeout" > "$deadline_file"
       if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then kill -TERM -- "-$pgid" 2>/dev/null || true; else kill -TERM "$pid" 2>/dev/null || true; fi
       wd_sleep "${PLUGIN_UPDATE_KILL_GRACE_SECONDS:-2}"
       if kill -0 "$pid" 2>/dev/null; then
@@ -354,11 +354,16 @@ reconciler_run_bounded() {
   kill -KILL "$RECONCILER_WATCHDOG_PID" 2>/dev/null || true
   wait "$RECONCILER_WATCHDOG_PID" 2>/dev/null || true
   if [ -e "$deadline_file" ]; then
+    local termed_at="" deadline_elapsed="" deadline_timeout=""
+    read -r termed_at deadline_elapsed deadline_timeout < "$deadline_file" 2>/dev/null || true
+    # Warn from the calling shell so callers whose warn() records into shell
+    # state (not just stderr) observe the per-step deadline evidence.
+    warn "[desired-state] record=$record operation=$operation $phase=deadline-exceeded elapsed=${deadline_elapsed:-$(( $(date +%s) - started ))}s timeout=${deadline_timeout:-$timeout}s"
     # `wait` returns once the main step process dies from TERM, which also
     # cuts the watchdog's grace short. Finish the escalation here so a group
     # member that ignores TERM is still KILLed; pay the remaining grace only
     # while something in the group is actually alive.
-    reconciler_finish_escalation "$pid" "$pgid" "$(cat "$deadline_file" 2>/dev/null)"
+    reconciler_finish_escalation "$pid" "$pgid" "$termed_at"
     RECONCILER_STEP_PROGRESS_FILE=""
     rm -rf "$temp_dir"
     return 124
