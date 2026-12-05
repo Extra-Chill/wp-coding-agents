@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.14.2] - 2026-12-05
+
+### Changed
+- wait on bounded steps instead of polling them
+
 ## [3.14.1] - 2026-12-05
 
 ### Changed
