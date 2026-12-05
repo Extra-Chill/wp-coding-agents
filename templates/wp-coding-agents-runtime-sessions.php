@@ -1,0 +1,180 @@
+<?php
+/**
+ * Plugin Name: wp-coding-agents - runtime sessions
+ * Description: Persists runtime session files in the site's Agents API conversation store. Managed by wp-coding-agents.
+ *
+ * `wp coding-agents session push <conversation>` reads the runtime's session
+ * file on stdin and upserts it into one conversation session owned by the
+ * current user and keyed by `<conversation>` in session metadata.
+ * `wp coding-agents session pull <conversation>` writes the stored file back
+ * to stdout, byte for byte, or exits with status 3 when there is none.
+ *
+ * The raw file is opaque: it is gzip-compressed, base64-encoded and kept in
+ * session metadata with its SHA-256. Plain user and assistant text from Pi
+ * JSONL message entries is projected into the store's `messages` so other
+ * clients can read the history.
+ */
+
+declare( strict_types = 1 );
+
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
+use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+
+defined( 'ABSPATH' ) || exit;
+
+if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
+	class WpCodingAgents_Runtime_Sessions {
+		public const META_KEY = 'wp_coding_agents_runtime';
+		public const EXIT_NOT_FOUND = 3;
+		/** Encoded payload cap; keeps one metadata write under MariaDB's default 16 MiB packet. */
+		public const MAX_ENCODED_BYTES = 12582912;
+		private const PAGE_SIZE = 50;
+
+		private static bool $resolving_host_store = false;
+
+		public static function register(): void {
+			add_filter( 'agents_api_enable_default_conversation_store', array( self::class, 'enable_default_store' ) );
+			if ( defined( 'WP_CLI' ) && WP_CLI ) {
+				$conversation = array( 'type' => 'positional', 'name' => 'conversation', 'description' => 'Runtime conversation ID.' );
+				WP_CLI::add_command( 'coding-agents session push', array( self::class, 'cli_push' ), array(
+					'shortdesc' => 'Store the runtime session file read from stdin.',
+					'synopsis'  => array( $conversation, array( 'type' => 'flag', 'name' => 'porcelain', 'optional' => true, 'description' => 'Print only the session ID.' ) ),
+				) );
+				WP_CLI::add_command( 'coding-agents session pull', array( self::class, 'cli_pull' ), array(
+					'shortdesc' => 'Write the stored runtime session file to stdout; exit 3 when none is stored.',
+					'synopsis'  => array( $conversation ),
+				) );
+			}
+		}
+
+		/** Turn on the Agents API CPT store unless the host already provides a store. */
+		public static function enable_default_store( mixed $enabled ): bool {
+			if ( $enabled || self::$resolving_host_store ) { return (bool) $enabled; }
+			self::$resolving_host_store = true;
+			try {
+				$host = apply_filters( 'wp_agent_conversation_store', null, array() );
+			} finally {
+				self::$resolving_host_store = false;
+			}
+			return ! $host instanceof WP_Agent_Conversation_Store;
+		}
+
+		public static function cli_push( array $args, array $assoc ): void {
+			$raw = stream_get_contents( STDIN );
+			$result = self::push( (string) ( $args[0] ?? '' ), false === $raw ? '' : $raw );
+			if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); }
+			if ( ! empty( $assoc['porcelain'] ) ) { WP_CLI::line( $result['session_id'] ); return; }
+			WP_CLI::success( sprintf( '%s session %s for conversation %s.', $result['created'] ? 'Created' : 'Updated', $result['session_id'], $args[0] ) );
+		}
+
+		public static function cli_pull( array $args ): void {
+			$raw = self::pull( (string) ( $args[0] ?? '' ) );
+			if ( is_wp_error( $raw ) ) {
+				if ( 'wp_coding_agents_session_not_found' !== $raw->get_error_code() ) { WP_CLI::error( $raw->get_error_message() ); }
+				fwrite( STDERR, 'Error: ' . $raw->get_error_message() . "\n" );
+				WP_CLI::halt( self::EXIT_NOT_FOUND );
+			}
+			fwrite( STDOUT, $raw );
+		}
+
+		/** @return array{session_id:string,created:bool}|WP_Error */
+		public static function push( string $conversation, string $raw ) {
+			$context = self::context( $conversation );
+			if ( is_wp_error( $context ) ) { return $context; }
+			if ( '' === $raw ) { return new WP_Error( 'wp_coding_agents_session_empty', 'No session data on stdin.' ); }
+			$compressed = gzencode( $raw, 9 );
+			$encoded = false === $compressed ? '' : base64_encode( $compressed );
+			if ( '' === $encoded ) { return new WP_Error( 'wp_coding_agents_session_encode_failed', 'Could not compress the session.' ); }
+			if ( strlen( $encoded ) > self::MAX_ENCODED_BYTES ) { return new WP_Error( 'wp_coding_agents_session_too_large', sprintf( 'Compressed session is %d bytes; the limit is %d.', strlen( $encoded ), self::MAX_ENCODED_BYTES ) ); }
+			[ $store, $scope, $user_id ] = $context;
+			$session = self::find( $store, $scope, $user_id, $conversation );
+			$metadata = is_array( $session['metadata'] ?? null ) ? $session['metadata'] : array();
+			$metadata[ self::META_KEY ] = array(
+				'conversation' => $conversation,
+				'encoding'     => 'gzip+base64',
+				'bytes'        => strlen( $raw ),
+				'sha256'       => hash( 'sha256', $raw ),
+				'session'      => $encoded,
+			);
+			$messages = self::project( $raw );
+			$created = null === $session;
+			$session_id = $created ? $store->create_session( $scope, $user_id, '', $metadata ) : (string) $session['session_id'];
+			if ( '' === $session_id || ! $store->update_session( $session_id, $messages, $metadata ) ) {
+				return new WP_Error( 'wp_coding_agents_session_write_failed', 'The conversation store did not save the session.' );
+			}
+			if ( $created && array() !== $messages ) { $store->update_title( $session_id, mb_substr( $messages[0]['content'], 0, 80 ) ); }
+			return array( 'session_id' => $session_id, 'created' => $created );
+		}
+
+		/** @return string|WP_Error */
+		public static function pull( string $conversation ) {
+			$context = self::context( $conversation );
+			if ( is_wp_error( $context ) ) { return $context; }
+			[ $store, $scope, $user_id ] = $context;
+			$session = self::find( $store, $scope, $user_id, $conversation );
+			$stored = $session['metadata'][ self::META_KEY ] ?? null;
+			if ( ! is_array( $stored ) || ! is_string( $stored['session'] ?? null ) ) {
+				return new WP_Error( 'wp_coding_agents_session_not_found', sprintf( 'No stored session for conversation %s.', $conversation ) );
+			}
+			$compressed = base64_decode( $stored['session'], true );
+			$raw = false === $compressed ? false : gzdecode( $compressed );
+			if ( false === $raw || ! hash_equals( (string) ( $stored['sha256'] ?? '' ), hash( 'sha256', $raw ) ) ) {
+				return new WP_Error( 'wp_coding_agents_session_corrupt', sprintf( 'Stored session for conversation %s failed its integrity check.', $conversation ) );
+			}
+			return $raw;
+		}
+
+		/**
+		 * Plain user and assistant text from Pi JSONL `message` entries, in file
+		 * order. Tool calls, tool results, thinking and non-message entries stay
+		 * only in the raw session.
+		 *
+		 * @return list<array{role:string,content:string}>
+		 */
+		public static function project( string $raw ): array {
+			$messages = array();
+			foreach ( preg_split( '/\R/', $raw ) ?: array() as $line ) {
+				$entry = json_decode( $line, true );
+				$message = is_array( $entry ) && 'message' === ( $entry['type'] ?? null ) ? $entry['message'] ?? null : null;
+				if ( ! is_array( $message ) || ! in_array( $message['role'] ?? null, array( 'user', 'assistant' ), true ) ) { continue; }
+				$content = $message['content'] ?? '';
+				if ( is_array( $content ) ) {
+					$parts = array();
+					foreach ( $content as $part ) {
+						if ( is_array( $part ) && 'text' === ( $part['type'] ?? null ) && is_string( $part['text'] ?? null ) ) { $parts[] = $part['text']; }
+					}
+					$content = implode( "\n", $parts );
+				}
+				if ( is_string( $content ) && '' !== trim( $content ) ) { $messages[] = array( 'role' => $message['role'], 'content' => $content ); }
+			}
+			return $messages;
+		}
+
+		/** @return array{0:WP_Agent_Conversation_Store,1:WP_Agent_Workspace_Scope,2:int}|WP_Error */
+		private static function context( string $conversation ) {
+			if ( ! preg_match( '/^[A-Za-z0-9][A-Za-z0-9._:-]{0,190}$/', $conversation ) ) {
+				return new WP_Error( 'wp_coding_agents_session_invalid_conversation', 'Conversation ID must be 1-191 characters of letters, digits, ".", "_", ":" or "-".' );
+			}
+			$user_id = get_current_user_id();
+			if ( $user_id <= 0 ) { return new WP_Error( 'wp_coding_agents_session_no_user', 'Run as the owning user (--user=<user>).' ); }
+			if ( ! class_exists( WP_Agent_Conversation_Sessions::class ) ) { return new WP_Error( 'wp_coding_agents_session_no_agents_api', 'Agents API is not loaded on this site.' ); }
+			$store = WP_Agent_Conversation_Sessions::get_store();
+			if ( ! $store instanceof WP_Agent_Conversation_Store ) { return new WP_Error( 'wp_coding_agents_session_no_store', 'No Agents API conversation store is registered on this site.' ); }
+			return array( $store, WP_Agent_Workspace_Scope::from_parts( 'site', (string) get_current_blog_id() ), $user_id );
+		}
+
+		/** @return array<string,mixed>|null */
+		private static function find( WP_Agent_Conversation_Store $store, WP_Agent_Workspace_Scope $scope, int $user_id, string $conversation ): ?array {
+			for ( $offset = 0; ; $offset += self::PAGE_SIZE ) {
+				$sessions = $store->list_sessions( $scope, $user_id, array( 'limit' => self::PAGE_SIZE, 'offset' => $offset ) );
+				foreach ( $sessions as $session ) {
+					if ( $conversation === ( $session['metadata'][ self::META_KEY ]['conversation'] ?? null ) ) { return $session; }
+				}
+				if ( count( $sessions ) < self::PAGE_SIZE ) { return null; }
+			}
+		}
+	}
+}
+
+WpCodingAgents_Runtime_Sessions::register();

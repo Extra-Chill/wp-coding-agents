@@ -311,6 +311,29 @@ write_file() {
   fi
 }
 
+# mu_plugin_template_sync <template-file-name> <label>
+#
+# Copy templates/<template-file-name> into $SITE_PATH/wp-content/mu-plugins
+# when it is missing or differs, then normalize its permissions.
+mu_plugin_template_sync() {
+  local name="$1" label="$2" template file
+  [ -n "${SITE_PATH:-}" ] || { warn "  $label: SITE_PATH not set — skipping"; return 1; }
+  template="$SCRIPT_DIR/templates/$name"
+  file="$SITE_PATH/wp-content/mu-plugins/$name"
+  [ -f "$template" ] || { warn "  $label: missing template $template"; return 1; }
+  if [ "${DRY_RUN:-false}" = true ]; then
+    echo -e "${BLUE}[dry-run]${NC} Would sync $label mu-plugin to $file"
+    return 0
+  fi
+  mkdir -p "${file%/*}"
+  if [ ! -f "$file" ] || ! cmp -s "$template" "$file"; then
+    cp "$template" "$file"
+    log "  Synced $label mu-plugin: $file"
+    [ -z "${UPDATED_ITEMS+x}" ] || UPDATED_ITEMS+=("$label")
+  fi
+  service_file_normalize_perms "$file"
+}
+
 # service_file_normalize_perms <file>
 #
 # Normalize ownership/mode of a service file wp-coding-agents just wrote

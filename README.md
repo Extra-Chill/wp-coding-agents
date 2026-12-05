@@ -358,6 +358,13 @@ WP_CONTROL_TRANSPORT_JSON='["/usr/local/bin/wp-control","--target","site-a"]' \
   /srv/agent/.wp-coding-agents/bin/roadie
 ```
 
+To survive a replaced runtime disk, keep the runtime's session file on the
+site: before a turn, if the local file is missing, run
+`wp coding-agents session pull <conversation>` (exit `3` means none is stored);
+after a successful turn, pipe the file to
+`wp coding-agents session push <conversation>`. Both store it in the site's
+Agents API conversation store. See [runtime sessions](docs/runtime-sessions.md).
+
 The setup profile compiler emits this credential-bearing start command
 separately from the one-shot setup command. The first portable profile supports
 

@@ -22,7 +22,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Source shared modules
-for lib in common grants detect install-source source-policy owned-source-discovery agent-state-ownership desired-state-reconciler convergence-orchestrator integration-adapters runtime-guidance-desired-state bridge-service-adapters wordpress external-wordpress infrastructure data-machine carried-plugins homeboy ai-gateway skills summary cli-transport inbound-event-bridge wordpress-chat cli-channel runtime-signature runtime-guard source-reconcile agents-md-guidance systems-capabilities self-upgrade php-upgrade codebox-database composer-provision; do
+for lib in common grants detect install-source source-policy owned-source-discovery agent-state-ownership desired-state-reconciler convergence-orchestrator integration-adapters runtime-guidance-desired-state bridge-service-adapters wordpress external-wordpress infrastructure data-machine carried-plugins homeboy ai-gateway skills summary cli-transport inbound-event-bridge runtime-sessions wordpress-chat cli-channel runtime-signature runtime-guard source-reconcile agents-md-guidance systems-capabilities self-upgrade php-upgrade codebox-database composer-provision; do
   source "$SCRIPT_DIR/lib/${lib}.sh"
 done
 
@@ -708,7 +708,7 @@ if convergence_run "$INSTALLATION_OPERATION_SETUP"; then :; else
   exit "$CONVERGENCE_EXIT_STATUS"
 fi
 [ "$RUNTIME_ONLY" != true ] && remove_retired_skills
-if [ "$RUNTIME_ONLY" != true ]; then if [ "$EXTERNAL_WORDPRESS" != true ]; then cli_transport_install; inbound_event_bridge_install; wordpress_chat_apply; else inbound_event_connector_install; fi; fi
+if [ "$RUNTIME_ONLY" != true ]; then if [ "$EXTERNAL_WORDPRESS" != true ]; then cli_transport_install; inbound_event_bridge_install; runtime_sessions_install; wordpress_chat_apply; else inbound_event_connector_install; fi; fi
 # Install the reconciler, then run it once so a fresh install converges the same
 # way a live change will.
 if [ "$RUNTIME_ONLY" != true ] && [ "$EXTERNAL_WORDPRESS" != true ]; then source_reconcile_sync; source_reconcile_run; fi

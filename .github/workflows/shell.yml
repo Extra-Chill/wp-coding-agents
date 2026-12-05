@@ -151,6 +151,14 @@ jobs:
       - name: Run tests/inbound-event-connector.py
         run: python3 tests/inbound-event-connector.py
 
+  runtime-sessions:
+    name: runtime sessions on a real WordPress
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run tests/runtime-sessions.sh
+        run: bash tests/runtime-sessions.sh
+
   cli-channel-registry:
     name: CLI channel registry permissions
     runs-on: ubuntu-latest
