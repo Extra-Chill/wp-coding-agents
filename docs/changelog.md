@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.18.0] - 2026-12-05
+
+### Added
+- list the conversations with a stored session
+
 ## [3.17.4] - 2026-12-05
 
 ### Changed
