@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.14.3] - 2026-12-05
+
+### Fixed
+- emit per-step deadline-exceeded warning from the calling shell
+
 ## [3.14.2] - 2026-12-05
 
 ### Changed
