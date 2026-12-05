@@ -16,12 +16,13 @@ that install mu-plugins themselves copy
 
 ## Commands
 
-Run both as the user who owns the conversation (`--user=<user>`), through
+Run them as the user who owns the conversation (`--user=<user>`), through
 whatever transport reaches the site (`wp-control`, or `site-exec wp …`).
 
 ```bash
 wp --user=agent coding-agents session push <conversation> [--porcelain] < session.jsonl
 wp --user=agent coding-agents session pull <conversation> > session.jsonl
+wp --user=agent coding-agents session list
 ```
 
 - `push` reads the runtime's session file on stdin and upserts one
@@ -33,11 +34,16 @@ wp --user=agent coding-agents session pull <conversation> > session.jsonl
 - `pull` writes the stored file to stdout byte for byte. Exit status `3` means
   no session is stored for that user and conversation. Any other failure exits
   `1`.
+- `list` prints the ID of each of the current user's conversations with a
+  stored session, one per line. A runtime that lists them once when it starts
+  knows which conversations it never needs to pull.
 
 ## Before and after each turn
 
 1. Before a turn, if the local session file is missing, `pull` it into place.
-   Exit `3` means this is a new conversation; start with no file.
+   Exit `3` means this is a new conversation; start with no file. A
+   conversation missing from a `list` taken since the runtime started, and
+   with no local file, is new too, so it needs no `pull`.
 2. After a successful turn, `push` the session file.
 
 The payload is the runtime's own file and stays opaque. Pi is today's runtime;
@@ -49,7 +55,7 @@ Sessions use the store `WP_Agent_Conversation_Sessions::get_store()` resolves,
 in the `site` workspace of the current blog. The mu-plugin turns on the Agents
 API default CPT store (`agents_api_enable_default_conversation_store`) unless
 the host already registered a store through `wp_agent_conversation_store`. If
-Agents API is not loaded or no store resolves, both commands exit `1` and say
+Agents API is not loaded or no store resolves, the commands exit `1` and say
 so.
 
 - Session metadata `wp_coding_agents_runtime` holds the conversation ID, the
@@ -77,7 +83,7 @@ server with a smaller `max_allowed_packet` lowers the effective limit.
 
 `tests/runtime-sessions.sh` builds a throwaway SQLite-backed WordPress with
 Agents API, installs the mu-plugin with the installer, and checks the round
-trip with a Pi session fixture (`tests/fixtures/runtime-sessions/pi-session.jsonl`,
+trip and the listing with a Pi session fixture (`tests/fixtures/runtime-sessions/pi-session.jsonl`,
 written by Pi's `SessionManager`). It downloads WP-CLI, Agents API and the
 SQLite integration unless `WP_CLI_PHAR`, `AGENTS_API_DIR` and
 `SQLITE_INTEGRATION_DIR` point at local copies.

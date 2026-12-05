@@ -45,6 +45,9 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 					'shortdesc' => 'Write the stored runtime session file to stdout; exit 3 when none is stored.',
 					'synopsis'  => array( $conversation ),
 				) );
+				WP_CLI::add_command( 'coding-agents session list', array( self::class, 'cli_list' ), array(
+					'shortdesc' => 'Print the ID of each conversation with a stored runtime session, one per line.',
+				) );
 			}
 		}
 
@@ -76,6 +79,12 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 				WP_CLI::halt( self::EXIT_NOT_FOUND );
 			}
 			fwrite( STDOUT, $raw );
+		}
+
+		public static function cli_list(): void {
+			$conversations = self::conversations();
+			if ( is_wp_error( $conversations ) ) { WP_CLI::error( $conversations->get_error_message() ); }
+			foreach ( $conversations as $conversation ) { WP_CLI::line( $conversation ); }
 		}
 
 		/** @return array{session_id:string,created:bool}|WP_Error */
@@ -126,6 +135,23 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 		}
 
 		/**
+		 * The current user's conversations with a stored session.
+		 *
+		 * @return list<string>|WP_Error
+		 */
+		public static function conversations() {
+			$context = self::context();
+			if ( is_wp_error( $context ) ) { return $context; }
+			[ $store, $scope, $user_id ] = $context;
+			$conversations = array();
+			foreach ( self::sessions( $store, $scope, $user_id ) as $session ) {
+				$stored = $session['metadata'][ self::META_KEY ] ?? null;
+				if ( is_array( $stored ) && is_string( $stored['conversation'] ?? null ) && is_string( $stored['session'] ?? null ) ) { $conversations[] = $stored['conversation']; }
+			}
+			return $conversations;
+		}
+
+		/**
 		 * Plain user and assistant text from Pi JSONL `message` entries, in file
 		 * order. Tool calls, tool results, thinking and non-message entries stay
 		 * only in the raw session.
@@ -152,8 +178,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 		}
 
 		/** @return array{0:WP_Agent_Conversation_Store,1:WP_Agent_Workspace_Scope,2:int}|WP_Error */
-		private static function context( string $conversation ) {
-			if ( ! preg_match( '/^[A-Za-z0-9][A-Za-z0-9._:-]{0,190}$/', $conversation ) ) {
+		private static function context( ?string $conversation = null ) {
+			if ( null !== $conversation && ! preg_match( '/^[A-Za-z0-9][A-Za-z0-9._:-]{0,190}$/', $conversation ) ) {
 				return new WP_Error( 'wp_coding_agents_session_invalid_conversation', 'Conversation ID must be 1-191 characters of letters, digits, ".", "_", ":" or "-".' );
 			}
 			$user_id = get_current_user_id();
@@ -166,12 +192,18 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 
 		/** @return array<string,mixed>|null */
 		private static function find( WP_Agent_Conversation_Store $store, WP_Agent_Workspace_Scope $scope, int $user_id, string $conversation ): ?array {
+			foreach ( self::sessions( $store, $scope, $user_id ) as $session ) {
+				if ( $conversation === ( $session['metadata'][ self::META_KEY ]['conversation'] ?? null ) ) { return $session; }
+			}
+			return null;
+		}
+
+		/** @return Generator<array<string,mixed>> Each of the user's sessions in the scope, a page at a time. */
+		private static function sessions( WP_Agent_Conversation_Store $store, WP_Agent_Workspace_Scope $scope, int $user_id ): Generator {
 			for ( $offset = 0; ; $offset += self::PAGE_SIZE ) {
 				$sessions = $store->list_sessions( $scope, $user_id, array( 'limit' => self::PAGE_SIZE, 'offset' => $offset ) );
-				foreach ( $sessions as $session ) {
-					if ( $conversation === ( $session['metadata'][ self::META_KEY ]['conversation'] ?? null ) ) { return $session; }
-				}
-				if ( count( $sessions ) < self::PAGE_SIZE ) { return null; }
+				yield from $sessions;
+				if ( count( $sessions ) < self::PAGE_SIZE ) { return; }
 			}
 		}
 	}

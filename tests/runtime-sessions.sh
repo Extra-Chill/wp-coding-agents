@@ -1,5 +1,5 @@
 #!/bin/bash
-# End-to-end: `wp coding-agents session push|pull` against a real WordPress
+# End-to-end: `wp coding-agents session push|pull|list` against a real WordPress
 # with Agents API and its default CPT conversation store.
 #
 # Builds a throwaway SQLite-backed site. Inputs default to downloads and can be
@@ -105,6 +105,11 @@ PY
 wp --user=agent coding-agents session push conv-962-large --porcelain < "$TMP/large.jsonl" > /dev/null
 wp --user=agent coding-agents session pull conv-962-large | cmp "$TMP/large.jsonl" -
 step "large session round-trips byte-identical ($(wc -c < "$TMP/large.jsonl") bytes)"
+
+# List names each conversation with a stored session, for its owner only.
+[ "$(wp --user=agent coding-agents session list | sort | tr '\n' ' ')" = 'conv-962 conv-962-large ' ] || { echo "FAIL: list printed '$(wp --user=agent coding-agents session list | tr '\n' ' ')'"; exit 1; }
+[ -z "$(wp --user=other coding-agents session list)" ] || { echo 'FAIL: another user listed the sessions'; exit 1; }
+step 'list names the stored conversations, for their owner only'
 
 # Sessions are private: another user neither sees nor reads it.
 set +e
