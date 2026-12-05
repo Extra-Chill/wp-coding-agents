@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.17.3] - 2026-12-05
+
+### Fixed
+- restart bridges only when something they loaded changed
+
 ## [3.17.2] - 2026-12-05
 
 ### Fixed
