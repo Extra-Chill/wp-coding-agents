@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.13.4] - 2026-12-05
+
+### Fixed
+- reserve host headroom when sizing the agent slice
+
 ## [3.13.3] - 2026-12-05
 
 ### Changed
