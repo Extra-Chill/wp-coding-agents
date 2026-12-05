@@ -20,14 +20,15 @@ ATTRIBUTE_KEYS = {"team_id", "channel_id", "actor_id", "message_ts", "thread_ts"
 TIMESTAMP = re.compile(r"^\d{1,20}\.\d{1,6}$")
 RUNTIME_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,190}$")
 CONTROL_TIMEOUT = 15
+POLL_WAIT = 25
 
 def stop(signum, frame):
     global STOP
     STOP = True
 
-def control(argv):
+def control(argv, timeout=CONTROL_TIMEOUT):
     try:
-        return subprocess.run([os.path.join(os.path.dirname(__file__), "wp-control"), "coding-agents", "inbound", *argv], text=True, capture_output=True, timeout=CONTROL_TIMEOUT)
+        return subprocess.run([os.path.join(os.path.dirname(__file__), "wp-control"), "coding-agents", "inbound", *argv], text=True, capture_output=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -116,7 +117,8 @@ def main():
         return 1
     delay = 1
     while not STOP:
-        result = control(["poll", "--format=json", "--runtime-id=" + runtime_id])
+        wait = 0 if once else POLL_WAIT
+        result = control(["poll", "--format=json", "--runtime-id=" + runtime_id, "--wait=" + str(wait)], CONTROL_TIMEOUT + wait)
         try:
             poll = json.loads(result.stdout) if result is not None else None
         except json.JSONDecodeError:

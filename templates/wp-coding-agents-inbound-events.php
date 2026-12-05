@@ -269,7 +269,14 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			$runtime_id = isset( $assoc['runtime-id'] ) ? (string) $assoc['runtime-id'] : null;
 			if ( null !== $runtime_id && ! self::valid_runtime_id( $runtime_id ) ) { WP_CLI::halt( 1 ); }
 			if ( 'claim' === $verb ) { $claim = self::claim( $runtime_id ); $claim ? WP_CLI::print_value( $claim, array( 'format' => $assoc['format'] ?? 'json' ) ) : WP_CLI::halt( 1 ); return; }
-			if ( 'poll' === $verb ) { if ( null === $runtime_id ) { WP_CLI::halt( 1 ); } $claim = self::claim( $runtime_id ); WP_CLI::print_value( $claim ? array( 'status' => 'claimed', 'claim' => $claim ) : array( 'status' => 'empty' ), array( 'format' => $assoc['format'] ?? 'json' ) ); return; }
+			if ( 'poll' === $verb ) {
+				if ( null === $runtime_id ) { WP_CLI::halt( 1 ); }
+				// Long-poll inside one WordPress boot: an idle runtime costs one boot per wait window, not one per second.
+				$deadline = microtime( true ) + min( 55, max( 0, (int) ( $assoc['wait'] ?? 0 ) ) );
+				while ( null === ( $claim = self::claim( $runtime_id ) ) && microtime( true ) < $deadline ) { usleep( 500000 ); }
+				WP_CLI::print_value( $claim ? array( 'status' => 'claimed', 'claim' => $claim ) : array( 'status' => 'empty' ), array( 'format' => $assoc['format'] ?? 'json' ) );
+				return;
+			}
 			$id = isset( $args[1] ) ? (int) $args[1] : 0; $token = isset( $assoc['lease-token'] ) ? (string) $assoc['lease-token'] : '';
 			$ok = 'ack' === $verb ? self::acknowledge( $id, $token ) : ( 'retry' === $verb ? self::retry( $id, $token, isset( $assoc['delay'] ) ? (int) $assoc['delay'] : 0 ) : false );
 			$ok ? WP_CLI::success( $verb . 'nowledged.' ) : WP_CLI::halt( 1 );
