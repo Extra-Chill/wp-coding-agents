@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.15.0] - 2026-12-05
+
+### Added
+- persist runtime sessions in the site's Agents API conversation store
+
 ## [3.14.3] - 2026-12-05
 
 ### Fixed
