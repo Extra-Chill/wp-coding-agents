@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.13.12] - 2026-12-05
+
+### Changed
+- Update homeboy to 0.531.7
+
 ## [3.13.11] - 2026-12-05
 
 ### Changed
