@@ -223,14 +223,14 @@ override with `DATAMACHINE_WORKER_USER=<user>` (and optionally
 ### Linux runtime memory policy
 
 Managed agent systemd services (chat bridge, Homeboy daemon, and Data Machine
-worker) use `Slice=wp-coding-agents.slice`. This shared parent has
-`MemoryHigh=40%` and `MemoryMax=45%`: one combined host budget, including all
-agent child processes, not a separate allowance per service. systemd sizes
-these against physical RAM, leaving 55% for local data services and the OS.
-Override with `AGENT_MEMORY_HIGH_PERCENT` / `AGENT_MEMORY_MAX_PERCENT` in the
-setup/upgrade environment (integers, `1 <= high <= max <= 99`); supply the same
-overrides on future upgrades. Overrides apply once to the shared slice, regardless
-of the number of installed agent services. Size them for your co-tenants.
+worker) use `Slice=wp-coding-agents.slice`: one combined budget including all
+agent child processes. Setup and upgrade set `MemoryMax` to physical RAM minus
+service reservations and OS headroom, with a floor of 512 MiB or 10% of RAM,
+whichever is smaller. The default `MemoryHigh` is the smaller of 40% of RAM and
+90% of the computed ceiling. Override either limit in the setup/upgrade environment
+with `AGENT_MEMORY_HIGH_PERCENT` or `AGENT_MEMORY_MAX_PERCENT` (integers from 1
+through 99, with high no greater than max). When only max is overridden, high
+defaults to the smaller of 40% and the overridden max.
 
 Linux VPS service reconciliation also writes
 `/etc/systemd/system/<unit>.d/wp-coding-agents-oom.conf` for installed
@@ -248,17 +248,25 @@ macOS/launchd, local mode, and absent services are skipped.
 `verify.sh` compares each protected service's main PID and descendants' live
 `/proc/<pid>/oom_score_adj` with the effective unit property and retains the
 pending-restart warning for any processes still out of sync. It also warns
-about agents outside the slice, a missing shared ceiling, or a ceiling exceeding
-RAM minus service reservations. Default reservations are 25% for DB buffers,
-10% for cache (allowing fork overhead), and 20% per installed FPM pool unit;
-DB/cache aliases count once. These are conservative allowances, not autodetected
-application configuration. Set `HOST_DB_RESERVED_MB`, `HOST_CACHE_RESERVED_MB`,
-and `HOST_FPM_RESERVED_MB` (MiB) in the verifier environment to reflect DB buffer
-pools, **twice** cache maxmemory, and FPM pool demand. Reservations never fall
-below each service's live cgroup memory usage. Leave additional OS headroom;
-OOM scores and the agent budget cannot prevent data services exhausting RAM
-on their own. Existing agents join the slice on restart through the normal
-service upgrade lifecycle; restart any units reported outside it.
+about agents outside the slice or a missing shared ceiling. Verification fails
+when the effective ceiling plus service reservations and OS headroom exceeds RAM,
+including when the agent floor or an override causes overcommit.
+
+Defaults reserve 25% of RAM for DB, 10% for cache (allowing fork overhead), and
+the larger of 1 GiB or 8% of RAM for the OS and other daemons. Each FPM pool in
+`/etc/php/<version>/fpm/pool.d/*.conf` contributes `pm.max_children` times its
+average live worker RSS. When no worker can be sampled, sizing uses the pool's
+`memory_limit`, then the FPM `php.ini` if no pool limit is set, or 128 MiB per
+worker if the limit is unavailable or unlimited. FPM units without readable,
+sized pools retain a 20% allowance. Set `PHP_FPM_CONFIG_ROOT` to replace `/etc/php`.
+
+Set `HOST_DB_RESERVED_MB`, `HOST_CACHE_RESERVED_MB`, `HOST_FPM_RESERVED_MB` (per
+FPM unit), or `HOST_OS_RESERVED_MB` in MiB to override these defaults. Pass the
+same reservation overrides to setup, upgrade, and verify. Service reservations
+never fall below live cgroup usage. Rerun upgrade after changing pool sizes to
+update the agent ceiling. OOM scores and the slice cannot prevent data services
+from exhausting RAM on their own. Existing agents join the slice on restart
+through the normal service upgrade lifecycle.
 
 ### Optional Local WordPress Service
 
