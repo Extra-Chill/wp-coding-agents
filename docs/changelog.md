@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.17.2] - 2026-12-05
+
+### Fixed
+- long-poll claims inside one WordPress boot instead of booting every second
+
 ## [3.17.1] - 2026-12-05
 
 ### Fixed
