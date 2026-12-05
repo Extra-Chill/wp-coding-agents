@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.17.0] - 2026-12-05
+
+### Added
+- install runtime-sessions mu-plugin into external WordPress mounts
+
 ## [3.16.0] - 2026-12-05
 
 ### Added
