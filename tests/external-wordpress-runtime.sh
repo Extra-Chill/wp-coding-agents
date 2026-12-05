@@ -9,6 +9,7 @@ source "$SCRIPT_DIR/lib/wordpress.sh"
 source "$SCRIPT_DIR/lib/external-wordpress.sh"
 source "$SCRIPT_DIR/lib/ai-gateway.sh"
 source "$SCRIPT_DIR/lib/agents-md-guidance.sh"
+source "$SCRIPT_DIR/lib/runtime-sessions.sh"
 log() { :; }
 warn() { :; }
 error() { printf '%s\n' "$*" >&2; exit 1; }
@@ -119,4 +120,21 @@ if (sleep() { :; }; external_wordpress_project_context) > "$TMP/failure" 2>&1; t
   echo 'FAIL: unavailable transport projected context'; exit 1
 fi
 grep -F 'Could not list injectable Data Machine context through the external control transport' "$TMP/failure"
+# Runtime sessions mu-plugin installs into the mount without touching its perms.
+service_file_normalize_perms() { echo "$1" >> "$TMP/normalized"; }
+mounted="$TMP/mount/wp-content/mu-plugins/wp-coding-agents-runtime-sessions.php"
+WORDPRESS_MOUNT="$TMP/mount"
+UPDATED_ITEMS=(seed)
+runtime_sessions_install
+cmp "$SCRIPT_DIR/templates/wp-coding-agents-runtime-sessions.php" "$mounted"
+[ "${#UPDATED_ITEMS[@]}" -eq 2 ]
+touch -d '2001-01-01 00:00:00' "$mounted"
+before="$(stat -c %Y "$mounted")"
+runtime_sessions_install
+[ "$(stat -c %Y "$mounted")" = "$before" ]
+[ "${#UPDATED_ITEMS[@]}" -eq 2 ]
+[ ! -e "$TMP/normalized" ]
+unset WORDPRESS_MOUNT
+runtime_sessions_install
+[ ! -e "$RUNTIME_PROJECT_ROOT/wp-content" ]
 echo 'PASS: external WordPress Pi-only transport'
