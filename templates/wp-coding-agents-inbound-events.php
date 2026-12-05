@@ -150,9 +150,16 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		/**
 			 * Validate and normalize Slack's signed Events API request.
 			 *
-			 * Configuration comes only from the generic adapter-config filter, or the
-			 * optional WP_CODING_AGENTS_INBOUND_EVENT_ADAPTER_CONFIG constant. Its
-			 * `slack` entry contains signing_secret, runtime_id, allowed_team_ids, and
+			 * Configuration comes from the adapter config: the
+			 * `wp_coding_agents_inbound_event_adapter_config` option (an array keyed
+			 * by adapter, stored with autoload off), whose adapters are replaced by
+			 * those in the optional WP_CODING_AGENTS_INBOUND_EVENT_ADAPTER_CONFIG
+			 * constant, then the `wp_coding_agents_inbound_event_adapter_config`
+			 * filter. For example:
+			 * `wp option add wp_coding_agents_inbound_event_adapter_config '{"slack":{…}}' --format=json --autoload=no`
+			 * (or `add_option( …, '', 'no' )`), then
+			 * `wp option update wp_coding_agents_inbound_event_adapter_config '{"slack":{…}}' --format=json`.
+			 * Its `slack` entry contains signing_secret, runtime_id, allowed_team_ids, and
 			 * allowed_channel_ids. Optional: allowed_user_ids limits who may drive
 			 * the runtime; bot_user_id drops the `message` copy of a mention, which
 			 * Slack also delivers as `app_mention`; bot_token lets HTTP runtime
@@ -203,8 +210,9 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 
 		/** @return array<string,mixed> */
 		public static function adapter_config( string $adapter ): array {
-			$config = defined( 'WP_CODING_AGENTS_INBOUND_EVENT_ADAPTER_CONFIG' ) ? constant( 'WP_CODING_AGENTS_INBOUND_EVENT_ADAPTER_CONFIG' ) : array();
-			$config = is_array( $config ) ? $config : array();
+			$option = get_option( 'wp_coding_agents_inbound_event_adapter_config', array() );
+			$constant = defined( 'WP_CODING_AGENTS_INBOUND_EVENT_ADAPTER_CONFIG' ) ? constant( 'WP_CODING_AGENTS_INBOUND_EVENT_ADAPTER_CONFIG' ) : array();
+			$config = array_merge( is_array( $option ) ? $option : array(), is_array( $constant ) ? $constant : array() );
 			$config = apply_filters( 'wp_coding_agents_inbound_event_adapter_config', $config, $adapter );
 			$value = $config[ $adapter ] ?? array();
 			return is_array( $value ) ? $value : array();
@@ -511,11 +519,14 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
  * Delivery of queued events to a runtime reached over HTTP.
  *
  * A runtime listed in the `runtime-http` entry of the inbound adapter config
- * (filter or constant) is driven by the site: each wake claims that runtime's
+ * (option, constant, or filter) is driven by the site: each wake claims that runtime's
  * queued events, POSTs `{"message": …}` to its `turn_url` with a bearer token,
  * and posts the reply (`reply.text`, or a string `reply`) back to the event's
  * source. For example:
  * `array( 'runtime-http' => array( 'runtimes' => array( '<runtime-id>' => array( 'turn_url' => 'https://…', 'bearer_token' => '…', 'timeout' => 240 ) ) ) )`.
+ * Without code, store it in the option (autoload off, e.g. created with
+ * `wp option add … --autoload=no`):
+ * `wp option update wp_coding_agents_inbound_event_adapter_config '{"runtime-http":{"runtimes":{"<runtime-id>":{"turn_url":"https://…","bearer_token":"…"}}}}' --format=json`.
  * Unconfigured runtimes are untouched. Slack replies use the `slack` adapter's
  * bot_token; other sources receive the reply through the
  * `wp_coding_agents_runtime_http_reply` action. Tokens never reach the queue

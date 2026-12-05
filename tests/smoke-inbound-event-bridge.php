@@ -122,6 +122,12 @@ $assert( 'v1 migration backfills valid envelope owners and leaves invalid rows f
 $runtime_a = array_merge( $event, array( 'external_id' => 'runtime-a-event', 'runtime_id' => 'runtime-a' ) ); $runtime_b = array_merge( $event, array( 'external_id' => 'runtime-b-event', 'runtime_id' => 'runtime-b' ) ); WpCodingAgents_Inbound_Events::enqueue( $runtime_a ); WpCodingAgents_Inbound_Events::enqueue( $runtime_b ); $claimed_a = WpCodingAgents_Inbound_Events::claim( 'runtime-a' ); $claimed_b = WpCodingAgents_Inbound_Events::claim( 'runtime-b' );
 $assert( 'runtime-filtered claims cannot cross-claim queued rows', is_array( $claimed_a ) && is_array( $claimed_b ) && 'runtime-a' === $claimed_a['event']['runtime_id'] && 'runtime-b' === $claimed_b['event']['runtime_id'] );
 
+// Adapter config option: an HTTP runtime configured only through the option is delivered to.
+$options['wp_coding_agents_inbound_event_adapter_config'] = array( 'runtime-http' => array( 'runtimes' => array( 'option-runtime' => array( 'turn_url' => 'https://option-runtime.example/turn', 'bearer_token' => 'option-bearer' ) ) ), 'probe' => 'not-an-array' );
+$http_calls = array(); WpCodingAgents_Inbound_Events::enqueue( array_merge( $event, array( 'external_id' => 'option-http', 'runtime_id' => 'option-runtime' ) ) ); WpCodingAgents_Runtime_Http::deliver( 'option-runtime', 'inbound_event' );
+$assert( 'adapter config option configures an HTTP runtime without a filter', 'https://option-runtime.example/turn' === ( $http_calls[0][0] ?? null ) && 'Bearer option-bearer' === $http_calls[0][1]['headers']['Authorization'] && 'acked' === end( $wpdb->rows )['status'] && array() === WpCodingAgents_Inbound_Events::adapter_config( 'probe' ) );
+unset( $options['wp_coding_agents_inbound_event_adapter_config'] );
+
 // HTTP runtime delivery: the site claims a configured runtime's events, calls its turn URL, and replies in the Slack thread.
 add_filter( 'wp_coding_agents_inbound_event_adapter_config', static function( array $config ): array { $config['slack']['bot_token'] = 'xoxb-test-bot'; $config['slack']['allowed_user_ids'] = array( 'U123' ); $config['slack']['bot_user_id'] = 'UBOT'; $config['runtime-http'] = array( 'runtimes' => array( 'http-runtime' => array( 'turn_url' => 'https://runtime.example/turn', 'bearer_token' => 'runtime-bearer' ) ) ); return $config; } );
 $slack_event = static function( string $id, string $type, string $user, string $text ) use ( $timestamp ): WP_REST_Request { $body = json_encode( array( 'type' => 'event_callback', 'team_id' => 'T123', 'event_id' => $id, 'event' => array( 'type' => $type, 'user' => $user, 'channel' => 'C123', 'ts' => '1710000100.000001', 'thread_ts' => '1710000050.000001', 'text' => $text ) ) ); return new WP_REST_Request( array( 'adapter' => 'slack' ), array( 'x-slack-request-timestamp' => $timestamp, 'x-slack-signature' => 'v0=' . hash_hmac( 'sha256', 'v0:' . $timestamp . ':' . $body, 'test-signing-secret' ) ), $body ); };
@@ -159,4 +165,9 @@ $dispatch_cases = array(
 	'another channel is not claimed' => array( array( 'channel' => 'other-channel', 'recipient' => 'http-runtime', 'message' => 'hi' ), static fn( $r ) => 'unclaimed' === $r ),
 );
 foreach ( $dispatch_cases as $name => [ $input, $check ] ) { $assert( "Dispatch: $name", $check( $dispatch( $input ) ) ); }
+
+// The constant replaces the option per adapter (defined last so earlier cases stay constant-free).
+$options['wp_coding_agents_inbound_event_adapter_config'] = array( 'probe' => array( 'from' => 'option' ), 'probe-option' => array( 'from' => 'option' ) );
+define( 'WP_CODING_AGENTS_INBOUND_EVENT_ADAPTER_CONFIG', array( 'probe' => array( 'from' => 'constant' ) ) );
+$assert( 'adapter config constant overrides the option per adapter', array( 'from' => 'constant' ) === WpCodingAgents_Inbound_Events::adapter_config( 'probe' ) && array( 'from' => 'option' ) === WpCodingAgents_Inbound_Events::adapter_config( 'probe-option' ) );
 exit( $failures ? 1 : 0 );
