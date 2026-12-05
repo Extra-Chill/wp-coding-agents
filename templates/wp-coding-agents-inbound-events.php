@@ -9,6 +9,9 @@
  * source, external_id, type, conversation_id, runtime_id, message, attributes,
  * and optional attachments. Authentication material
  * remains in the request and is never passed to the queue or diagnostics.
+ *
+ * The `wp-coding-agents-runtime` dispatch channel (`wp_agent_dispatch_message_handler`)
+ * queues a message for a configured runtime ID as a `dispatch` inbound event.
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -491,7 +494,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 		}
 
 		/** @return string[] */
-		private static function configured_runtime_ids(): array {
+		public static function configured_runtime_ids(): array {
 			return array_values( array_unique( array_values( self::configured_agents() ) ) );
 		}
 
@@ -602,6 +605,45 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Http', false ) ) {
 	}
 }
 
+/** Dispatch transport: `wp-coding-agents-runtime` channel messages become durable `dispatch` events for a configured runtime. */
+if ( ! class_exists( 'WpCodingAgents_Runtime_Dispatch', false ) ) {
+	class WpCodingAgents_Runtime_Dispatch {
+		private const CHANNEL = 'wp-coding-agents-runtime';
+
+		public static function register(): void {
+			add_filter( 'wp_agent_dispatch_message_handler', array( self::class, 'maybe_claim' ), 10, 2 );
+		}
+
+		/** @param mixed $existing @param mixed $input @return mixed */
+		public static function maybe_claim( $existing, $input ) {
+			if ( null !== $existing && is_callable( $existing ) ) { return $existing; }
+			return is_array( $input ) && self::CHANNEL === ( $input['channel'] ?? null ) ? array( self::class, 'handle' ) : $existing;
+		}
+
+		/** @return array<string,mixed>|WP_Error */
+		public static function handle( array $input ) {
+			$recipient = $input['recipient'] ?? null;
+			$runtimes = WpCodingAgents_Inbound_Events::adapter_config( 'runtime-http' )['runtimes'] ?? null;
+			$configured = array_merge( is_array( $runtimes ) ? array_map( 'strval', array_keys( $runtimes ) ) : array(), WpCodingAgents_Runtime_Chat::configured_runtime_ids() );
+			if ( ! is_string( $recipient ) || '' === $recipient || ! in_array( $recipient, $configured, true ) ) { return new WP_Error( 'wp_coding_agents_dispatch_unknown_recipient', 'Dispatch recipient is not a configured runtime.', array( 'status' => 404 ) ); }
+			$key = $input['metadata']['idempotency_key'] ?? null;
+			$conversation = $input['conversation_id'] ?? null;
+			$queued = WpCodingAgents_Inbound_Events::submit( array(
+				'source' => 'dispatch',
+				'external_id' => is_string( $key ) && '' !== $key && strlen( $key ) <= 191 ? $key : wp_generate_uuid4(),
+				'type' => 'message',
+				'conversation_id' => is_string( $conversation ) && '' !== $conversation ? $conversation : 'dispatch',
+				'runtime_id' => $recipient,
+				'message' => $input['message'] ?? null,
+			) );
+			if ( is_wp_error( $queued ) ) { return $queued; }
+			// The event is durable; a failed wake is repaired by the retry path, so it still counts as sent.
+			return array( 'sent' => true, 'channel' => self::CHANNEL, 'recipient' => $recipient, 'metadata' => array( 'event_id' => $queued['id'], 'duplicate' => ! $queued['new'] ) );
+		}
+	}
+}
+
 WpCodingAgents_Inbound_Events::register();
 WpCodingAgents_Runtime_Chat::register();
 WpCodingAgents_Runtime_Http::register();
+WpCodingAgents_Runtime_Dispatch::register();

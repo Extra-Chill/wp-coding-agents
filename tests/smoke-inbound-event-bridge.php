@@ -147,4 +147,16 @@ foreach ( $cases as $name => [ $responses, $status, $posted ] ) {
 }
 $http_calls = array(); WpCodingAgents_Inbound_Events::enqueue( array_merge( $event, array( 'external_id' => 'unconfigured-http', 'runtime_id' => 'runtime-unconfigured' ) ) ); WpCodingAgents_Runtime_Http::deliver( 'runtime-unconfigured', 'inbound_event' );
 $assert( 'HTTP runtime: unconfigured runtimes stay queued for their own consumer', array() === $http_calls && 'queued' === end( $wpdb->rows )['status'] );
+
+// Dispatch transport: the public filter claims only the runtime channel and queues configured recipients.
+add_filter( 'wp_coding_agents_inbound_event_adapter_config', static function( array $config ): array { $config['runtime-chat'] = array( 'agents' => array( 'chat-agent' => 'chat-runtime' ) ); return $config; } );
+$dispatch = static function( array $input ): mixed { $handler = apply_filters( 'wp_agent_dispatch_message_handler', null, $input ); return is_callable( $handler ) ? $handler( $input ) : 'unclaimed'; };
+$dispatch_cases = array(
+	'configured HTTP recipient is queued and sent' => array( array( 'channel' => 'wp-coding-agents-runtime', 'recipient' => 'http-runtime', 'message' => 'dispatched', 'metadata' => array( 'idempotency_key' => 'dispatch-key-1' ) ), static fn( $r ) => is_array( $r ) && true === $r['sent'] && 'http-runtime' === $r['recipient'] && $r['metadata']['event_id'] > 0 && false === $r['metadata']['duplicate'] && 'dispatch' === json_decode( end( $wpdb->rows )['envelope'], true )['conversation_id'] ),
+	'idempotency_key resubmit is a duplicate' => array( array( 'channel' => 'wp-coding-agents-runtime', 'recipient' => 'http-runtime', 'message' => 'dispatched', 'metadata' => array( 'idempotency_key' => 'dispatch-key-1' ) ), static fn( $r ) => is_array( $r ) && true === $r['sent'] && true === $r['metadata']['duplicate'] ),
+	'configured chat runtime recipient is queued' => array( array( 'channel' => 'wp-coding-agents-runtime', 'recipient' => 'chat-runtime', 'message' => 'hi', 'conversation_id' => 'conv-9' ), static fn( $r ) => is_array( $r ) && true === $r['sent'] && false === $r['metadata']['duplicate'] && 'conv-9' === json_decode( end( $wpdb->rows )['envelope'], true )['conversation_id'] ),
+	'unconfigured recipient is rejected' => array( array( 'channel' => 'wp-coding-agents-runtime', 'recipient' => 'runtime-unknown', 'message' => 'hi' ), static fn( $r ) => is_wp_error( $r ) ),
+	'another channel is not claimed' => array( array( 'channel' => 'other-channel', 'recipient' => 'http-runtime', 'message' => 'hi' ), static fn( $r ) => 'unclaimed' === $r ),
+);
+foreach ( $dispatch_cases as $name => [ $input, $check ] ) { $assert( "Dispatch: $name", $check( $dispatch( $input ) ) ); }
 exit( $failures ? 1 : 0 );
