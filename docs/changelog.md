@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.18.1] - 2026-12-05
+
+### Fixed
+- size the agent slice from configured reservations and allow host-config pins
+
 ## [3.18.0] - 2026-12-05
 
 ### Added
