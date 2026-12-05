@@ -247,18 +247,65 @@ host_config_collect_flags() {
   log "host config: $HOST_CONFIG_PATH at $HOST_CONFIG_REF -> ${HOST_CONFIG_FLAGS[*]}"
 }
 
-# Restart the enabled Roadie units that serve this site. Kimaki units are
-# disabled by the migration, so they are never restarted here.
-restart_bridges() {
+# The enabled Roadie units that serve this site. Kimaki units are disabled by
+# the migration, so they are never listed here.
+site_bridge_units() {
   local unit working
   for unit in /etc/systemd/system/roadie*.service; do
     [ -f "$unit" ] || continue
     working="$(sed -n 's/^WorkingDirectory=//p' "$unit" | head -1)"
     [ "$working" = "$SITE_PATH" ] || continue
     systemctl is-enabled --quiet "$(basename "$unit")" || continue
+    printf '%s\n' "$unit"
+  done
+}
+
+# Fingerprint of everything a running bridge loaded at start: its unit file,
+# its EnvironmentFiles, the files under the config directories it references
+# (plugins, prompt and channel config), and the package.json of every runtime
+# binary it names (Roadie, Pi). An upgrade that leaves all of these unchanged
+# leaves the running bridge correct, so it is not restarted.
+bridge_fingerprint() {
+  local unit="$1" ref bin pkg
+  {
+    cat "$unit"
+    sed -n 's/^EnvironmentFile=-\{0,1\}//p' "$unit" | while IFS= read -r ref; do cat "$ref" 2>/dev/null; done
+    grep -oE '/[^ ",=:]*-config\b' "$unit" | sort -u | while IFS= read -r ref; do
+      [ -d "$ref" ] && find "$ref" -type f ! -name '*.bak-*' -exec sha256sum {} + 2>/dev/null | sort
+    done
+    grep -oE '/[^ ",=:]*/bin/[a-z]+' "$unit" | sort -u | while IFS= read -r bin; do
+      pkg="$(dirname "$(readlink -f "$bin" 2>/dev/null || printf '%s' "$bin")")"
+      while [ "$pkg" != / ] && [ ! -f "$pkg/package.json" ]; do pkg="$(dirname "$pkg")"; done
+      [ -f "$pkg/package.json" ] && cat "$pkg/package.json"
+    done
+  } | sha256sum | cut -d' ' -f1
+}
+
+# Record each bridge's fingerprint before upgrade.sh runs.
+snapshot_bridges() {
+  local unit
+  BRIDGE_FINGERPRINTS=()
+  while IFS= read -r unit; do
+    [ -n "$unit" ] && BRIDGE_FINGERPRINTS+=("$unit=$(bridge_fingerprint "$unit")")
+  done < <(site_bridge_units)
+}
+
+# Restart only the bridges whose fingerprint changed (or that are new).
+restart_bridges() {
+  local unit entry before
+  while IFS= read -r unit; do
+    [ -n "$unit" ] || continue
+    before=""
+    for entry in ${BRIDGE_FINGERPRINTS[@]+"${BRIDGE_FINGERPRINTS[@]}"}; do
+      [ "${entry%%=*}" = "$unit" ] && before="${entry#*=}"
+    done
+    if [ -n "$before" ] && [ "$before" = "$(bridge_fingerprint "$unit")" ]; then
+      log "$(basename "$unit"): unchanged; not restarting"
+      continue
+    fi
     log "restarting $(basename "$unit")"
     systemctl restart "$(basename "$unit")"
-  done
+  done < <(site_bridge_units)
 }
 
 # Runs only inside the transient unit, never from the caller's sudo (the grant
@@ -276,6 +323,7 @@ cmd_apply() {
     || { record checkout-failed; die "checkout of origin/$TRUST_REF failed"; }
   commit="$(git -C "$CHECKOUT" rev-parse --short HEAD)"
   host_config_collect_flags
+  snapshot_bridges
   log "upgrading $SITE_PATH from $CHECKOUT at $commit (origin/$TRUST_REF)"
   (cd "$CHECKOUT" && env PATH="$child_path" ./upgrade.sh --wp-path "$SITE_PATH" \
     ${HOST_CONFIG_FLAGS[@]+"${HOST_CONFIG_FLAGS[@]}"}) || rc=$?

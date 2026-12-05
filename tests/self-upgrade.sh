@@ -235,6 +235,28 @@ printf '%s\n' "$apply_body" | grep -q 'HOST_CONFIG_FLAGS\[@\]'; check $? "upgrad
 grep -q 'git --git-dir="\$HOST_CONFIG_MIRROR" show "refs/heads/\$HOST_CONFIG_REF:\$HOST_CONFIG_PATH"' "$W"; check $? "the file is read with git show from the bare mirror's ref"
 grep -q 'source\|eval' <<< "$(sed -n '/^host_config_parse() {/,/^}/p' "$W")"; [ $? -ne 0 ]; check $? "the host config file is never sourced or eval'd"
 
+# Bridges restart only when something they loaded changed: a no-op upgrade
+# leaves the running bot (and its in-flight turns) alone; a new Roadie package,
+# unit file or config file restarts it.
+B="$TMP/bridge"; mkdir -p "$B/units" "$B/roadie-config" "$B/roadie/bin" "$B/roadie/lib/node_modules/roadie/bin"
+printf '{"version":"1.0.0"}\n' > "$B/roadie/lib/node_modules/roadie/package.json"
+: > "$B/roadie/lib/node_modules/roadie/bin/roadie"
+ln -s ../lib/node_modules/roadie/bin/roadie "$B/roadie/bin/roadie"
+printf 'a\n' > "$B/roadie-config/prompt.yaml"
+printf 'WorkingDirectory=/var/www/site\nEnvironment=ROADIE_PROMPT_CONFIG=%s/roadie-config/prompt.yaml\nExecStart=%s/roadie/bin/roadie\n' "$B" "$B" > "$B/units/roadie.service"
+for fn in site_bridge_units bridge_fingerprint snapshot_bridges restart_bridges; do
+  eval "$(sed -n "/^$fn() {/,/^}/p" "$W" | sed "s#/etc/systemd/system#$B/units#")"
+done
+systemctl() { [ "$1" = restart ] && printf '%s\n' "$2" >> "$B/restarts"; return 0; }
+upgrade_with() { snapshot_bridges; eval "$1"; : > "$B/restarts"; restart_bridges; cat "$B/restarts"; }
+[ -z "$(upgrade_with :)" ]; check $? "no-op upgrade: bridge keeps running"
+printf 'a.bak\n' > "$B/roadie-config/prompt.yaml.bak-1"
+[ -z "$(upgrade_with :)" ]; check $? "config backups alone do not restart the bridge"
+[ "$(upgrade_with "printf '{\"version\":\"1.1.0\"}\n' > $B/roadie/lib/node_modules/roadie/package.json")" = roadie.service ]; check $? "new Roadie package restarts the bridge"
+[ "$(upgrade_with "printf 'b\n' > $B/roadie-config/prompt.yaml")" = roadie.service ]; check $? "changed bridge config restarts the bridge"
+[ "$(upgrade_with "printf 'Environment=X=1\n' >> $B/units/roadie.service")" = roadie.service ]; check $? "changed unit file restarts the bridge"
+unset -f systemctl
+
 echo
 if [ "$FAIL" -gt 0 ]; then echo "FAIL: $FAIL assertion(s)"; exit 1; fi
 echo "PASS: tests/self-upgrade.sh ($PASS assertions)"
