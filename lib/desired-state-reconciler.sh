@@ -279,7 +279,7 @@ reconciler_file_mtime() {
 reconciler_run_bounded() {
   local record="$1" operation="$2" timeout="$3" command="$4" phase="${5:-apply}"
   local total="${DESIRED_STATE_TOTAL_TIMEOUT_SECONDS:-480}" now elapsed remaining
-  local started status=0 temp_dir outcome_file pid pgid elapsed restore_monitor=false
+  local started status=0 temp_dir outcome_file deadline_file pid pgid elapsed restore_monitor=false
   # A step may advertise a progress file: while the child keeps touching it,
   # the fixed step deadline is extended — a cold global npm install (Roadie
   # pin bump, #725) legitimately runs far past 420s while making steady
@@ -305,6 +305,7 @@ reconciler_run_bounded() {
   [ "$remaining" -lt "$timeout" ] && timeout="$remaining"
   temp_dir="$(mktemp -d)" || return 1
   outcome_file="$temp_dir/outcome"
+  deadline_file="$temp_dir/deadline-exceeded"
   # Read by the apply child (shell variables cross the subshell fork); the
   # child touches it while its work is visibly making progress.
   progress_file="$temp_dir/progress"
@@ -316,13 +317,21 @@ reconciler_run_bounded() {
   pid=$!
   [ "$restore_monitor" = false ] || set +m
   pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
-  while kill -0 "$pid" 2>/dev/null; do
-    elapsed=$(( $(date +%s) - started ))
-    if [ -e "$progress_file" ]; then
-      mtime="$(reconciler_file_mtime "$progress_file")"
-      [ "$mtime" -gt "$last_progress_mtime" ] && last_progress_mtime="$mtime"
-    fi
-    if [ "$elapsed" -ge "$timeout" ]; then
+  # bash `wait` has no timeout, so the parent blocks in `wait` (returning the
+  # moment the step exits) while this watchdog owns the deadline. It sleeps
+  # with the `read -t` builtin on a never-written FIFO, so it has no child to
+  # orphan and the parent can SIGKILL it without running any shell traps.
+  mkfifo "$temp_dir/watchdog" || { rm -rf "$temp_dir"; return 1; }
+  (
+    exec 3<>"$temp_dir/watchdog"
+    wd_sleep() { read -r -t "$1" -u 3 _ || true; }
+    while :; do
+      elapsed=$(( $(date +%s) - started ))
+      if [ "$elapsed" -lt "$timeout" ]; then wd_sleep "$((timeout - elapsed))"; continue; fi
+      if [ -e "$progress_file" ]; then
+        mtime="$(reconciler_file_mtime "$progress_file")"
+        [ "$mtime" -gt "$last_progress_mtime" ] && last_progress_mtime="$mtime"
+      fi
       if [ "$elapsed" -lt "$progress_max" ] && [ "$last_progress_mtime" -gt 0 ] \
         && [ $(( $(date +%s) - last_progress_mtime )) -lt "$progress_grace" ]; then
         warn "[desired-state] record=$record operation=$operation $phase=progress elapsed=${elapsed}s timeout=${timeout}s extending"
@@ -330,19 +339,30 @@ reconciler_run_bounded() {
         continue
       fi
       warn "[desired-state] record=$record operation=$operation $phase=deadline-exceeded elapsed=${elapsed}s timeout=${timeout}s"
+      # Record when TERM went out so the parent can finish the escalation.
+      date +%s > "$deadline_file"
       if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then kill -TERM -- "-$pgid" 2>/dev/null || true; else kill -TERM "$pid" 2>/dev/null || true; fi
-      sleep "${PLUGIN_UPDATE_KILL_GRACE_SECONDS:-2}"
+      wd_sleep "${PLUGIN_UPDATE_KILL_GRACE_SECONDS:-2}"
       if kill -0 "$pid" 2>/dev/null; then
         if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then kill -KILL -- "-$pgid" 2>/dev/null || true; else kill -KILL "$pid" 2>/dev/null || true; fi
       fi
-      wait "$pid" 2>/dev/null || true
-      RECONCILER_STEP_PROGRESS_FILE=""
-      rm -rf "$temp_dir"
-      return 124
-    fi
-    sleep 1
-  done
+      exit 0
+    done
+  ) &
+  RECONCILER_WATCHDOG_PID=$!
   if wait "$pid"; then status=0; else status=$?; fi
+  kill -KILL "$RECONCILER_WATCHDOG_PID" 2>/dev/null || true
+  wait "$RECONCILER_WATCHDOG_PID" 2>/dev/null || true
+  if [ -e "$deadline_file" ]; then
+    # `wait` returns once the main step process dies from TERM, which also
+    # cuts the watchdog's grace short. Finish the escalation here so a group
+    # member that ignores TERM is still KILLed; pay the remaining grace only
+    # while something in the group is actually alive.
+    reconciler_finish_escalation "$pid" "$pgid" "$(cat "$deadline_file" 2>/dev/null)"
+    RECONCILER_STEP_PROGRESS_FILE=""
+    rm -rf "$temp_dir"
+    return 124
+  fi
   RECONCILER_STEP_CHANGED=false
   # The child writes its mutation outcome before returning its own status.
   # Preserve a completed mutation even when a later bounded updater phase fails.
@@ -352,6 +372,20 @@ reconciler_run_bounded() {
   RECONCILER_STEP_PROGRESS_FILE=""
   rm -rf "$temp_dir"
   return "$status"
+}
+
+reconciler_finish_escalation() {
+  local pid="$1" pgid="$2" termed_at="$3" grace="${PLUGIN_UPDATE_KILL_GRACE_SECONDS:-2}" target
+  case "$grace" in ''|*[!0-9]*) grace=2 ;; esac
+  case "$termed_at" in ''|*[!0-9]*) termed_at="$(date +%s)" ;; esac
+  if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then target="-$pgid"; else target="$pid"; fi
+  while kill -0 -- "$target" 2>/dev/null; do
+    if [ $(( $(date +%s) - termed_at )) -ge "$grace" ]; then
+      kill -KILL -- "$target" 2>/dev/null || true
+      return 0
+    fi
+    sleep 0.1
+  done
 }
 
 reconciler_adapter_changed() {

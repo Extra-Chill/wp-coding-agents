@@ -124,6 +124,14 @@ reconciler_plan_add fixture.verify fixture apply_ok verify_42
 if reconciler_apply_plan; then error "verify failure unexpectedly passed"; fi
 grep -q 'verify=failed status=42' "$VERIFY_LOG" || error "verify status was not preserved"
 
+# A quick step is noticed as soon as it exits and leaves no watchdog behind.
+quick_step() { sleep 0.05; }
+RECONCILER_STARTED_AT="$(date +%s)"
+quick_started="$(date +%s%N)"
+reconciler_run_bounded fixture fixture.quick 30 quick_step apply || error "quick step failed"
+[ $(( $(date +%s%N) - quick_started )) -lt 250000000 ] || error "quick step completion was not noticed promptly"
+kill -0 "$RECONCILER_WATCHDOG_PID" 2>/dev/null && error "watchdog survived the quick step"
+
 # A hanging step is terminated, including its process group, at the deadline.
 HANG_PID_FILE="$TMP/hang.pid"
 hang_step() { sleep 30 & printf '%s\n' "$!" > "$HANG_PID_FILE"; wait; }
@@ -136,6 +144,16 @@ if reconciler_apply_plan; then error "hanging step unexpectedly passed"; fi
 [ $(( $(date +%s) - started )) -lt 5 ] || error "hanging step was not interrupted by deadline"
 sleep 1
 kill -0 "$(<"$HANG_PID_FILE")" 2>/dev/null && error "hanging child survived deadline"
+
+# A group member that ignores TERM is still KILLed once the grace runs out.
+STUBBORN_PID_FILE="$TMP/stubborn.pid"
+stubborn_step() { sh -c 'trap "" TERM; sleep 30' & printf '%s\n' "$!" > "$STUBBORN_PID_FILE"; wait; }
+RECONCILER_STARTED_AT="$(date +%s)"
+stubborn_status=0
+PLUGIN_UPDATE_KILL_GRACE_SECONDS=1 reconciler_run_bounded fixture fixture.stubborn 1 stubborn_step apply || stubborn_status=$?
+[ "$stubborn_status" -eq 124 ] || error "TERM-ignoring step returned $stubborn_status, expected 124"
+sleep 0.2
+kill -0 "$(<"$STUBBORN_PID_FILE")" 2>/dev/null && error "TERM-ignoring child survived deadline"
 
 # Verification shares the interrupting aggregate deadline with apply.
 verify_hang() { sleep 30; }
