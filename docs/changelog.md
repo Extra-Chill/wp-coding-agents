@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.17.1] - 2026-12-05
+
+### Fixed
+- wordpress platform loads getOrCreateRuntime from runtime-registry
+
 ## [3.17.0] - 2026-12-05
 
 ### Added
