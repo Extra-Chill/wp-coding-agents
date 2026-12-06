@@ -65,6 +65,12 @@ export IS_STUDIO=false
 export WP_CMD="wp"
 export AGENT_SLUG="intelligence-chubes4"
 export ROADIE_LOCK_PORT=""
+# The bridge's MemoryLow is a share of the agent slice MemoryHigh. Pin the
+# slice and MemTotal (16 GiB) so the unit does not depend on the test host.
+RENDER_PROC_ROOT="$(mktemp -d)"
+printf 'MemTotal: 16777216 kB\n' > "$RENDER_PROC_ROOT/meminfo"
+export PROC_ROOT="$RENDER_PROC_ROOT" AGENT_MEMORY_HIGH_PERCENT=40 AGENT_MEMORY_MAX_PERCENT=40
+unset AGENT_DAEMON_MEMORY_HIGH_PERCENT
 
 # roadie
 export ROADIE_DATA_DIR="$SERVICE_HOME/.roadie"
@@ -106,7 +112,7 @@ render_with_bridge() {
 
 TMPDIR_NEW="$(mktemp -d)"
 FIXTURE_HOST_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMPDIR_NEW" "$FIXTURE_HOST_ROOT"' EXIT
+trap 'rm -rf "$TMPDIR_NEW" "$FIXTURE_HOST_ROOT" "$RENDER_PROC_ROOT"' EXIT
 
 # ---------------------------------------------------------------------------
 # Hermetic host roots (#776) — the render probes the filesystem for optional

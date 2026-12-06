@@ -223,6 +223,12 @@ host_config_parse() {
         flag="--$(printf '%s' "$key" | tr 'A-Z_' 'a-z-')"
         budget_pins+=("$flag" "$value")
         ;;
+      AGENT_DAEMON_MEMORY_HIGH_PERCENT)
+        # Percent of the slice MemoryHigh given to the Cook daemon: 1 to 99.
+        [[ "$value" =~ ^[0-9]{1,2}$ ]] && [ "$((10#$value))" -gt 0 ] \
+          || { log "host config: invalid AGENT_DAEMON_MEMORY_HIGH_PERCENT value (expected an integer from 1 to 99)"; return 1; }
+        budget_pins+=(--agent-daemon-memory-high-percent "$value")
+        ;;
       AGENT_CPU_WEIGHT)
         # systemd CPUWeight range; host services run at the default of 100.
         [[ "$value" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$value))" -ge 1 ] && [ "$((10#$value))" -le 10000 ] \

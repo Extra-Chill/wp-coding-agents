@@ -30,7 +30,7 @@ homeboy_daemon_service_applicable() {
 
 homeboy_daemon_render_systemd_service() {
   local resource_policy
-  resource_policy="$(agent_systemd_resource_policy)" || return $?
+  resource_policy="$(agent_systemd_resource_policy daemon)" || return $?
   local bin sender sender_env sender_dir path
   bin="$(homeboy_service_bin)"
   sender=""

@@ -2231,7 +2231,7 @@ bridge_update_launchd() {
 
 bridge_render_systemd() {
   local unit="$1" env_block="$2" resource_policy
-  resource_policy="$(agent_systemd_resource_policy)" || return $?
+  resource_policy="$(agent_systemd_resource_policy bridge)" || return $?
   local normalized_unit
   normalized_unit=$(_roadie_normalize_unit_name "$unit")
   [ "$normalized_unit" = "$unit" ] || { echo "roadie has no unit '$unit'" >&2; return 1; }
