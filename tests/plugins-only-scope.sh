@@ -151,4 +151,32 @@ test "$(cat "$VPS_SERVICE")" = 'vps service sentinel' || {
   exit 1
 }
 
+# Regression: run the real upgrade.sh --plugins-only path end to end (dry-run,
+# isolated HOME, stub wp). Shared code after the full-upgrade branch calls the
+# upgrade_* convergence wrappers, so they must be defined on every path.
+REAL_SITE="$TMP/real-site"
+mkdir -p "$REAL_SITE/wp-content/plugins" "$TMP/real-home" "$TMP/real-bin"
+touch "$REAL_SITE/wp-config.php"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/real-bin/wp"
+chmod +x "$TMP/real-bin/wp"
+real_status=0
+real_out="$(cd "$TMP" && HOME="$TMP/real-home" PATH="$TMP/real-bin:$PATH" \
+  bash "$UPGRADE" --plugins-only --dry-run --non-root --wp-path "$REAL_SITE" 2>&1)" || real_status=$?
+case "$real_out" in
+  *'command not found'*)
+    echo "FAIL: real upgrade.sh --plugins-only called an undefined function" >&2
+    printf '%s\n' "$real_out" | grep 'command not found' >&2
+    exit 1
+    ;;
+esac
+test "$real_status" -eq 0 || {
+  echo "FAIL: real upgrade.sh --plugins-only exited $real_status" >&2
+  printf '%s\n' "$real_out" | tail -20 >&2
+  exit 1
+}
+case "$real_out" in
+  *'PLUGIN_UPGRADE_RESULT=complete'*) : ;;
+  *) echo "FAIL: real upgrade.sh --plugins-only did not reach the plugin summary" >&2; exit 1 ;;
+esac
+
 echo "PASS: --plugins-only is limited to setup-installed plugins"
