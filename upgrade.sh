@@ -460,6 +460,45 @@ if [ -z "$EXISTING_WP" ]; then
   fi
 fi
 
+# Upgrade convergence wrappers. Defined at top level (not inside the full-upgrade
+# branch below) because later shared code calls them on every path, including
+# --plugins-only; each wrapper self-guards on the narrow-mode flags.
+#
+# Converge credentials permissions only for ordinary non-root VPS upgrades,
+# after both source-policy validation and service-identity adoption. Do not run
+# setup's site-wide ownership/permission repair during an ordinary upgrade.
+upgrade_harden_wp_config_permissions() {
+  if [ "${LOCAL_MODE:-false}" != true ] && [ "$RUN_AS_ROOT" = false ] && \
+     [ "$PLUGINS_ONLY" != true ] && [ "$ROADIE_ONLY" != true ] && \
+     [ "$SKILLS_ONLY" != true ] && [ "$AGENTS_MD_ONLY" != true ] && \
+     [ "$RECONCILE_SERVICES_ONLY" != true ]; then
+    harden_wp_config_permissions "$SITE_PATH"
+  fi
+}
+
+# Converge the site root's own directory mode (#644). setup's one-time
+# recursive grant does not survive an external directory replacement, and the
+# service identity needs group-write at the root for AGENTS.md composition.
+# BOTH upgrade identities converge this (#628): a non-root upgrade that
+# cannot chmod a foreign-owned root gets one clear root-repair record
+# instead of every later write failing, and a root-run upgrade (the default
+# `sudo ./upgrade.sh` on a VPS) — which composes as the site owner through
+# sudo — repairs the bit directly so the atomic rename can proceed.
+upgrade_ensure_site_root_group_write() {
+  if [ "${LOCAL_MODE:-false}" != true ] && [ "${EXTERNAL_WORDPRESS:-false}" != true ] && \
+     [ "$PLUGINS_ONLY" != true ] && [ "$ROADIE_ONLY" != true ] && \
+     [ "$SKILLS_ONLY" != true ] && \
+     [ "$RECONCILE_SERVICES_ONLY" != true ]; then
+    ensure_site_root_group_write "$SITE_PATH"
+    if [ "${SITE_ROOT_GROUP_WRITE_CHANGED:-0}" -eq 1 ] && declare -p UPDATED_ITEMS >/dev/null 2>&1; then
+      UPDATED_ITEMS+=("Site root group-write re-asserted ($SITE_PATH)")
+    fi
+    if [ "${SITE_ROOT_GROUP_WRITE_REPAIR_REQUIRED:-false}" = true ] && declare -p PENDING_ITEMS >/dev/null 2>&1; then
+      PENDING_ITEMS+=("Site root group-write (root): $SITE_ROOT_GROUP_WRITE_REPAIR_COMMAND")
+    fi
+  fi
+}
+
 if [ "$PLUGINS_ONLY" = true ]; then
   detect_plugins_only_environment
   installation_profile_normalize "$INSTALLATION_OPERATION_PLUGINS_ONLY"
@@ -544,41 +583,7 @@ installation_profile_normalize "$INSTALLATION_OPERATION_UPGRADE"
 # --root / --non-root force an explicit identity and skip adoption.
 adopt_service_identity_from_units
 
-# Converge credentials permissions only for ordinary non-root VPS upgrades,
-# after both source-policy validation and service-identity adoption. Do not run
-# setup's site-wide ownership/permission repair during an ordinary upgrade.
-upgrade_harden_wp_config_permissions() {
-  if [ "${LOCAL_MODE:-false}" != true ] && [ "$RUN_AS_ROOT" = false ] && \
-     [ "$PLUGINS_ONLY" != true ] && [ "$ROADIE_ONLY" != true ] && \
-     [ "$SKILLS_ONLY" != true ] && [ "$AGENTS_MD_ONLY" != true ] && \
-     [ "$RECONCILE_SERVICES_ONLY" != true ]; then
-    harden_wp_config_permissions "$SITE_PATH"
-  fi
-}
 upgrade_harden_wp_config_permissions
-
-# Converge the site root's own directory mode (#644). setup's one-time
-# recursive grant does not survive an external directory replacement, and the
-# service identity needs group-write at the root for AGENTS.md composition.
-# BOTH upgrade identities converge this (#628): a non-root upgrade that
-# cannot chmod a foreign-owned root gets one clear root-repair record
-# instead of every later write failing, and a root-run upgrade (the default
-# `sudo ./upgrade.sh` on a VPS) — which composes as the site owner through
-# sudo — repairs the bit directly so the atomic rename can proceed.
-upgrade_ensure_site_root_group_write() {
-  if [ "${LOCAL_MODE:-false}" != true ] && [ "${EXTERNAL_WORDPRESS:-false}" != true ] && \
-     [ "$PLUGINS_ONLY" != true ] && [ "$ROADIE_ONLY" != true ] && \
-     [ "$SKILLS_ONLY" != true ] && \
-     [ "$RECONCILE_SERVICES_ONLY" != true ]; then
-    ensure_site_root_group_write "$SITE_PATH"
-    if [ "${SITE_ROOT_GROUP_WRITE_CHANGED:-0}" -eq 1 ] && declare -p UPDATED_ITEMS >/dev/null 2>&1; then
-      UPDATED_ITEMS+=("Site root group-write re-asserted ($SITE_PATH)")
-    fi
-    if [ "${SITE_ROOT_GROUP_WRITE_REPAIR_REQUIRED:-false}" = true ] && declare -p PENDING_ITEMS >/dev/null 2>&1; then
-      PENDING_ITEMS+=("Site root group-write (root): $SITE_ROOT_GROUP_WRITE_REPAIR_COMMAND")
-    fi
-  fi
-}
 
 if [ "$DRY_RUN" = false ] && [ "$LOCAL_MODE" = false ] && [ "$RUN_AS_ROOT" = true ] && [ "$EUID" -ne 0 ]; then
   error "Please run as root (sudo ./upgrade.sh), or use --non-root for installs whose service and WordPress files are writable by the current user."
