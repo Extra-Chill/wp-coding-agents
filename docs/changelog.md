@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.19.2] - 2026-12-06
+
+### Fixed
+- define convergence wrappers at top level so --plugins-only completes
+
 ## [3.19.1] - 2026-12-06
 
 ### Changed
