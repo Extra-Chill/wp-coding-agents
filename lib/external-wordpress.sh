@@ -187,17 +187,23 @@ PY
     DM_AGENT_FILES="${DM_AGENT_FILES}${DM_AGENT_FILES:+$'\n'}.wp-coding-agents/context/$layer/$filename"
   done <<< "$paths"
   [ -n "$DM_AGENT_FILES" ] || error "External Data Machine context listing contains no file paths"
-  generation="${staging##*/}"
-  python3 - "$root" "$parent" "$generations" "$generation" <<'PY' || error "Could not atomically activate projected Data Machine context"
+  # Activate from a plainly named generation: the hidden staging directory is
+  # renamed before the symlink switch, so the link never targets a .tmp path.
+  generation="generation-${staging##*/.tmp.}"
+  python3 - "$root" "$parent" "$generations" "$staging" "$generation" <<'PY' || error "Could not atomically activate projected Data Machine context"
 import os
 import shutil
 import sys
 
-root, parent, generations, generation = sys.argv[1:]
+root, parent, generations, staging, generation = sys.argv[1:]
 if os.path.islink(parent) or os.path.islink(generations):
     raise SystemExit(1)
 if os.path.lexists(root) and not os.path.islink(root):
     raise SystemExit(1)
+target = os.path.join(generations, generation)
+if os.path.lexists(target):
+    raise SystemExit(1)
+os.rename(staging, target)
 
 temporary_link = os.path.join(parent, f".context-link.{os.getpid()}")
 try:

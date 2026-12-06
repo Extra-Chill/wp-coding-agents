@@ -124,6 +124,8 @@ check_context() {
   : > "$WP_TEST_ARGS"
   external_wordpress_project_context
   context="$RUNTIME_PROJECT_ROOT/.wp-coding-agents/context"
+  [[ "$(readlink "$context")" =~ ^context-generations/generation-[A-Za-z0-9]+$ ]] \
+    || { echo "FAIL: projected context link targets $(readlink "$context")"; exit 1; }
   cmp "$TMP/SOUL.md" "$context/agent/SOUL.md"
   cmp "$TMP/SITE.md" "$context/site/SITE.md"
   [ "$DM_AGENT_FILES" = $'.wp-coding-agents/context/agent/SOUL.md\n.wp-coding-agents/context/site/SITE.md' ]
