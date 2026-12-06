@@ -43,6 +43,32 @@ agent_systemd_slice_policy() {
     return 1
   fi
   printf 'MemoryHigh=%s\nMemoryMax=%s\n' "$high" "$max"
+  agent_systemd_cpu_policy
+}
+
+# Agents yield CPU to host services (default weight 100) under contention but
+# still use idle CPU. An optional quota hard-caps the slice, in percent of one
+# CPU (400 = four cores).
+agent_systemd_cpu_policy() {
+  local weight="${AGENT_CPU_WEIGHT:-20}" quota="${AGENT_CPU_QUOTA_PERCENT:-}"
+  if ! host_resource_policy_valid_cpu_weight "$weight"; then
+    echo 'Invalid AGENT_CPU_WEIGHT: expected an integer from 1 to 10000' >&2
+    return 1
+  fi
+  if [ -n "$quota" ] && ! host_resource_policy_valid_cpu_quota "$quota"; then
+    echo 'Invalid AGENT_CPU_QUOTA_PERCENT: expected a positive integer percent of one CPU' >&2
+    return 1
+  fi
+  printf 'CPUWeight=%s\n' "$((10#$weight))"
+  [ -z "$quota" ] || printf 'CPUQuota=%s%%\n' "$((10#$quota))"
+}
+
+host_resource_policy_valid_cpu_weight() {
+  [[ "$1" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$1))" -ge 1 ] && [ "$((10#$1))" -le 10000 ]
+}
+
+host_resource_policy_valid_cpu_quota() {
+  [[ "$1" =~ ^[0-9]{1,6}$ ]] && [ "$((10#$1))" -gt 0 ]
 }
 
 host_resource_policy_valid_percent() {
@@ -76,7 +102,18 @@ host_resource_policy_reconcile() {
   policy="$(agent_systemd_slice_policy)" || return $?
   log "agent slice: ${policy//$'\n'/ } from $(agent_systemd_slice_inputs)"
   file="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}/wp-coding-agents.slice"
-  content="$(printf '[Unit]\nDescription=Combined managed agent memory budget\n[Slice]\n%s\n' "$policy")"
+  content="$(printf '[Unit]\nDescription=Combined managed agent resource budget\n[Slice]\n%s\n' "$policy")"
+  if [ ! -f "$file" ] || [ "$(<"$file")" != "$content" ]; then
+    run_cmd mkdir -p "$(dirname "$file")" || return $?
+    write_file "$file" "$content" || return $?
+    changed=true
+  fi
+  # systemd nests wp-coding-agents.slice as wp.slice/wp-coding.slice/..., and
+  # CPUWeight only competes among siblings. The weight that reaches host
+  # services in system.slice is wp.slice's, so pin it there too. CPUQuota
+  # caps correctly on the leaf.
+  file="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}/wp.slice.d/wp-coding-agents-cpu.conf"
+  content="$(printf '[Slice]\n%s\n' "$(grep '^CPUWeight=' <<< "$policy")")"
   if [ ! -f "$file" ] || [ "$(<"$file")" != "$content" ]; then
     run_cmd mkdir -p "$(dirname "$file")" || return $?
     write_file "$file" "$content" || return $?
@@ -287,6 +324,7 @@ host_resource_policy_reserved_bytes() {
 agent_systemd_slice_inputs() {
   local ram lines name bytes out
   out="AGENT_MEMORY_HIGH_PERCENT=${AGENT_MEMORY_HIGH_PERCENT:-default} AGENT_MEMORY_MAX_PERCENT=${AGENT_MEMORY_MAX_PERCENT:-default}"
+  out+=" AGENT_CPU_WEIGHT=${AGENT_CPU_WEIGHT:-default} AGENT_CPU_QUOTA_PERCENT=${AGENT_CPU_QUOTA_PERCENT:-none}"
   ram="$(host_resource_policy_memtotal)" || { printf '%s MemTotal=unavailable\n' "$out"; return 0; }
   out+=" MemTotal=$ram"
   if [ -z "${AGENT_MEMORY_MAX_PERCENT:-}" ]; then
@@ -306,6 +344,8 @@ host_resource_policy_flag() {
   case "$flag" in
     --agent-memory-high-percent) var=AGENT_MEMORY_HIGH_PERCENT ;;
     --agent-memory-max-percent) var=AGENT_MEMORY_MAX_PERCENT ;;
+    --agent-cpu-weight) var=AGENT_CPU_WEIGHT ;;
+    --agent-cpu-quota-percent) var=AGENT_CPU_QUOTA_PERCENT ;;
     --host-db-reserved-mb) var=HOST_DB_RESERVED_MB ;;
     --host-cache-reserved-mb) var=HOST_CACHE_RESERVED_MB ;;
     --host-fpm-reserved-mb) var=HOST_FPM_RESERVED_MB ;;
@@ -315,6 +355,10 @@ host_resource_policy_flag() {
   case "$var" in
     AGENT_MEMORY_*) host_resource_policy_valid_percent "$value" || {
       echo "Invalid $flag: expected an integer from 1 to 99" >&2; return 1; } ;;
+    AGENT_CPU_WEIGHT) host_resource_policy_valid_cpu_weight "$value" || {
+      echo "Invalid $flag: expected an integer from 1 to 10000" >&2; return 1; } ;;
+    AGENT_CPU_QUOTA_PERCENT) host_resource_policy_valid_cpu_quota "$value" || {
+      echo "Invalid $flag: expected a positive integer percent of one CPU" >&2; return 1; } ;;
     *) [[ "$value" =~ ^[0-9]{1,9}$ ]] || {
       echo "Invalid $flag: expected MiB" >&2; return 1; } ;;
   esac

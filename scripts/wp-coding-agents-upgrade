@@ -11,6 +11,9 @@
 #   start   launch the upgrade in its own transient systemd unit and return
 #   status  report whether one is running and how the last one ended
 #
+# `host-config-parse` (unprivileged, not granted) validates host config on
+# stdin; apply runs it from the freshly fetched copy of this script.
+#
 # The caller supplies no path, content, or ref. Everything comes from root-owned
 # config (/etc/wp-coding-agents/self-upgrade.conf) written by setup.
 #
@@ -220,6 +223,18 @@ host_config_parse() {
         flag="--$(printf '%s' "$key" | tr 'A-Z_' 'a-z-')"
         budget_pins+=("$flag" "$value")
         ;;
+      AGENT_CPU_WEIGHT)
+        # systemd CPUWeight range; host services run at the default of 100.
+        [[ "$value" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$value))" -ge 1 ] && [ "$((10#$value))" -le 10000 ] \
+          || { log "host config: invalid AGENT_CPU_WEIGHT value (expected an integer from 1 to 10000)"; return 1; }
+        budget_pins+=(--agent-cpu-weight "$value")
+        ;;
+      AGENT_CPU_QUOTA_PERCENT)
+        # Percent of one CPU: 400 caps the agent slice at four cores.
+        [[ "$value" =~ ^[0-9]{1,6}$ ]] && [ "$((10#$value))" -gt 0 ] \
+          || { log "host config: invalid AGENT_CPU_QUOTA_PERCENT value (expected a positive integer percent of one CPU)"; return 1; }
+        budget_pins+=(--agent-cpu-quota-percent "$value")
+        ;;
       HOST_DB_RESERVED_MB|HOST_CACHE_RESERVED_MB|HOST_FPM_RESERVED_MB|HOST_OS_RESERVED_MB)
         [[ "$value" =~ ^[0-9]{1,9}$ ]] \
           || { log "host config: invalid $key value (expected MiB)"; return 1; }
@@ -253,8 +268,45 @@ host_config_parse() {
   HOST_CONFIG_FLAGS+=(${budget_pins[@]+"${budget_pins[@]}"})
 }
 
+# `host-config-parse` subcommand: validate host config content on stdin and
+# print the resulting upgrade.sh flags NUL-separated. Pure: no privilege, no
+# files beyond /etc/passwd. Exit 1 when the content is rejected.
+cmd_host_config_parse() {
+  local content
+  content="$(cat)"
+  host_config_parse "$content" || exit 1
+  [ "${#HOST_CONFIG_FLAGS[@]}" -eq 0 ] || printf '%s\0' "${HOST_CONFIG_FLAGS[@]}"
+}
+
+# Validate with the freshly fetched wrapper ($1), so keys it newly allowlists
+# roll out in the same upgrade instead of being rejected by the installed copy.
+# A fetched wrapper without the subcommand (usage exit 2) falls back to the
+# installed parser; a rejection (any other failure) fails closed.
+host_config_parse_with() {
+  local script="$1" content="$2" out rc=0
+  if [ -z "$script" ] || [ "$script" = "$SELF" ] || [ ! -f "$script" ]; then
+    host_config_parse "$content"
+    return
+  fi
+  root_locked "$script" || { log "$script must be root-owned and not group/other-writable"; return 1; }
+  out="$(mktemp)" || return 1
+  printf '%s\n' "$content" | "$BASH" "$script" host-config-parse > "$out" || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    rm -f "$out"
+    log "host config: fetched $script has no host-config-parse; using the installed parser"
+    host_config_parse "$content"
+    return
+  fi
+  if [ "$rc" -ne 0 ]; then rm -f "$out"; return 1; fi
+  HOST_CONFIG_FLAGS=()
+  mapfile -d '' -t HOST_CONFIG_FLAGS < "$out"
+  rm -f "$out"
+  log "host config: validated with fetched $script"
+}
+
 # Fetch, read and validate the host config; fail closed before upgrade.sh
 # runs. Without HOST_CONFIG_REPO this is a no-op and behavior is unchanged.
+# $1 (optional): the fetched wrapper to validate with.
 host_config_collect_flags() {
   HOST_CONFIG_FLAGS=()
   [ -n "${HOST_CONFIG_REPO:-}" ] || return 0
@@ -263,7 +315,7 @@ host_config_collect_flags() {
     || { record host-config-fetch-failed; die "host config fetch failed ($HOST_CONFIG_REPO at $HOST_CONFIG_REF)"; }
   content="$(host_config_read)" \
     || { record host-config-missing; die "host config missing: $HOST_CONFIG_PATH at $HOST_CONFIG_REF"; }
-  host_config_parse "$content" \
+  host_config_parse_with "${1:-}" "$content" \
     || { record host-config-invalid; die "host config rejected; upgrade.sh not run"; }
   log "host config: $HOST_CONFIG_PATH at $HOST_CONFIG_REF -> ${HOST_CONFIG_FLAGS[*]}"
 }
@@ -343,7 +395,8 @@ cmd_apply() {
   git -C "$CHECKOUT" checkout --quiet --force --detach "origin/$TRUST_REF" \
     || { record checkout-failed; die "checkout of origin/$TRUST_REF failed"; }
   commit="$(git -C "$CHECKOUT" rev-parse --short HEAD)"
-  host_config_collect_flags
+  # The checkout now holds the merged wrapper; it validates the host config.
+  host_config_collect_flags "$CHECKOUT/scripts/wp-coding-agents-upgrade"
   snapshot_bridges
   log "upgrading $SITE_PATH from $CHECKOUT at $commit (origin/$TRUST_REF)"
   (cd "$CHECKOUT" && env PATH="$child_path" ./upgrade.sh --wp-path "$SITE_PATH" \
@@ -363,6 +416,7 @@ main() {
     start) [ $# -eq 1 ] || die "start takes no arguments" 2; cmd_start ;;
     status) [ $# -eq 1 ] || die "status takes no arguments" 2; cmd_status ;;
     apply) [ $# -eq 1 ] || die "apply takes no arguments" 2; cmd_apply ;;
+    host-config-parse) [ $# -eq 1 ] || die "host-config-parse takes no arguments" 2; cmd_host_config_parse ;;
     *) die "usage: $PROGRAM start|status" 2 ;;
   esac
 }
