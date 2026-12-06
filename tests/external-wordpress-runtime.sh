@@ -84,6 +84,25 @@ runtime_generate_instructions
 grep -F 'The WordPress files at `/remote/site root` are mounted at `/workspace/site`.' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
 grep -F '`./.wp-coding-agents/bin/site-exec <command> [args...]` runs a command on the WordPress host' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
 grep -F -e 'not mounted' -e '{{' -e 'exec secret' "$RUNTIME_PROJECT_ROOT/AGENTS.md" && exit 1
+grep -Fx '### Host' "$RUNTIME_PROJECT_ROOT/AGENTS.md" && exit 1
+# Host guidance renders verbatim as its own section; without it AGENTS.md is unchanged.
+cp "$RUNTIME_PROJECT_ROOT/AGENTS.md" "$TMP/agents-without-host.md"
+printf '%s\n' 'Sessions persist only /workspace.' '' '- Scheduled wakes arrive as `wake:` messages.' > "$TMP/host-guidance.md"
+HOST_GUIDANCE_FILE="$TMP/host-guidance.md"
+external_wordpress_prepare_transport
+rm "$RUNTIME_PROJECT_ROOT/AGENTS.md"
+runtime_generate_instructions
+diff -u <(cat "$TMP/agents-without-host.md"; printf '\n### Host\n\n'; cat "$TMP/host-guidance.md") "$RUNTIME_PROJECT_ROOT/AGENTS.md"
+for bad in host-guidance.md "$TMP/missing.md"; do
+  if (HOST_GUIDANCE_FILE="$bad"; external_wordpress_prepare_transport) > "$TMP/failure" 2>&1; then
+    echo "FAIL: accepted --host-guidance $bad"; exit 1
+  fi
+  grep -F -e '--host-guidance must be an absolute path' -e '--host-guidance file is missing or unreadable' "$TMP/failure"
+done
+unset HOST_GUIDANCE_FILE
+rm "$RUNTIME_PROJECT_ROOT/AGENTS.md"
+runtime_generate_instructions
+cmp "$TMP/agents-without-host.md" "$RUNTIME_PROJECT_ROOT/AGENTS.md"
 unset SITE_EXEC_TRANSPORT_JSON WORDPRESS_MOUNT
 external_wordpress_prepare_transport
 [ ! -e "$RUNTIME_PROJECT_ROOT/.wp-coding-agents/bin/site-exec" ]

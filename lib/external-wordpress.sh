@@ -25,6 +25,10 @@ external_wordpress_prepare_transport() {
   [ -n "${WORDPRESS_PATH:-}" ] || error "--external-wordpress requires --wordpress-path or WORDPRESS_PATH"
   [ -n "${WP_CONTROL_TRANSPORT_JSON:-}" ] || error "--external-wordpress requires WP_CONTROL_TRANSPORT_JSON, a JSON argv array"
   [ -z "${WORDPRESS_MOUNT:-}" ] || [[ "$WORDPRESS_MOUNT" == /* ]] || error "--wordpress-mount must be an absolute path"
+  if [ -n "${HOST_GUIDANCE_FILE:-}" ]; then
+    [[ "$HOST_GUIDANCE_FILE" == /* ]] || error "--host-guidance must be an absolute path: $HOST_GUIDANCE_FILE"
+    [ -f "$HOST_GUIDANCE_FILE" ] && [ -r "$HOST_GUIDANCE_FILE" ] || error "--host-guidance file is missing or unreadable: $HOST_GUIDANCE_FILE"
+  fi
   if [ -n "${SITE_EXEC_TRANSPORT_JSON:-}" ]; then
     wp_cli_transport_parse_json "$SITE_EXEC_TRANSPORT_JSON" || error "SITE_EXEC_TRANSPORT_JSON must be a non-empty JSON array of non-empty strings without NUL bytes"
   fi

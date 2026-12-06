@@ -330,6 +330,12 @@ generated AGENTS.md states them for the agent:
   WordPress host. Setup then installs `.wp-coding-agents/bin/site-exec`, which
   appends its arguments to the transport. Searching the site through it runs
   where the files are, which is far faster than searching a network mount.
+- `--host-guidance <file>`: an absolute path to a readable Markdown file written
+  by whoever runs the runtime, for example what persists between sessions, how
+  scheduled wakes arrive, turn limits, or how replies reach each chat surface.
+  Setup treats it as opaque text and renders it verbatim into the generated
+  AGENTS.md as a `### Host` section after `### WordPress Site`. A missing or
+  unreadable file fails setup; without the flag AGENTS.md is unchanged.
 
 Start Roadie from the same runtime environment so the generated
 `.wp-coding-agents/bin/wp-control` and `site-exec` wrappers can read the

@@ -680,13 +680,14 @@ runtime_generate_instructions() {
 
 # Describe how an external runtime reaches the site: always through the control command, and,
 # when the runtime supplies them, through a mount of the site's files and a command that runs on
-# the WordPress host. Only facts the runtime supplied are stated.
+# the WordPress host. Only facts the runtime supplied are stated. Host guidance supplied with
+# --host-guidance is opaque operator Markdown appended verbatim as its own "### Host" section.
 agents_md_render_external_site() {
   local site_exec=""
   [ -z "${SITE_EXEC_TRANSPORT_JSON:-}" ] || site_exec="./.wp-coding-agents/bin/site-exec"
-  python3 - "$1" "$WORDPRESS_PATH" "${WORDPRESS_MOUNT:-}" "$site_exec" <<'PY'
+  python3 - "$1" "$WORDPRESS_PATH" "${WORDPRESS_MOUNT:-}" "$site_exec" "${HOST_GUIDANCE_FILE:-}" <<'PY' || error "Could not render the external WordPress site section into $1"
 import sys
-path, wordpress_path, mount, site_exec = sys.argv[1:]
+path, wordpress_path, mount, site_exec, host_guidance = sys.argv[1:]
 lines = []
 if mount:
     lines.append(f"The WordPress files at `{wordpress_path}` are mounted at `{mount}`. Edits there change the live site at once.")
@@ -705,9 +706,17 @@ if not mount:
         "installed-source paths or repository authority."
     )
 with open(path, encoding="utf-8") as stream:
-    content = stream.read()
+    content = stream.read().replace("{{WORDPRESS_SITE}}", "\n\n".join(lines))
+if host_guidance:
+    try:
+        with open(host_guidance, encoding="utf-8") as stream:
+            guidance = stream.read().strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        sys.exit(f"Could not read --host-guidance file {host_guidance}: {exc}")
+    if guidance:
+        content = content.rstrip("\n") + "\n\n### Host\n\n" + guidance + "\n"
 with open(path, "w", encoding="utf-8") as stream:
-    stream.write(content.replace("{{WORDPRESS_SITE}}", "\n\n".join(lines)))
+    stream.write(content)
 PY
 }
 
