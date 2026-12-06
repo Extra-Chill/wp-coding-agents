@@ -48,7 +48,6 @@ external_wordpress_prepare_transport() {
     fi
     mkdir -p "$control_dir"
     cp "$SCRIPT_DIR/scripts/wp-control-transport.py" "$control_command"
-    cp "$SCRIPT_DIR/scripts/external-wordpress-roadie.py" "$bridge_command"
     # The wrapper exists only when the runtime supplies a transport, so AGENTS.md never names a
     # command that cannot run.
     if [ -n "${SITE_EXEC_TRANSPORT_JSON:-}" ]; then
@@ -59,7 +58,13 @@ external_wordpress_prepare_transport() {
     fi
     rm -f "$control_dir/kimaki" "$control_dir/kimaki-seed-credential"
     chmod 0755 "$control_command"
-    chmod 0755 "$bridge_command"
+    # The bridge launcher exists only when this install runs the Roadie chat bridge.
+    if [ "${INSTALL_CHAT:-false}" = true ] && [ "${CHAT_BRIDGE:-}" = roadie ]; then
+      cp "$SCRIPT_DIR/scripts/external-wordpress-roadie.py" "$bridge_command"
+      chmod 0755 "$bridge_command"
+    else
+      rm -f "$bridge_command"
+    fi
     python3 - "$profile_file" "$WORDPRESS_PATH" "${WORDPRESS_USER:-}" <<'PY'
 import json, sys
 path, wordpress_path, wordpress_user = sys.argv[1:]

@@ -362,7 +362,8 @@ generated AGENTS.md states them for the agent:
 
 Start Roadie from the same runtime environment so the generated
 `.wp-coding-agents/bin/wp-control` and `site-exec` wrappers can read the
-transport variables.
+transport variables. The `.wp-coding-agents/bin/roadie` launcher is installed
+only when chat is enabled with the Roadie bridge; `--no-chat` setups remove it.
 External profiles deliberately avoid writing those variables to launchd or
 systemd units. Re-run setup to refresh projected Data Machine context.
 

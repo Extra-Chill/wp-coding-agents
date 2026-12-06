@@ -66,6 +66,17 @@ external_wordpress_prepare_transport
 grep -Fx -- '--path=/remote/site root' "$WP_TEST_ARGS"
 grep -Fx -- '--user=agent user' "$WP_TEST_ARGS"
 grep -Fx -- 'secret value with spaces' "$WP_TEST_ARGS"
+# The Roadie launcher exists only when the install runs the Roadie chat bridge.
+roadie_launcher="$RUNTIME_PROJECT_ROOT/.wp-coding-agents/bin/roadie"
+[ ! -e "$roadie_launcher" ]
+INSTALL_CHAT=true CHAT_BRIDGE=roadie external_wordpress_prepare_transport
+[ -x "$roadie_launcher" ]
+cmp "$SCRIPT_DIR/scripts/external-wordpress-roadie.py" "$roadie_launcher"
+INSTALL_CHAT=false CHAT_BRIDGE=roadie external_wordpress_prepare_transport
+[ ! -e "$roadie_launcher" ]
+INSTALL_CHAT=true CHAT_BRIDGE=roadie external_wordpress_prepare_transport
+INSTALL_CHAT=true CHAT_BRIDGE='' external_wordpress_prepare_transport
+[ ! -e "$roadie_launcher" ]
 # A runtime without site-exec gets no wrapper, and AGENTS.md says the site is not mounted.
 [ ! -e "$RUNTIME_PROJECT_ROOT/.wp-coding-agents/bin/site-exec" ]
 IS_STUDIO=false
