@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.21.0] - 2026-12-06
+
+### Added
+- isolate Cook daemon memory bursts from the chat bridge
+
 ## [3.20.0] - 2026-12-06
 
 ### Added
