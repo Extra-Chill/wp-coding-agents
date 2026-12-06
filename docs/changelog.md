@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.21.1] - 2026-12-06
+
+### Fixed
+- activate projected context from a plainly named generation
+- install bin/roadie launcher only when the Roadie chat bridge is enabled
+
 ## [3.21.0] - 2026-12-06
 
 ### Added
