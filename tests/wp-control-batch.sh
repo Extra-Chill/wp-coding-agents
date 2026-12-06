@@ -106,6 +106,31 @@ diff -u <(tail -n 2 "$TMP/out") <(printf '%s\n' '== wp option get blogname (exit
 [ "$(wp option get blogname)" = 'two words' ] || fail_with_output 'stored title is not "two words"'
 step 'a quoted argument round-trips intact'
 
+# 4. An argument containing quotes and backslashes reaches the command byte for byte (eval prints
+#    it back unchanged); one WP-CLI's command string cannot carry is reported, not altered.
+batch <<'EOF' || fail_with_output "quoting batch exited $?"
+eval 'echo "{\"a\":\"b c\\\\d\"}", PHP_EOL;'
+EOF
+tail -n 1 "$TMP/out" | grep -Fxq '{"a":"b c\\d"}' || fail_with_output 'argument with quotes and backslashes changed on the way through'
+# A value with both quote characters runs exactly where this WP-CLI can carry it (3.x) and is
+# reported where it cannot (2.x); either way the next command runs and the value is never altered.
+set +e
+batch <<'EOF'
+option update wpc_both "it's \"both\""
+option get blogname
+EOF
+status=$?
+set -e
+if grep -Fq "option update wpc_both \"it's \\\"both\\\"\" (exit 2)" "$TMP/out"; then
+  [ "$status" = 1 ] || fail_with_output "reported batch exited $status"
+  [ "$(wp option get wpc_both 2>/dev/null)" = '' ] || fail_with_output 'reported command ran'
+else
+  [ "$status" = 0 ] || fail_with_output "batch exited $status"
+  [ "$(wp option get wpc_both)" = "it's \"both\"" ] || fail_with_output 'value with both quotes changed on the way through'
+fi
+tail -n 1 "$TMP/out" | grep -Fxq 'two words' || fail_with_output 'command after the both-quotes one did not run'
+step 'quotes and backslashes reach the command intact; an argument WP-CLI cannot carry is reported, not altered'
+
 # A boot failure exits with the transport's code; without --batch wp-control is unchanged.
 set +e
 printf 'option get blogname\n' | WORDPRESS_PATH="$TMP/missing" "$WP_CONTROL" --batch > "$TMP/out" 2> "$TMP/err"

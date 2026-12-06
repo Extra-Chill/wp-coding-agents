@@ -39,18 +39,40 @@ if ( ! is_array( $wp_control_batch ) || ! isset( $wp_control_batch['nonce'], $wp
 }
 $wp_control_failed = 0;
 foreach ( $wp_control_batch['commands'] as $wp_control_command ) {
-	$wp_control_parts = array();
-	foreach ( $wp_control_command['argv'] as $wp_control_arg ) {
-		if ( preg_match( '/^[^\s"\'\\\\]+$/', $wp_control_arg ) ) {
-			$wp_control_parts[] = $wp_control_arg;
-		} elseif ( preg_match( '/^(--[^\s=]+=)(.*)$/s', $wp_control_arg, $wp_control_match ) ) {
-			$wp_control_parts[] = $wp_control_match[1] . '"' . str_replace( '"', '\\"', $wp_control_match[2] ) . '"';
-		} else {
-			$wp_control_parts[] = '"' . str_replace( '"', '\\"', $wp_control_arg ) . '"';
+	// runcommand() takes one string and splits it with WP-CLI's parser. WP-CLI 2.x strips a pair of
+	// outer quotes and unescapes nothing; 3.x also unescapes the wrapping quote. Try a quote the
+	// value does not contain (exact on both), then escaped quotes (exact on 3.x), and keep the first
+	// string that parses back to the same arguments. A command neither carries is reported, not run
+	// with different arguments.
+	$wp_control_string = null;
+	foreach ( array( 'absent', 'escaped' ) as $wp_control_style ) {
+		$wp_control_parts = array();
+		foreach ( $wp_control_command['argv'] as $wp_control_arg ) {
+			$wp_control_prefix = preg_match( '/^(--[^\s=]+=)(.*)$/s', $wp_control_arg, $wp_control_match ) ? $wp_control_match[1] : '';
+			$wp_control_value  = '' === $wp_control_prefix ? $wp_control_arg : $wp_control_match[2];
+			if ( preg_match( '/^[^\s"\']+$/', $wp_control_value ) ) {
+				$wp_control_parts[] = $wp_control_arg;
+			} elseif ( 'absent' === $wp_control_style ) {
+				$wp_control_quote   = false === strpos( $wp_control_value, '"' ) ? '"' : "'";
+				$wp_control_parts[] = $wp_control_prefix . $wp_control_quote . $wp_control_value . $wp_control_quote;
+			} else {
+				$wp_control_parts[] = $wp_control_prefix . '"' . str_replace( '"', '\\"', $wp_control_value ) . '"';
+			}
+		}
+		$wp_control_candidate = implode( ' ', $wp_control_parts );
+		if ( WP_CLI\Utils\parse_str_to_argv( $wp_control_candidate ) === $wp_control_command['argv'] ) {
+			$wp_control_string = $wp_control_candidate;
+			break;
 		}
 	}
+	if ( null === $wp_control_string ) {
+		$wp_control_failed++;
+		echo '== wp ' . $wp_control_command['line'] . " (exit 2)\n";
+		echo "wp-control --batch: these arguments cannot pass through WP-CLI's command string intact; run this command with plain wp-control\n";
+		continue;
+	}
 	$wp_control_result = WP_CLI::runcommand(
-		implode( ' ', $wp_control_parts ),
+		$wp_control_string,
 		array(
 			'launch'     => false,
 			'return'     => 'all',
