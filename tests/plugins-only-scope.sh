@@ -65,7 +65,7 @@ load_upgrade_function() {
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 SITE_PATH="$TMP/site"
-mkdir -p "$SITE_PATH/wp-content/plugins/data-machine" \
+mkdir -p "$SITE_PATH/wp-content/plugins/data-machine" "$SITE_PATH/wp-content/plugins/intelligence" \
   "$SITE_PATH/wp-content/plugins/wp-codebox"
 PLUGIN_UPDATE_EXIT_PARTIAL=75
 SCRIPT_DIR="$ROOT_DIR"
@@ -75,6 +75,7 @@ source "$ROOT_DIR/lib/desired-state-reconciler.sh"
 eval "$(load_upgrade_function _run_filter_active)"
 eval "$(load_upgrade_function update_data_machine_plugins)"
 eval "$(load_upgrade_function _reconcile_data_machine_plugin)"
+eval "$(load_upgrade_function _reconcile_intelligence_plugin)"
 eval "$(load_upgrade_function _reconcile_wp_codebox_plugin)"
 eval "$(load_upgrade_function _reconcile_installed_plugins_verify)"
 eval "$(load_upgrade_function reconcile_installed_plugins)"
@@ -120,12 +121,12 @@ update_chat_bridge_launchd
 LOCAL_MODE=false
 update_chat_bridge_systemd
 
-test "$(cat "$TMP/plugins")" = $'data-machine\ncodebox' || {
+test "$(cat "$TMP/plugins")" = $'data-machine\nintelligence\ncodebox' || {
   echo "FAIL: plugins-only did not run exactly the plugin updaters" >&2
   exit 1
 }
 case "$LOG" in
-  *'profile=operation=plugins-only'*'components=data-machine wp-codebox'*'record=plugins.data-machine operation=plugins.reconcile.data-machine planned'*'record=plugins.data-machine operation=plugins.reconcile.data-machine apply=start'*'record=plugins.data-machine operation=plugins.reconcile.data-machine apply=complete'*) : ;;
+  *'profile=operation=plugins-only'*'components=data-machine intelligence wp-codebox'*'record=plugins.data-machine operation=plugins.reconcile.data-machine planned'*'record=plugins.data-machine operation=plugins.reconcile.data-machine apply=start'*'record=plugins.data-machine operation=plugins.reconcile.data-machine apply=complete'*) : ;;
   *) echo "FAIL: plugins-only did not emit planned-step evidence" >&2; exit 1 ;;
 esac
 

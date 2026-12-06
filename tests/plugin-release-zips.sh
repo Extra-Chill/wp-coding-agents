@@ -3,6 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/lib/wordpress.sh"
 source "$ROOT/lib/plugin-upgrade.sh"
+source "$ROOT/lib/data-machine.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 SITE_PATH="$tmp/site"
@@ -15,7 +16,7 @@ PLUGIN_UPDATE_MUTATED=false
 mkdir -p "$tmp/bin"
 export RELEASE_FIXTURES="$ROOT/tests/fixtures/plugin-updates" API_CALLS="$tmp/api"
 # Stub the real API executable; exercise the actual bounded phase runner.
-printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$API_CALLS"' 'case "$*" in' '*page=1) /bin/cat "$RELEASE_FIXTURES/releases.json" ;;' '*page=2) if [ "${LEGACY_ONLY:-false}" = true ]; then echo "[]"; else /bin/cat "$RELEASE_FIXTURES/releases-page-2.json"; fi ;;' '*) echo "[]" ;;' 'esac' > "$tmp/bin/gh"
+printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$API_CALLS"' 'case "$*" in' '*Automattic/intelligence*page=1) /bin/cat "$RELEASE_FIXTURES/intelligence-releases.json" ;;' '*Automattic/intelligence*) echo "[]" ;;' '*page=1) /bin/cat "$RELEASE_FIXTURES/releases.json" ;;' '*page=2) if [ "${LEGACY_ONLY:-false}" = true ]; then echo "[]"; else /bin/cat "$RELEASE_FIXTURES/releases-page-2.json"; fi ;;' '*) echo "[]" ;;' 'esac' > "$tmp/bin/gh"
 chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH"
 log() { echo "$*"; }
@@ -29,7 +30,7 @@ wp_cmd() {
   elif [ "$1 $2" = 'option update' ]; then
     [ "$DRY_RUN" = true ] || printf '%s\n' "$4" > "$tmp/owned"
   elif [ "$1 $2" = 'plugin install' ]; then
-    [ "$DRY_RUN" = true ] || { rm -rf "$SITE_PATH/wp-content/plugins/data-machine"; mkdir -p "$SITE_PATH/wp-content/plugins/data-machine"; }
+    [ "$DRY_RUN" = true ] || { rm -rf "$SITE_PATH/wp-content/plugins/${plugin_slug:-data-machine}"; mkdir -p "$SITE_PATH/wp-content/plugins/${plugin_slug:-data-machine}"; }
   fi
 }
 update() { update_plugin_from_release_zip data-machine Extra-Chill/data-machine data-machine.zip data-machine; }
@@ -105,6 +106,46 @@ install_plugin_from_release_zip data-machine Extra-Chill/data-machine data-machi
 ! grep -q 'plugin install' "$tmp/wp"
 assert_contains "$tmp/foreign" 'managed outside wp-coding-agents'
 echo 'PASS foreign-managed install left alone'
+
+# Intelligence installs and updates from the public Automattic/intelligence
+# release zip by default, right after Data Machine.
+grep -A1 '^    install_data_machine$' "$ROOT/setup.sh" | grep -q '^    install_intelligence$'
+plugin_slug=intelligence
+rm -f "$tmp/owned"
+: > "$tmp/wp"; : > "$tmp/api"
+MULTISITE=false
+install_intelligence > /dev/null
+assert_contains "$tmp/api" 'repos/Automattic/intelligence/releases'
+assert_contains "$tmp/wp" 'plugin install https://example.test/intelligence.zip --force'
+assert_contains "$tmp/wp" 'plugin activate intelligence'
+assert_contains "$tmp/owned" 'intelligence'
+echo 'PASS Intelligence fresh install from Automattic/intelligence'
+
+: > "$tmp/wp"
+installed=1.0.1
+install_intelligence > /dev/null
+assert_contains "$tmp/wp" 'plugin install https://example.test/intelligence.zip --force'
+UPDATED_ITEMS=()
+PLUGIN_UPDATE_MUTATED=false
+INSTALL_DATA_MACHINE=true
+PLUGINS_ONLY=true
+: > "$tmp/wp"
+plugin_update_execute() { shift; "$@"; }
+upgrade_data_machine_plugins > "$tmp/intelligence-upgrade"
+! grep -q 'plugin install' "$tmp/wp"
+assert_contains "$tmp/intelligence-upgrade" 'Plugin intelligence already current (1.0.1)'
+echo 'PASS Intelligence setup re-run and upgrade idempotent'
+
+installed=1.0.0
+: > "$tmp/wp"
+upgrade_data_machine_plugins > /dev/null
+assert_contains "$tmp/wp" 'plugin install https://example.test/intelligence.zip --force'
+[ "${UPDATED_ITEMS[0]}" = 'intelligence v1.0.1' ]
+[ "$PLUGIN_UPDATE_MUTATED" = true ]
+echo 'PASS Intelligence upgrade to latest release'
+unset -f plugin_update_execute
+PLUGINS_ONLY=false
+plugin_slug=data-machine
 
 export LEGACY_ONLY=true
 resolved=$(plugin_release_zip_resolve Extra-Chill/data-machine data-machine.zip data-machine)

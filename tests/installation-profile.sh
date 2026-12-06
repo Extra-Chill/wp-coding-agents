@@ -42,7 +42,7 @@ if grep -Eq 'TOKEN|TRANSPORT|secret|must-not-be-persisted' "$PROFILE"; then
   echo "FAIL: profile persisted credential or command transport material" >&2
   exit 1
 fi
-grep -Eq '^plugin_candidates=data-machine wp-codebox$' "$PROFILE"
+grep -Eq '^plugin_candidates=data-machine intelligence wp-codebox$' "$PROFILE"
 if grep -q 'data-machine-code\|DATAMACHINE_WORKSPACE_PATH' "$ROOT_DIR/lib/data-machine.sh"; then
   echo "FAIL: setup Data Machine phase still owns DMC installation state" >&2
   exit 1

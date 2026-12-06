@@ -728,12 +728,16 @@ update_data_machine_plugins() {
   local status=0
   upgrade_data_machine_plugins || status=$PLUGIN_UPDATE_EXIT_PARTIAL
   plugin_update_execute wp-codebox update_wp_codebox_plugin_subtree || status=$PLUGIN_UPDATE_EXIT_PARTIAL
-  plugin_update_verify_installed_plugins data-machine wp-codebox || status=$PLUGIN_UPDATE_EXIT_PARTIAL
+  plugin_update_verify_installed_plugins data-machine intelligence wp-codebox || status=$PLUGIN_UPDATE_EXIT_PARTIAL
   return "$status"
 }
 
 _reconcile_data_machine_plugin() {
   plugin_update_execute data-machine update_plugin_from_release_zip data-machine Extra-Chill/data-machine data-machine.zip data-machine
+}
+
+_reconcile_intelligence_plugin() {
+  plugin_update_execute intelligence update_plugin_from_release_zip intelligence Automattic/intelligence intelligence.zip intelligence
 }
 
 _reconcile_wp_codebox_plugin() {
@@ -763,6 +767,7 @@ reconcile_installed_plugins() {
     RECONCILER_INSTALLED_PLUGIN_SLUGS+=("$plugin_dir")
     case "$plugin_dir" in
       data-machine) reconciler_plan_add "plugins.data-machine" plugins.reconcile.data-machine _reconcile_data_machine_plugin ;;
+      intelligence) reconciler_plan_add "plugins.intelligence" plugins.reconcile.intelligence _reconcile_intelligence_plugin ;;
       wp-codebox) reconciler_plan_add "plugins.wp-codebox" plugins.reconcile.wp-codebox _reconcile_wp_codebox_plugin ;;
     esac
   done

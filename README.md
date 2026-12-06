@@ -33,7 +33,7 @@ My setup: [LOCAL WordPress at PATH  -or-  a fresh VPS for DOMAIN]. Model access:
 
 Walk me through it one step at a time:
 1. Clone wp-coding-agents and pick the right setup.sh mode (--local with EXISTING_WP, add --chat roadie for Discord; plain SITE_DOMAIN=... on a VPS).
-2. Explain what each component it installs is for (Data Machine, the agent runtime, Roadie) before installing it.
+2. Explain what each component it installs is for (Data Machine, Intelligence, the agent runtime, Roadie) before installing it.
 3. Help me create the Discord bot and bind one private channel to my site directory, where only I can talk to it.
 4. Show me where the agent's SOUL.md and MEMORY.md live, and help me write a first SOUL.md about my site.
 5. Test it: from Discord, ask it to list my plugins and summarize my latest posts.
@@ -81,6 +81,7 @@ Data Machine is the always-present composition layer. It owns the persistent age
 The agent should know only what it can use.
 
 - **Data Machine** is always present and composes `AGENTS.md`, `SOUL.md`, `MEMORY.md`, `USER.md`, and shared site guidance.
+- **Intelligence** is installed by default alongside Data Machine and contributes its search, read, sources, and wiki guidance to `AGENTS.md`.
 - **Chat bridges** describe the human communication surface when that bridge is selected.
 - **Developer orchestration layers** add guidance only when installed and verified.
 - **Unavailable tools** do not get stub instructions, fallback recipes, or negative constraints.
@@ -153,6 +154,7 @@ When an optional orchestrator is available, its own presence-gated AGENTS sectio
 | --- | --- | --- |
 | WordPress | Site runtime, plugin host, WP-CLI surface | Existing local install or installed on VPS |
 | Data Machine | Agent identity, memory, composed guidance, abilities, flows, jobs | Always installed |
+| Intelligence | Agent-maintained wiki and federated search across knowledge sources; adds its search, read, sources, and wiki section to `AGENTS.md` | Installed by default after Data Machine from the latest [Automattic/intelligence](https://github.com/Automattic/intelligence) `intelligence.zip` release; updated by upgrades |
 | wp-coding-agents | Source policy, declared repository authority, runtime permissions, setup, and upgrade | Always installed |
 | Roadie | Discord bridge running Pi agent sessions | Optional chat bridge (the only one) |
 | Homeboy | Optional repo-aware task/lab orchestration, native Rust worktree lifecycle, and Cook | Enabled with `--with-homeboy` when available |
@@ -780,6 +782,7 @@ Run `./upgrade.sh --help` for upgrade flags.
 ## Related Projects
 
 - [Data Machine](https://github.com/Extra-Chill/data-machine) — WordPress-native agent memory, abilities, flows, and jobs.
+- [Intelligence](https://github.com/Automattic/intelligence) — Agent-maintained wiki and federated search, installed by default.
 - [Homeboy](https://github.com/Extra-Chill/homeboy) — Optional orchestration/lab layer for repo-aware coding workflows.
 
 ## Contributing
