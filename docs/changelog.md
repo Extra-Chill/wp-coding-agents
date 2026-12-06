@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.19.0] - 2026-12-06
+
+### Added
+- install and update Intelligence from Automattic/intelligence release zip by default
+- accept --host-guidance <file> for generated AGENTS.md
+
 ## [3.18.2] - 2026-12-06
 
 ### Changed
