@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.22.0] - 2026-12-06
+
+### Added
+- add wp-control --batch to run several WP-CLI commands in one WordPress boot
+
 ## [3.21.1] - 2026-12-06
 
 ### Fixed
