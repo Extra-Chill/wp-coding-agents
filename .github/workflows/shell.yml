@@ -159,6 +159,18 @@ jobs:
       - name: Run tests/runtime-sessions.sh
         run: bash tests/runtime-sessions.sh
 
+  wp-control-batch:
+    name: wp-control --batch on a real WordPress
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run tests/wp-control-batch.sh (latest WP-CLI)
+        run: bash tests/wp-control-batch.sh
+      - name: Run tests/wp-control-batch.sh (WP-CLI 2.12, as on WordPress.com Atomic)
+        run: |
+          curl -fsSL -o /tmp/wp-cli-2.12.0.phar https://github.com/wp-cli/wp-cli/releases/download/v2.12.0/wp-cli-2.12.0.phar
+          WP_CLI_PHAR=/tmp/wp-cli-2.12.0.phar bash tests/wp-control-batch.sh
+
   cli-channel-registry:
     name: CLI channel registry permissions
     runs-on: ubuntu-latest

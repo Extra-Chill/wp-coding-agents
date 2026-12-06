@@ -82,6 +82,8 @@ INSTALL_CHAT=true CHAT_BRIDGE='' external_wordpress_prepare_transport
 IS_STUDIO=false
 runtime_generate_instructions
 grep -Fx 'The WordPress filesystem is not mounted in this runtime.' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
+grep -F 'pipe them into `./.wp-coding-agents/bin/wp-control --batch`, one per line without the leading `wp`' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
+grep -F 'leave out commands that need a fresh process or read their own stdin' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
 grep -F 'site-exec' "$RUNTIME_PROJECT_ROOT/AGENTS.md" && exit 1
 # A runtime that supplies a mount and site-exec gets the wrapper and both facts in AGENTS.md.
 export SITE_EXEC_TRANSPORT_JSON="[\"$TMP/bin/wp\",\"exec secret\"]"

@@ -367,6 +367,14 @@ only when chat is enabled with the Roadie bridge; `--no-chat` setups remove it.
 External profiles deliberately avoid writing those variables to launchd or
 systemd units. Re-run setup to refresh projected Data Machine context.
 
+`wp-control --batch` reads WP-CLI commands from stdin, one per line without the
+leading `wp` (shell-word quoting works; blank and `#` lines are skipped), and
+runs them all in one WordPress boot through a single transport call. Each
+command's stdout and stderr follow a `== wp <command> (exit <code>)` header; a
+failing command does not stop the batch, which then exits 1. The commands share
+one PHP process, so commands that need a fresh process or their own stdin do
+not belong in a batch.
+
 External setup also installs `.wp-coding-agents/bin/inbound-event-connector`.
 It continuously polls the durable inbound queue through `wp-control`, delivers
 supported events locally, and acknowledges only after a successful local HTTP
