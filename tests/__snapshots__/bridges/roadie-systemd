@@ -4,6 +4,7 @@ After=network.target
 
 [Service]
 Slice=wp-coding-agents.slice
+MemoryLow=3435973836
 Type=simple
 User=chubes
 WorkingDirectory=/var/www/site

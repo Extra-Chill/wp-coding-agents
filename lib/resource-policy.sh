@@ -1,8 +1,60 @@
 #!/bin/bash
 # Generic host resource policy. systemd percentages are relative to MemTotal.
 # Keep these finite: infinity/zero would defeat the production-host boundary.
+# Per-service lines for units in the agent slice. $1 is the service role:
+#   daemon  Cook execution (homeboy-daemon): its own MemoryHigh, a share of the
+#           slice's, so its bursts are throttled alone. Throttle only: no
+#           MemoryMax, so a Cook step slows down instead of being OOM-killed.
+#   bridge  chat bridge (roadie): MemoryLow, a share of the slice's MemoryHigh,
+#           so reclaim under slice pressure spares its working set.
+# Anything else (or no role) only joins the slice.
 agent_systemd_resource_policy() {
+  local role="${1:-}" line
   printf 'Slice=wp-coding-agents.slice\n'
+  case "$role" in
+    daemon|bridge)
+      line="$(agent_systemd_service_memory_policy "$role")" || return $?
+      printf '%s\n' "$line" ;;
+  esac
+}
+
+# Default shares of the slice MemoryHigh. Together they stay under 100%, so the
+# bridge's protected working set fits beside a throttled daemon.
+AGENT_DAEMON_MEMORY_HIGH_DEFAULT_PERCENT=45
+AGENT_BRIDGE_MEMORY_LOW_PERCENT=50
+
+# Effective slice MemoryHigh in bytes (a percent override is relative to RAM).
+agent_systemd_slice_high_bytes() {
+  local policy high ram
+  policy="$(agent_systemd_slice_policy)" || return $?
+  high="$(sed -n 's/^MemoryHigh=//p' <<< "$policy")"
+  if [[ "$high" =~ ^([0-9]+)%$ ]]; then
+    ram="$(host_resource_policy_memtotal)" || {
+      echo 'Cannot size agent services: MemTotal unavailable' >&2
+      return 1
+    }
+    high=$((ram * 10#${BASH_REMATCH[1]} / 100))
+  fi
+  [[ "$high" =~ ^[1-9][0-9]*$ ]] || { echo 'Cannot size agent services: no slice MemoryHigh' >&2; return 1; }
+  printf '%s\n' "$high"
+}
+
+agent_systemd_service_memory_policy() {
+  local role="$1" percent high
+  percent="${AGENT_DAEMON_MEMORY_HIGH_PERCENT:-}"
+  if [ -n "$percent" ] && ! host_resource_policy_valid_percent "$percent"; then
+    echo 'Invalid AGENT_DAEMON_MEMORY_HIGH_PERCENT: expected an integer from 1 to 99 (percent of the slice MemoryHigh)' >&2
+    return 1
+  fi
+  high="$(agent_systemd_slice_high_bytes)" || return $?
+  case "$role" in
+    daemon)
+      percent="${percent:-$AGENT_DAEMON_MEMORY_HIGH_DEFAULT_PERCENT}"
+      printf 'MemoryHigh=%s\n' "$((high * 10#$percent / 100))" ;;
+    bridge)
+      printf 'MemoryLow=%s\n' "$((high * AGENT_BRIDGE_MEMORY_LOW_PERCENT / 100))" ;;
+    *) echo "Unknown agent service role: $role" >&2; return 1 ;;
+  esac
 }
 
 agent_systemd_slice_policy() {
@@ -98,9 +150,12 @@ host_has_local_database() {
 
 host_resource_policy_reconcile() {
   [ "${PLATFORM:-linux}" != mac ] && [ "${LOCAL_MODE:-false}" != true ] || return 0
-  local unit score file content changed=false policy
+  local unit score file content changed=false policy daemon bridge
   policy="$(agent_systemd_slice_policy)" || return $?
+  daemon="$(agent_systemd_service_memory_policy daemon)" || return $?
+  bridge="$(agent_systemd_service_memory_policy bridge)" || return $?
   log "agent slice: ${policy//$'\n'/ } from $(agent_systemd_slice_inputs)"
+  log "agent services: homeboy-daemon $daemon (AGENT_DAEMON_MEMORY_HIGH_PERCENT=${AGENT_DAEMON_MEMORY_HIGH_PERCENT:-default $AGENT_DAEMON_MEMORY_HIGH_DEFAULT_PERCENT}); chat bridge $bridge ($AGENT_BRIDGE_MEMORY_LOW_PERCENT% of slice MemoryHigh)"
   file="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}/wp-coding-agents.slice"
   content="$(printf '[Unit]\nDescription=Combined managed agent resource budget\n[Slice]\n%s\n' "$policy")"
   if [ ! -f "$file" ] || [ "$(<"$file")" != "$content" ]; then
@@ -344,6 +399,7 @@ host_resource_policy_flag() {
   case "$flag" in
     --agent-memory-high-percent) var=AGENT_MEMORY_HIGH_PERCENT ;;
     --agent-memory-max-percent) var=AGENT_MEMORY_MAX_PERCENT ;;
+    --agent-daemon-memory-high-percent) var=AGENT_DAEMON_MEMORY_HIGH_PERCENT ;;
     --agent-cpu-weight) var=AGENT_CPU_WEIGHT ;;
     --agent-cpu-quota-percent) var=AGENT_CPU_QUOTA_PERCENT ;;
     --host-db-reserved-mb) var=HOST_DB_RESERVED_MB ;;
@@ -353,7 +409,7 @@ host_resource_policy_flag() {
     *) echo "Unknown resource policy flag: $flag" >&2; return 1 ;;
   esac
   case "$var" in
-    AGENT_MEMORY_*) host_resource_policy_valid_percent "$value" || {
+    AGENT_MEMORY_*|AGENT_DAEMON_MEMORY_HIGH_PERCENT) host_resource_policy_valid_percent "$value" || {
       echo "Invalid $flag: expected an integer from 1 to 99" >&2; return 1; } ;;
     AGENT_CPU_WEIGHT) host_resource_policy_valid_cpu_weight "$value" || {
       echo "Invalid $flag: expected an integer from 1 to 10000" >&2; return 1; } ;;
