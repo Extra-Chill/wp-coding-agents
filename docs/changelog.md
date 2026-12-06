@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.20.0] - 2026-12-06
+
+### Added
+- add agent slice CPU policy and validate host.conf with the fetched upgrade script
+
 ## [3.19.5] - 2026-12-06
 
 ### Changed
