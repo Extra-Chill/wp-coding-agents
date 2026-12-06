@@ -127,6 +127,10 @@ while [[ $# -gt 0 ]]; do
       EXTERNAL_WORDPRESS_CONTEXT_FILE="$2"
       shift 2
       ;;
+    --host-guidance)
+      HOST_GUIDANCE_FILE="$2"
+      shift 2
+      ;;
     --local)
       LOCAL_MODE=true
       MODE="existing"
@@ -391,6 +395,10 @@ OPTIONS:
                       context instead of fetching it through the transport: the
                       JSON array 'wp datamachine memory injectable-files
                       --with-content --format=json' prints
+  --host-guidance <file>
+                      With --external-wordpress, render this Markdown file
+                      (absolute, readable path) into the generated AGENTS.md
+                      as a "### Host" section, as opaque host-written text
   --local            Local machine mode (skip infrastructure: no apt, nginx,
                      systemd, SSL, service users). Works with any local
                      WordPress install (Studio, MAMP, manual, etc.)
