@@ -1,0 +1,5 @@
+[
+  {"tag_name":"v1.1.0","draft":true,"prerelease":false,"assets":[{"name":"intelligence.zip","browser_download_url":"https://example.test/intelligence-draft.zip"}]},
+  {"tag_name":"v1.0.1","draft":false,"prerelease":false,"assets":[{"name":"intelligence.zip","browser_download_url":"https://example.test/intelligence.zip"}]},
+  {"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"intelligence.zip","browser_download_url":"https://example.test/intelligence-1.0.0.zip"}]}
+]

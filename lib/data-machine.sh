@@ -13,6 +13,21 @@ install_data_machine() {
   set_compose_agents_md_constant
 }
 
+# Intelligence builds on Data Machine (wiki, federated search, sources), so it
+# installs right after it from the latest public Automattic/intelligence release.
+# Its AGENTS.md section is then composed by Data Machine on every runtime.
+INTELLIGENCE_RELEASE_ARGS=(intelligence Automattic/intelligence intelligence.zip intelligence)
+
+install_intelligence() {
+  log "Phase 4: Installing Intelligence..."
+  install_plugin_from_release_zip "${INTELLIGENCE_RELEASE_ARGS[@]}" || return $?
+
+  if [ "$MULTISITE" = true ]; then
+    log "Intelligence activated on main site. Activate on subsites with:"
+    log "  $(wp_cli_transport_display) plugin activate intelligence --url=subsite.$SITE_DOMAIN $WP_ROOT_FLAG"
+  fi
+}
+
 # Write the DATAMACHINE_COMPOSE_AGENTS_MD gate to wp-config.php.
 #
 # This boolean constant turns ON core-owned AGENTS.md composition in Data
@@ -50,6 +65,11 @@ upgrade_data_machine_plugins() {
     log "[data-machine] terminal=skipped reason=not-installed"
   else
     plugin_update_execute data-machine update_plugin_from_release_zip data-machine Extra-Chill/data-machine data-machine.zip data-machine || status=$PLUGIN_UPDATE_EXIT_PARTIAL
+  fi
+  if [ "${PLUGINS_ONLY:-false}" = true ] && [ ! -d "$SITE_PATH/wp-content/plugins/intelligence" ]; then
+    log "[intelligence] terminal=skipped reason=not-installed"
+  else
+    plugin_update_execute intelligence update_plugin_from_release_zip "${INTELLIGENCE_RELEASE_ARGS[@]}" || status=$PLUGIN_UPDATE_EXIT_PARTIAL
   fi
 
   return "$status"

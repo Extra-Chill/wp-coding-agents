@@ -80,6 +80,7 @@ OWNED_DISCOVERY_MAX_SIGNAL_AGE="${OWNED_DISCOVERY_MAX_SIGNAL_AGE:-172800}"
 owned_discovery_carried_plugins() {
   cat <<'EOF'
 data-machine
+intelligence
 wp-codebox
 wp-coding-agents-integration
 EOF

@@ -671,6 +671,7 @@ if [ "$RUNTIME_ONLY" != true ]; then
     setup_multisite
     create_service_user
     install_data_machine
+    install_intelligence
     create_dm_agent
     install_extra_plugins
     setup_nginx
