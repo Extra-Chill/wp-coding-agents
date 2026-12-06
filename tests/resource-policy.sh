@@ -26,6 +26,20 @@ assert_contains "$tmp/default" 'MemoryMax=15805479650'
 AGENT_MEMORY_HIGH_PERCENT=40 AGENT_MEMORY_MAX_PERCENT=55 agent_systemd_slice_policy > "$tmp/override"
 assert_contains "$tmp/override" 'MemoryHigh=40%'
 assert_contains "$tmp/override" 'MemoryMax=55%'
+# CPU policy (#986): agents yield to host services by default; no quota.
+assert_contains "$tmp/default" 'CPUWeight=20'
+if grep -q '^CPUQuota=' "$tmp/default"; then exit 1; fi
+AGENT_CPU_WEIGHT=50 AGENT_CPU_QUOTA_PERCENT=400 agent_systemd_slice_policy > "$tmp/cpu-override"
+assert_contains "$tmp/cpu-override" 'CPUWeight=50'
+assert_contains "$tmp/cpu-override" 'CPUQuota=400%'
+AGENT_CPU_WEIGHT=10000 agent_systemd_slice_policy > "$tmp/cpu-max"
+assert_contains "$tmp/cpu-max" 'CPUWeight=10000'
+for bad in 0 10001 -5 abc 20% '20;id' 123456; do
+  if AGENT_CPU_WEIGHT="$bad" agent_systemd_slice_policy >/dev/null 2>&1; then echo "Accepted weight: $bad"; exit 1; fi
+done
+for bad in 0 abc 400% 1234567 '4;id'; do
+  if AGENT_CPU_QUOTA_PERCENT="$bad" agent_systemd_slice_policy >/dev/null 2>&1; then echo "Accepted quota: $bad"; exit 1; fi
+done
 if AGENT_MEMORY_MAX_PERCENT=infinity agent_systemd_slice_policy 2>/dev/null; then exit 1; fi
 if AGENT_MEMORY_HIGH_PERCENT=80 AGENT_MEMORY_MAX_PERCENT=50 agent_systemd_slice_policy 2>/dev/null; then exit 1; fi
 # Real service renderers consume the shared helper.
@@ -60,6 +74,9 @@ for cache in redis-server redis valkey valkey-server; do
 done
 assert_contains "$SYSTEMD_UNIT_DIR/wp-coding-agents.slice" '[Slice]'
 assert_contains "$SYSTEMD_UNIT_DIR/wp-coding-agents.slice" 'MemoryMax=6356551600'
+assert_contains "$SYSTEMD_UNIT_DIR/wp-coding-agents.slice" 'CPUWeight=20'
+# The leaf competes with nothing under wp.slice; the ancestor carries the weight.
+assert_contains "$SYSTEMD_UNIT_DIR/wp.slice.d/wp-coding-agents-cpu.conf" 'CPUWeight=20'
 [ ! -e "$SYSTEMD_UNIT_DIR/ssh.service.d" ]
 [ "$(grep -c '^daemon-reload$' "$calls")" -eq 1 ]
 host_resource_policy_reconcile
@@ -73,9 +90,16 @@ assert_contains "$SYSTEMD_UNIT_DIR/mariadb.service.d/wp-coding-agents-oom.conf" 
 AGENT_MEMORY_HIGH_PERCENT=35 AGENT_MEMORY_MAX_PERCENT=50 host_resource_policy_reconcile
 assert_contains "$SYSTEMD_UNIT_DIR/wp-coding-agents.slice" 'MemoryHigh=35%'
 assert_contains "$SYSTEMD_UNIT_DIR/wp-coding-agents.slice" 'MemoryMax=50%'
+AGENT_CPU_WEIGHT=10 AGENT_CPU_QUOTA_PERCENT=200 host_resource_policy_reconcile
+assert_contains "$SYSTEMD_UNIT_DIR/wp-coding-agents.slice" 'CPUQuota=200%'
+assert_contains "$SYSTEMD_UNIT_DIR/wp.slice.d/wp-coding-agents-cpu.conf" 'CPUWeight=10'
+if grep -q CPUQuota "$SYSTEMD_UNIT_DIR/wp.slice.d/wp-coding-agents-cpu.conf"; then exit 1; fi
+AGENT_MEMORY_HIGH_PERCENT=35 AGENT_MEMORY_MAX_PERCENT=50 host_resource_policy_reconcile
 # Invalid overrides must not write a partial slice.
 if AGENT_MEMORY_MAX_PERCENT=100 host_resource_policy_reconcile 2>/dev/null; then exit 1; fi
+if AGENT_CPU_WEIGHT=0 host_resource_policy_reconcile 2>/dev/null; then exit 1; fi
 assert_contains "$SYSTEMD_UNIT_DIR/wp-coding-agents.slice" 'MemoryMax=50%'
+assert_contains "$SYSTEMD_UNIT_DIR/wp.slice.d/wp-coding-agents-cpu.conf" 'CPUWeight=20'
 SYSTEMD_UNIT_DIR="$tmp/skipped"
 DRY_RUN=true host_resource_policy_reconcile >/dev/null
 [ ! -e "$SYSTEMD_UNIT_DIR" ]
@@ -234,6 +258,11 @@ assert_contains "$tmp/reconcile-log" 'MemoryMax='
 assert_contains "$tmp/reconcile-log" 'MemTotal=17179869184'
 assert_contains "$tmp/reconcile-log" 'reserved='
 assert_contains "$tmp/reconcile-log" 'AGENT_MEMORY_MAX_PERCENT=default'
+assert_contains "$tmp/reconcile-log" 'CPUWeight=20'
+assert_contains "$tmp/reconcile-log" 'AGENT_CPU_WEIGHT=default AGENT_CPU_QUOTA_PERCENT=none'
+AGENT_CPU_WEIGHT=30 AGENT_CPU_QUOTA_PERCENT=400 host_resource_policy_reconcile > "$tmp/reconcile-log"
+assert_contains "$tmp/reconcile-log" 'CPUWeight=30 CPUQuota=400%'
+assert_contains "$tmp/reconcile-log" 'AGENT_CPU_WEIGHT=30 AGENT_CPU_QUOTA_PERCENT=400'
 AGENT_MEMORY_MAX_PERCENT=18 host_resource_policy_reconcile > "$tmp/reconcile-log"
 assert_contains "$tmp/reconcile-log" 'MemoryMax=18%'
 assert_contains "$tmp/reconcile-log" 'AGENT_MEMORY_MAX_PERCENT=18'
@@ -243,6 +272,7 @@ W="$ROOT/scripts/wp-coding-agents-upgrade"
 eval "$(sed -n '/^host_config_account_valid() {/,/^}/p' "$W")"
 eval "$(sed -n '/^host_config_parse() {/,/^}/p' "$W")"
 grep -Fq -- '--agent-memory-max-percent|' "$ROOT/upgrade.sh"
+grep -Fq -- '|--agent-cpu-weight|--agent-cpu-quota-percent|' "$ROOT/upgrade.sh"
 grep -Fq 'host_resource_policy_flag "$1" "${2:-}" || exit 1; shift 2' "$ROOT/upgrade.sh"
 # Mirror upgrade.sh's argument loop for the resource flags.
 apply_host_config() {
@@ -251,7 +281,7 @@ apply_host_config() {
   args=("${HOST_CONFIG_FLAGS[@]}")
   while [ "${#args[@]}" -gt 0 ]; do
     case "${args[0]}" in
-      --agent-memory-*|--host-*-reserved-mb)
+      --agent-memory-*|--agent-cpu-*|--host-*-reserved-mb)
         host_resource_policy_flag "${args[0]}" "${args[1]:-}" || return 1
         args=("${args[@]:2}") ;;
       --self-upgrade-users|--wordpress-chat-agent) args=("${args[@]:2}") ;;
@@ -276,16 +306,55 @@ apply_host_config() {
   agent_systemd_slice_policy > "$tmp/host-pinned"
   assert_contains "$tmp/host-pinned" 'MemoryHigh=12%'
 )
+(
+  unset AGENT_CPU_WEIGHT AGENT_CPU_QUOTA_PERCENT
+  apply_host_config $'AGENT_CPU_WEIGHT=15\nAGENT_CPU_QUOTA_PERCENT=400' > /dev/null
+  [ "$AGENT_CPU_WEIGHT" = 15 ] && [ "$AGENT_CPU_QUOTA_PERCENT" = 400 ]
+  agent_systemd_slice_policy > "$tmp/host-cpu"
+  assert_contains "$tmp/host-cpu" 'CPUWeight=15'
+  assert_contains "$tmp/host-cpu" 'CPUQuota=400%'
+)
 # Absent keys pass no resource flags, so the computed default returns.
-( host_config_parse '# nothing pinned' > /dev/null; ! printf '%s\n' "${HOST_CONFIG_FLAGS[@]}" | grep -q -- '--agent-memory\|reserved-mb' )
+( host_config_parse '# nothing pinned' > /dev/null; ! printf '%s\n' "${HOST_CONFIG_FLAGS[@]}" | grep -q -- '--agent-memory\|--agent-cpu\|reserved-mb' )
 for bad in AGENT_MEMORY_MAX_PERCENT=100 AGENT_MEMORY_MAX_PERCENT=0 AGENT_MEMORY_MAX_PERCENT=18% \
   AGENT_MEMORY_MAX_PERCENT= AGENT_MEMORY_HIGH_PERCENT=abc 'AGENT_MEMORY_MAX_PERCENT=18;id' \
   HOST_DB_RESERVED_MB=-1 HOST_OS_RESERVED_MB=1G HOST_FPM_RESERVED_MB=1234567890 \
-  AGENT_MEMORY_LOW_PERCENT=10 $'AGENT_MEMORY_HIGH_PERCENT=50\nAGENT_MEMORY_MAX_PERCENT=18'; do
+  AGENT_MEMORY_LOW_PERCENT=10 $'AGENT_MEMORY_HIGH_PERCENT=50\nAGENT_MEMORY_MAX_PERCENT=18' \
+  AGENT_CPU_WEIGHT=0 AGENT_CPU_WEIGHT=10001 AGENT_CPU_WEIGHT= 'AGENT_CPU_WEIGHT=20;id' \
+  AGENT_CPU_QUOTA_PERCENT=0 AGENT_CPU_QUOTA_PERCENT=400% AGENT_CPU_QUOTA_PERCENT=1234567 AGENT_CPU_SHARES=10; do
   if ( host_config_parse "$bad" ) > /dev/null 2>&1; then echo "Accepted host config: $bad"; exit 1; fi
 done
-for bad in '--agent-memory-max-percent 100' '--agent-memory-high-percent x' '--host-db-reserved-mb 1G' '--host-os-reserved-mb'; do
+for bad in '--agent-memory-max-percent 100' '--agent-memory-high-percent x' '--agent-cpu-weight 0' \
+  '--agent-cpu-weight 10001' '--agent-cpu-quota-percent 0' '--agent-cpu-quota-percent 4x' '--host-db-reserved-mb 1G' '--host-os-reserved-mb'; do
   read -r flag value <<< "$bad"
   if ( host_resource_policy_flag "$flag" "${value:-}" ) 2>/dev/null; then echo "Accepted flag: $bad"; exit 1; fi
 done
+# Bootstrap (#986): apply validates host config with the freshly fetched
+# wrapper, so a key the installed copy does not know rolls out in one upgrade.
+grep -Fq 'host_config_collect_flags "$CHECKOUT/scripts/wp-coding-agents-upgrade"' "$W"
+apply_body="$(sed -n '/^cmd_apply() {/,/^}/p' "$W")"
+printf '%s\n' "$apply_body" | grep -n 'checkout --quiet\|host_config_collect_flags' | head -1 | grep -q 'checkout --quiet'
+(
+  eval "$(sed -n '/^host_config_parse_with() {/,/^}/p' "$W")"
+  log() { :; }
+  root_locked() { return 0; }
+  SELF=/usr/local/sbin/wp-coding-agents-upgrade
+  # The installed parser predates the CPU keys.
+  host_config_parse() { case "$1" in *AGENT_CPU_*) return 1 ;; esac; HOST_CONFIG_FLAGS=(--installed); }
+  conf=$'AGENT_CPU_WEIGHT=20\nAGENT_CPU_QUOTA_PERCENT=400'
+  if host_config_parse_with "$SELF" "$conf"; then echo 'installed parser accepted CPU keys'; exit 1; fi
+  host_config_parse_with "$W" "$conf"
+  printf '%s\n' "${HOST_CONFIG_FLAGS[@]}" > "$tmp/fetched-flags"
+  assert_contains "$tmp/fetched-flags" '--agent-cpu-weight'
+  assert_contains "$tmp/fetched-flags" '--agent-cpu-quota-percent'
+  grep -qx 400 "$tmp/fetched-flags"
+  # Empty arguments (no extra self-upgrade users) survive the round trip.
+  [ "${HOST_CONFIG_FLAGS[2]}" = --self-upgrade-users ] && [ -z "${HOST_CONFIG_FLAGS[3]}" ]
+  # The fetched wrapper still fails closed on invalid content.
+  if host_config_parse_with "$W" 'AGENT_CPU_WEIGHT=0'; then echo 'fetched parser accepted bad weight'; exit 1; fi
+  # A fetched wrapper without the subcommand falls back to the installed parser.
+  printf '#!/bin/bash\nexit 2\n' > "$tmp/old-wrapper"
+  host_config_parse_with "$tmp/old-wrapper" 'DATAMACHINE_WORKER=enabled'
+  [ "${HOST_CONFIG_FLAGS[*]}" = --installed ]
+)
 echo 'PASS: resource policy'

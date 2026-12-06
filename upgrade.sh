@@ -155,7 +155,7 @@ while [[ $# -gt 0 ]]; do
     --no-wordpress-chat) WORDPRESS_CHAT_DISABLE=true; shift ;;
     --agent-tmpdir) AGENT_TMPDIR_REQUEST="$2"; shift 2 ;;
     --self-upgrade-users) SELF_UPGRADE_USERS="$2"; shift 2 ;;
-    --agent-memory-high-percent|--agent-memory-max-percent|--host-db-reserved-mb|--host-cache-reserved-mb|--host-fpm-reserved-mb|--host-os-reserved-mb)
+    --agent-memory-high-percent|--agent-memory-max-percent|--agent-cpu-weight|--agent-cpu-quota-percent|--host-db-reserved-mb|--host-cache-reserved-mb|--host-fpm-reserved-mb|--host-os-reserved-mb)
       host_resource_policy_flag "$1" "${2:-}" || exit 1; shift 2 ;;
     --host-config-repo) HOST_CONFIG_REPO="$2"; shift 2 ;;
     --host-config-path) HOST_CONFIG_PATH="$2"; shift 2 ;;
@@ -302,6 +302,13 @@ USAGE:
                                 Pin the combined agent slice MemoryHigh /
                                 MemoryMax as a percentage of RAM (same as
                                 AGENT_MEMORY_HIGH_PERCENT / _MAX_PERCENT).
+  ./upgrade.sh --agent-cpu-weight <1-10000>
+                                Agent slice CPUWeight (default 20; host
+                                services run at 100). Same as AGENT_CPU_WEIGHT.
+  ./upgrade.sh --agent-cpu-quota-percent <n>
+                                Hard-cap agents at n% of one CPU (400 = four
+                                cores; default none). Same as
+                                AGENT_CPU_QUOTA_PERCENT.
   ./upgrade.sh --host-db-reserved-mb <MiB>  (also --host-cache-reserved-mb,
                --host-fpm-reserved-mb, --host-os-reserved-mb)
                                 Override a host reservation used to size the

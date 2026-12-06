@@ -149,7 +149,9 @@ eval "$(sed -n '/^host_config_fetch() {/,/^}/p' "$W")"
 eval "$(sed -n '/^host_config_read() {/,/^}/p' "$W")"
 eval "$(sed -n '/^host_config_account_valid() {/,/^}/p' "$W")"
 eval "$(sed -n '/^host_config_parse() {/,/^}/p' "$W")"
+eval "$(sed -n '/^host_config_parse_with() {/,/^}/p' "$W")"
 eval "$(sed -n '/^host_config_collect_flags() {/,/^}/p' "$W")"
+SELF=/usr/local/sbin/wp-coding-agents-upgrade
 log() { :; }
 record() { printf '%s\n' "$1" > "$TMP/record"; }
 die() { printf '%s\n' "$1" >&2; exit "${2:-1}"; }
@@ -170,6 +172,7 @@ HOST_CONFIG_MIRROR="$TMP/var/host-config.git"
 # Collect in a subshell (die exits it) and print the flags it produced.
 collect() { ( host_config_collect_flags >/dev/null 2>&1 && printf '%s\n' "${HOST_CONFIG_FLAGS[@]}" ); }
 chat_flags() { collect | head -2; }
+collect_fetched() { ( host_config_collect_flags "$W" >/dev/null 2>&1 && printf '%s\n' "${HOST_CONFIG_FLAGS[@]}" ); }
 
 [ "$(chat_flags)" = "$(printf -- '--wordpress-chat-agent\nintelligence')" ]; check $? "a valid host config adds --wordpress-chat-agent <slug>"
 [ -d "$HOST_CONFIG_MIRROR" ] && [ ! -e "$HOST_CONFIG_MIRROR/hosts/agent1.conf" ]; check $? "mirror is bare: no working tree to edit"
@@ -215,7 +218,11 @@ done
 # Agent slice pins (#976) become upgrade.sh flags; invalid values fail closed.
 push_content $'AGENT_MEMORY_MAX_PERCENT=18\nHOST_FPM_RESERVED_MB=3072'
 [ "$(collect | tail -4)" = "$(printf -- '--agent-memory-max-percent\n18\n--host-fpm-reserved-mb\n3072')" ]; check $? "AGENT_MEMORY_MAX_PERCENT and HOST_*_RESERVED_MB map to upgrade.sh flags"
-for bad in AGENT_MEMORY_MAX_PERCENT=100 AGENT_MEMORY_HIGH_PERCENT=0 'AGENT_MEMORY_MAX_PERCENT=18;id' HOST_DB_RESERVED_MB=1G; do
+push_content $'AGENT_CPU_WEIGHT=20\nAGENT_CPU_QUOTA_PERCENT=400'
+[ "$(collect | tail -4)" = "$(printf -- '--agent-cpu-weight\n20\n--agent-cpu-quota-percent\n400')" ]; check $? "AGENT_CPU_WEIGHT and AGENT_CPU_QUOTA_PERCENT map to upgrade.sh flags"
+[ "$(collect_fetched | tail -4)" = "$(printf -- '--agent-cpu-weight\n20\n--agent-cpu-quota-percent\n400')" ]; check $? "the fetched wrapper validates host config and yields the same flags"
+for bad in AGENT_MEMORY_MAX_PERCENT=100 AGENT_MEMORY_HIGH_PERCENT=0 'AGENT_MEMORY_MAX_PERCENT=18;id' HOST_DB_RESERVED_MB=1G \
+  AGENT_CPU_WEIGHT=0 AGENT_CPU_WEIGHT=10001 AGENT_CPU_QUOTA_PERCENT=0 'AGENT_CPU_QUOTA_PERCENT=4;id'; do
   push_content "$bad"
   refused; check $? "host config rejects '$bad' before upgrade"
 done
