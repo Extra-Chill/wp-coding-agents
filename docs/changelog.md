@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.23.0] - 2026-12-07
+
+### Added
+- add wca-turn/1 spec and conformance check
+
 ## [3.22.7] - 2026-12-07
 
 ### Changed
