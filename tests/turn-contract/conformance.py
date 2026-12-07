@@ -348,8 +348,8 @@ class Runner:
         return records
 
     # d
-    def check_steer(self):
-        conversation = self.conversation("steer")
+    def check_steer(self, name="steer", steer_only=False):
+        conversation = self.conversation(name)
         thread, first, outcome = self.start_slow_turn(
             conversation, "[slow] Count slowly from one to five."
         )
@@ -357,9 +357,10 @@ class Runner:
         if "error" in outcome or "response" in outcome:
             self.finish_slow_turn(thread, outcome)
             raise CheckFailed("the [slow] turn ended before it could be steered")
-        status, _content_type, records = self.client.turn(
-            {"conversation": conversation, "message": "Then say done."}
-        )
+        body = {"conversation": conversation, "message": "Then say done."}
+        if steer_only:
+            body["steer"] = True
+        status, _content_type, records = self.client.turn(body)
         if status != 200:
             raise CheckFailed("steering turn: HTTP %d" % status)
         if len(records) != 1:
@@ -375,6 +376,29 @@ class Runner:
             expect_ok(self.finish_slow_turn(thread, outcome))
         except CheckFailed as error:
             raise CheckFailed("steered turn: %s" % error)
+
+    # d2
+    def check_steer_only_idle(self):
+        conversation = self.conversation("steer-idle")
+        status, body, raw = self.client.json(
+            "POST",
+            "/v1/turns",
+            {"conversation": conversation, "message": "Hello.", "steer": True},
+        )
+        if status != 409:
+            raise CheckFailed("HTTP %d, expected 409: %r" % (status, raw[:200]))
+        if not isinstance(body, dict) or body.get("error") != "no_running_turn":
+            raise CheckFailed("409 body is %r, expected error no_running_turn" % body)
+        # Let any (non-conforming) pending save land before looking.
+        self.client.json("POST", "/v1/flush")
+        leftovers = files_naming(self.session_dir, conversation) + files_naming(
+            self.store_dir, conversation
+        )
+        if leftovers:
+            raise CheckFailed("steer-only turn left files: %s" % ", ".join(sorted(leftovers)))
+
+    def check_steer_only_running(self):
+        self.check_steer("steer-only", steer_only=True)
 
     # e
     def check_abort(self):
@@ -482,6 +506,8 @@ class Runner:
             self.check_bad_request({"conversation": valid, "message": "hello", "unknown_field": True}),
         )
         self.run("steer a running turn", self.check_steer)
+        self.run("steer: true on an idle conversation is 409 no_running_turn", self.check_steer_only_idle)
+        self.run("steer: true steers a running turn", self.check_steer_only_running)
         self.run("abort a running turn", self.check_abort)
         self.run("ephemeral turn leaves no file", self.check_ephemeral)
         self.run("save after a turn and flush", self.check_flush)
