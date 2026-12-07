@@ -413,6 +413,9 @@ site: before a turn, if the local file is missing, run
 after a successful turn, pipe the file to
 `wp coding-agents session push <conversation>`. Both store it in the site's
 Agents API conversation store. See [runtime sessions](docs/runtime-sessions.md).
+A long-running process that runs turns for callers serves the
+[turn contract](docs/turn-contract.md) (`wca-turn/1`), which uses these commands
+as its session store.
 
 The setup profile compiler emits this credential-bearing start command
 separately from the one-shot setup command. The first portable profile supports
