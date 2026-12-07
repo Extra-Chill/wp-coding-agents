@@ -49,6 +49,9 @@ wp --user=agent coding-agents session list
 The payload is the runtime's own file and stays opaque. Pi is today's runtime;
 another runtime can use the same two commands with its own file.
 
+The [turn contract](turn-contract.md) (`wca-turn/1`) uses `pull`, `push` and
+`list` as its session store's restore, save and list commands.
+
 ## What is stored
 
 Sessions use the store `WP_Agent_Conversation_Sessions::get_store()` resolves,
