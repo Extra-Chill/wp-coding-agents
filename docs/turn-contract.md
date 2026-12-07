@@ -46,6 +46,7 @@ Request:
 | `deadline_ms` | integer | no | The turn is stopped after this long and ends with `timeout`. |
 | `env` | object of strings | no | Environment variables for the tools this turn runs. |
 | `persist` | boolean | no, default `true` | `false`: the conversation is ephemeral. The implementation keeps no transcript on disk, doesn't restore or save it, and forgets it when the turn ends. |
+| `steer` | boolean | no, default `false` | `true`: deliver the message only into a running turn of the conversation. See [steer](#a-message-during-a-running-turn-steer). |
 
 Unknown fields are rejected with `400`, and so is an invalid field.
 
@@ -69,6 +70,11 @@ Implementations may add fields to records, but never new `type` values. Callers 
 ### A message during a running turn (steer)
 
 When a turn arrives for a conversation that already has one running, the implementation delivers the new message into the running turn, the same way a user typing mid-turn would. It then answers the new request at once with a single `{"type":"turn_result","status":"steered","reply":""}`. The running turn's own result and reply cover both messages. If the running turn is ending and can no longer take a message, the new request waits for it and then runs as a turn of its own.
+
+A caller that must not start a new turn sends `steer: true`:
+- If the conversation has a running turn that can take a message, the message is delivered into it, and the response is the usual `200` stream with the single record `{"type":"turn_result","status":"steered","reply":""}`.
+- Otherwise, including when the running turn is ending and can no longer take a message, the response is `409` with `{"error":"no_running_turn"}`, and nothing runs, restores or saves.
+- `persist`, `model`, `deadline_ms`, `env` and `system_prompt_append` are ignored, since they belong to the running turn. `images` are delivered with the message.
 
 ## `POST /v1/conversations/{conversation}/abort`
 
@@ -102,5 +108,5 @@ An implementation keeps each conversation's session in its own format, as an opa
 python3 conformance.py --socket <path> --session-dir <dir> --store-dir <dir>
 ```
 
-It checks the status shape, the stream and result shapes, `ok` with a reply, `400` for invalid requests, steering, abort, ephemeral turns leaving no file, restore from the store before a first turn, save after a turn, and flush.
+It checks the status shape, the stream and result shapes, `ok` with a reply, `400` for invalid requests, steering, `steer: true` steering a running turn and answering `409` `no_running_turn` on an idle conversation without leaving a file, abort, ephemeral turns leaving no file, restore from the store before a first turn, save after a turn, and flush.
 
