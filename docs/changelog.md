@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.24.0] - 2026-12-07
+
+### Added
+- add steer-only turns
+
 ## [3.23.1] - 2026-12-07
 
 ### Changed
