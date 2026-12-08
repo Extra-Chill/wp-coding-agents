@@ -255,6 +255,19 @@ homeboy_pin_converge_scope() {
   printf 'missing\n'
 }
 
+# Surface why `homeboy upgrade` failed. Its output is otherwise discarded, so
+# a failing pin converge left only an exit code in the upgrade journal.
+homeboy_upgrade_failure_detail() {
+  local output="$1" summary
+  [ -n "$output" ] || return 0
+  summary="$(sed -n 's/^ *"summary": *"\(.*\)",\{0,1\}$/\1/p' <<< "$output" | head -1)"
+  if [ -n "$summary" ]; then
+    warn "  homeboy upgrade: $summary"
+  else
+    tail -n 5 <<< "$output" | while IFS= read -r line; do warn "  homeboy upgrade: $line"; done
+  fi
+}
+
 homeboy_converge_pinned_version() {
   local scope
   scope="$(homeboy_pin_converge_scope)"
@@ -293,6 +306,7 @@ homeboy_converge_pinned_version() {
 
   if [ "$installed" != "$pinned" ]; then
     warn "Homeboy upgrade to $pinned did not land (installed: ${installed:-unknown}, exit $rc); the next upgrade retries"
+    homeboy_upgrade_failure_detail "$output"
     return 0
   fi
   if grep -q 'daemon_pending_restart' <<< "$output"; then
@@ -300,7 +314,8 @@ homeboy_converge_pinned_version() {
     return 0
   fi
   if [ "$rc" -ne 0 ]; then
-    warn "Homeboy $pinned installed but its upgrade exited $rc; inspect: homeboy upgrade status"
+    warn "Homeboy $pinned installed but its upgrade exited $rc"
+    homeboy_upgrade_failure_detail "$output"
     return 0
   fi
   log "Homeboy upgraded to $pinned"
