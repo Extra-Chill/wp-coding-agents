@@ -94,7 +94,13 @@ _roadie_validate_lock_port() {
 # Accepted forms: <host>:<port> or [<ipv6>]:<port>, port 1-65535. Unset means
 # no listener and no rendered env line.
 _roadie_validate_send_listen() {
-  local value="${ROADIE_SEND_LISTEN:-}" host port
+  _roadie_validate_listen "${ROADIE_SEND_LISTEN:-}" --roadie-send-listen
+}
+
+# _roadie_validate_listen <value> <flag> — shared <host>:<port> validation for
+# the send listener and the credential pool host (--roadie-pool-listen).
+_roadie_validate_listen() {
+  local value="$1" flag="$2" host port
   [ -n "$value" ] || return 0
   case "$value" in
     \[*\]:*)
@@ -110,7 +116,7 @@ _roadie_validate_send_listen() {
   esac
   case "${port:-}" in ''|*[!0-9]*|??????*) port="" ;; esac
   if [ -z "$host" ] || [ -z "$port" ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
-    error "Invalid --roadie-send-listen '$value' (expected <host>:<port> or [<ipv6>]:<port>, port 1-65535)"
+    error "Invalid $flag '$value' (expected <host>:<port> or [<ipv6>]:<port>, port 1-65535)"
     return 1
   fi
 }
@@ -345,7 +351,9 @@ _roadie_provision_package() {
   fi
 
   prefix="$(_roadie_system_prefix)"
-  if [ "$(_roadie_effective_uid)" -ne 0 ] && [ "${DRY_RUN:-false}" != true ]; then
+  # A user-owned prefix (the credential pool host's user scope) needs no root.
+  if [ "${ROADIE_PREFIX_USER_OWNED:-false}" != true ] && \
+     [ "$(_roadie_effective_uid)" -ne 0 ] && [ "${DRY_RUN:-false}" != true ]; then
     warn "  Roadie ${have:-(not installed)} needs $want; installing into $prefix requires root."
     warn "  Root repair required: $(_roadie_root_repair_command)"
     PENDING_ITEMS+=("Roadie $want install (root)")

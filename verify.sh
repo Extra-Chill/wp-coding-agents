@@ -31,12 +31,25 @@
 #
 # Usage:
 #   ./verify.sh [--site-path PATH] [--quiet] [--json]
+#   ./verify.sh --roadie-pool-host   # credential pool host: version == pin, active
 #
 # Exit: 0 all invariants hold, 1 at least one disagreement, 2 cannot check.
 
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Credential pool host role (#1007): a host that runs only `roadie credentials
+# serve`, with no WordPress install. It has its own flags; see
+# lib/roadie-pool-host.sh.
+for _pool_arg in "$@"; do
+  if [ "$_pool_arg" = --roadie-pool-host ]; then
+    # shellcheck disable=SC1091
+    source "$SCRIPT_DIR/lib/roadie-pool-host.sh"
+    roadie_pool_host_main verify "$@"
+    exit $?
+  fi
+done
 source "$SCRIPT_DIR/lib/common.sh"
 source "$SCRIPT_DIR/lib/source-policy.sh"
 source "$SCRIPT_DIR/lib/agents-md-guidance.sh"

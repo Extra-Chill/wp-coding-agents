@@ -710,6 +710,26 @@ Discord access is reconciled too, once the gateway is healthy: Roadie grants ses
 
 After the cutover, add accounts with Roadie's `/login` (or `/credentials login-anthropic`): that adds to the shared credential pool.
 
+#### Credential pool: clients and host
+
+A bot can bill through a remote credential pool instead of its own: `--roadie-pool-url <url>` on setup or upgrade renders `ROADIE_POOL_URL` and `ROADIE_POOL_KEY_FILE` into the Roadie unit. The client key comes from `ROADIE_POOL_KEY` (env, never argv) or `<secrets>/pool-key`, and an optional `--admin` key from `ROADIE_POOL_ADMIN_KEY` lets `/credentials` and `/login` manage the host's accounts. `--roadie-pool-url local` returns to the bot's own pool.
+
+The pool host itself (`roadie credentials serve`, [roadie#226](https://github.com/Extra-Chill/roadie/issues/226)) is a separate role on a host with no WordPress agent install ([#1007](https://github.com/Extra-Chill/wp-coding-agents/issues/1007)). It runs the same pinned Roadie as the bots (`bridges/roadie/roadie-version`), so a pin bump and an upgrade move the pool host with the fleet:
+
+```bash
+./setup.sh   --roadie-pool-host --roadie-pool-listen 100.101.19.112:47120
+./upgrade.sh --roadie-pool-host   # re-provision to the pin, restart when it changed
+./verify.sh  --roadie-pool-host   # installed version == pin, service active and listening
+```
+
+| Scope | Unit | Prefix | Data (`ROADIE_DATA_DIR`) |
+| --- | --- | --- | --- |
+| `user` (default as non-root) | `~/.config/systemd/user/roadie-pool.service` | `~/.local/lib/roadie-pool` | `~/.local/share/roadie-pool` |
+| `system` (default as root) | `/etc/systemd/system/roadie-pool.service` | `/usr/local/lib/wp-coding-agents/roadie-pool` | `/var/lib/roadie-pool` |
+| `launchd` (macOS) | `~/Library/LaunchAgents/com.wp.roadie-pool.plist` | `~/.local/lib/roadie-pool` | `~/.local/share/roadie-pool` |
+
+Override with `--roadie-pool-scope`, `--roadie-pool-unit`, `--roadie-pool-prefix`, `--roadie-pool-data-dir` and (system scope) `--roadie-pool-user`. An existing pool unit, including a hand-written one, is adopted in place: its listen address (`--host`/`--port`), data dir, install prefix and extra `Environment=` lines are read back and kept, the old unit is saved as `.backup.<timestamp>`, and only the Roadie package and unit are rewritten. The data dir, which holds accounts, rotations and registered clients, is created when it is missing and otherwise left alone. A user unit needs lingering (`loginctl enable-linger`) to keep running after logout; upgrade warns when lingering is off. Register clients on the host with `ROADIE_DATA_DIR=<data> <prefix>/bin/roadie credentials client add <name>`.
+
 **Telegram and cc-connect were removed.** Roadie is the only bridge. Installs that used the Telegram or cc-connect bridges lose managed support: upgrade warns, leaves the existing service running as is, and no longer installs, configures, or updates it. New installs cannot select them. This lasts until Roadie supports more platforms ([Extra-Chill/roadie#14](https://github.com/Extra-Chill/roadie/issues/14)).
 
 Inbound events queue independently of a runtime. Agents explicitly configured as runtime-backed route their `agents/chat` turns into the same queue: the mu-plugin registers an agents-api `wp_agent_chat_handler` for each agent slug listed under the `runtime-chat` entry of the inbound adapter config (`array( 'runtime-chat' => array( 'agents' => array( '<agent-slug>' => '<runtime-id>' ) ) )`, via the config filter or constant), validates permission as the authenticated WP user, enqueues exactly one durable event per turn (conversation_id = the WP `session_id`, with the message, attachments, acting user, and run_id), and returns a pending run. Unconfigured agents are untouched, and vendor and runtime names live only in installer-written config. The WP session is durably mapped to a runtime conversation ID on the first turn; a continuing session without a mapping fails closed. Answers to interactive questions arrive as further turns on the mapped session, and cancellation flows through the same queue via `wp_agent_chat_run_cancel_handler`. The runtime side claims events for its `runtime_id` with the existing `claim`/`acknowledge`/`retry` contract and acknowledges only after it accepts the turn; writing results back to the pending run depends on [Automattic/agents-api#585](https://github.com/Automattic/agents-api/issues/585).

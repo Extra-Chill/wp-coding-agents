@@ -67,6 +67,7 @@
     ],
     "test": [
       "bash tests/roadie-provision.sh",
+      "bash tests/roadie-pool-host.sh",
       "bash tests/roadie-boot-smoke.sh",
       "bash tests/roadie-pi-backend.sh"
     ]

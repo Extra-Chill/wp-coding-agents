@@ -53,6 +53,18 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 
+# Credential pool host role (#1007): a host that runs only `roadie credentials
+# serve`, with no WordPress install. It has its own flags; see
+# lib/roadie-pool-host.sh.
+for _pool_arg in "$@"; do
+  if [ "$_pool_arg" = --roadie-pool-host ]; then
+    # shellcheck disable=SC1091
+    source "$SCRIPT_DIR/lib/roadie-pool-host.sh"
+    roadie_pool_host_main upgrade "$@"
+    exit $?
+  fi
+done
+
 # Source shared modules (common, detect needed for environment resolution;
 # wordpress is needed for wp_cmd helper used by compose and plugin updates).
 for lib in common grants detect install-source source-policy owned-source-discovery service-migration agent-state-ownership plugin-upgrade desired-state-reconciler convergence-orchestrator integration-adapters runtime-guidance-desired-state bridge-service-adapters wordpress data-machine carried-plugins wp-codebox homeboy ai-gateway skills cli-transport inbound-event-bridge runtime-sessions wordpress-chat cli-channel runtime-signature runtime-guard source-reconcile agents-md-guidance webroot-backup-hygiene systems-capabilities self-upgrade php-upgrade codebox-database composer-provision; do
@@ -262,6 +274,10 @@ USAGE:
                                  optional admin key for /credentials and /login:
                                  ROADIE_POOL_ADMIN_KEY env or <secrets>/pool-admin-key);
                                  "local" returns to the bot's own pool
+  ./upgrade.sh --roadie-pool-host
+                                 Credential pool host role only: re-provision
+                                 roadie credentials serve to the pinned Roadie
+                                 and restart it (see --roadie-pool-host --help)
   ./upgrade.sh --roadie-send-listen <host>:<port>
                                  Serve Roadie's send-only listener for remote
                                  runners ([addr]:port for IPv6); kept from the
