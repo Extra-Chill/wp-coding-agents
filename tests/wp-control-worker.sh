@@ -139,32 +139,24 @@ grep -Fxq 'string(0) ""' "$TMP/warm.out" || fail 'the command could read somethi
 warm_read option get
 step 'a failing command keeps its exit code; output without a trailing newline is exact; stdin reads empty'
 
-# option update, then option get: the write changes autoloaded options, so the next call runs
-# cold, sees the new value, and the worker restarts.
+# option update, then option get: the write changes autoloaded options, so the worker restarts
+# right after it, and the next call is served warm by the new worker with the new value.
 before=$(boots)
 warm option update blogname Updated
 [ "$warm_status" = 0 ] && [ "$(cat "$TMP/warm.out")" = "Success: Updated 'blogname' option." ] || fail 'option update'
-[ "$(boots)" = "$before" ] || fail 'option update booted WordPress'
-warm option get blogname
-cold option get blogname
-same option get blogname
-[ "$(cat "$TMP/warm.out")" = Updated ] || fail 'option get after update did not read the new value'
-wait_boots $((before + 2))
+wait_boots $((before + 1))
 warm_read option get blogname
-step 'option update then option get reads the new value'
+[ "$(cat "$TMP/warm.out")" = Updated ] || fail 'option get after update did not read the new value'
+step 'option update restarts the worker at once; the next option get is warm and reads the new value'
 
 # plugin activate, then that plugin's command: a fingerprint restart.
 before=$(boots)
 warm plugin activate wpc-hello
 [ "$warm_status" = 0 ] || fail 'plugin activate'
-[ "$(boots)" = "$before" ] || fail 'plugin activate booted WordPress'
-warm wpc-hello
-cold wpc-hello
-same wpc-hello
-[ "$(cat "$TMP/warm.out")" = 'hello v1' ] || fail 'the activated plugin command did not run'
-wait_boots $((before + 2))
+wait_boots $((before + 1))
 warm_read wpc-hello
-step 'plugin activate then its command restarts the worker'
+[ "$(cat "$TMP/warm.out")" = 'hello v1' ] || fail 'the activated plugin command did not run'
+step 'plugin activate restarts the worker at once; its command is then warm'
 
 # An edited plugin file restarts the worker.
 before=$(boots)

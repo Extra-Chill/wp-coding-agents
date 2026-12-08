@@ -387,7 +387,9 @@ arrives while another is running, `--batch`, `WP_CONTROL_WORKER=0`, and every
 worker problem run cold as before. The worker restarts when an included file,
 the plugin, mu-plugin or theme directories, or any autoloaded option changes,
 after a command dies by a signal or its client disconnects, and after
-`WP_CONTROL_WORKER_MAX_AGE` seconds (default 600). The daemon exits after
+`WP_CONTROL_WORKER_MAX_AGE` seconds (default 600). A command that makes such a
+change (`option update`, `plugin activate`) restarts the worker as soon as it
+finishes, so the next call waits for the new worker instead of running cold. The daemon exits after
 `WP_CONTROL_WORKER_IDLE` seconds without calls (default 600). A site whose boot
 prints anything, a host without `pcntl`/`posix`, or a persistent object cache
 without `flush_runtime` is always served cold. Known limits: state a plugin
