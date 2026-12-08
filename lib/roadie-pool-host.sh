@@ -564,10 +564,3 @@ roadie_pool_host_main() {
     *) error "roadie_pool_host_main: unknown action '$action'" ;;
   esac
 }
-
-# Whether argv selects the pool host role.
-roadie_pool_host_requested() {
-  local arg
-  for arg in "$@"; do [ "$arg" = --roadie-pool-host ] && return 0; done
-  return 1
-}

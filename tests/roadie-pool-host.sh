@@ -71,7 +71,7 @@ esac
 SH
 printf '#!/bin/sh\necho yes\n' > "$TMP/bin/loginctl"
 chmod +x "$TMP/bin/npm" "$TMP/bin/systemctl" "$TMP/bin/loginctl"
-export PATH="$TMP/bin:$PATH" NPM_LOG="$TMP/npm.log" SYSTEMCTL_LOG="$TMP/systemctl.log"
+export ROADIE_POOL_PLATFORM=Linux PATH="$TMP/bin:$PATH" NPM_LOG="$TMP/npm.log" SYSTEMCTL_LOG="$TMP/systemctl.log"
 export SYSTEMCTL_ACTIVE="$TMP/active" WP_CODING_AGENTS_TEST_EUID=1000
 unset XDG_CONFIG_HOME ROADIE_DATA_DIR ROADIE_SYSTEM_PREFIX
 
