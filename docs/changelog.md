@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.25.0] - 2026-12-08
+
+### Added
+- serve plain calls from a warm WordPress worker
+
+### Changed
+- Update @extrachill/roadie to 0.100.1
+
 ## [3.24.2] - 2026-12-08
 
 ### Changed
