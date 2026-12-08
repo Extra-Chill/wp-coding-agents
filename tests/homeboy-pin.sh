@@ -98,6 +98,7 @@ reset 0.1.0 installed-nonzero; homeboy_converge_pinned_version; rc=$?
 
 reset 0.1.0 broken; homeboy_converge_pinned_version; rc=$?
 [ "$rc" -eq 0 ] && grep -q "WARN .*did not land (installed: 0.1.0" "$TMP/out.log"; check $? "upgrade failure: warned, non-fatal, retried next upgrade"
+grep -q "WARN .*homeboy upgrade: network error" "$TMP/out.log"; check $? "upgrade failure: homeboy's own output is surfaced"
 
 reset 0.1.0 ok; ( DRY_RUN=true; homeboy_converge_pinned_version ) > "$TMP/dry.out"
 [ ! -e "$TMP/upgrade.calls" ] && grep -q "Would upgrade Homeboy 0.1.0 -> $PIN" "$TMP/dry.out"; check $? "dry run: reports, changes nothing"
