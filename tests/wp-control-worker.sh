@@ -242,6 +242,28 @@ cold_ms=$(WP_CONTROL_WORKER=0 elapsed_ms "$WP_CONTROL" option get blogname < /de
 warm_ms=$(elapsed_ms "$WP_CONTROL" option get blogname < /dev/null)
 echo "time option get blogname: cold ${cold_ms} ms, warm ${warm_ms} ms (mean of 5)"
 
+# A transport that merges stderr into stdout (as some managed hosts' `wp` does) is served warm too,
+# with the merged output identical to cold wp's.
+cat > "$TMP/bin/wp-merged" <<SH
+#!/bin/bash
+exec "$TMP/bin/php" "$WP_CLI_PHAR" "\$@" 2>&1
+SH
+chmod +x "$TMP/bin/wp-merged"
+merged() { set +e; WP_CONTROL_TRANSPORT_JSON="[\"$TMP/bin/wp-merged\"]" "$WP_CONTROL" "$@" < /dev/null > "$TMP/warm.out" 2> "$TMP/warm.err"; warm_status=$?; set -e; }
+cold_merged() { set +e; wp --user=agent "$@" < /dev/null > "$TMP/cold.out" 2>&1; cold_status=$?; : > "$TMP/cold.err"; set -e; }
+before=$(boots)
+merged option get blogname
+wait_boots $((before + 2))
+for args in "option get blogname" "option get nonexistent_option" "eval echo('out');fwrite(STDERR,'err');exit(2);"; do
+  # shellcheck disable=SC2086
+  { [ "${args#eval }" != "$args" ] && set -- eval "${args#eval }" || set -- $args; }
+  merged "$@"
+  [ "$(boots)" = $((before + 2)) ] || fail "a merged-stream call booted WordPress: $*"
+  cold_merged "$@"
+  same "$@"
+done
+step 'a transport that merges stderr into stdout is served warm with identical output'
+
 # A boot that prints anything is never served warm, and the worker is not rebooted per call.
 before=$(boots)
 mkdir -p "$SITE/wp-content/mu-plugins"

@@ -109,7 +109,8 @@ echo $wp_control_batch['nonce'] . ' failed=' . $wp_control_failed . "\n";
 # Runs inside `wp eval` as a warm worker: WordPress boots once, then each request read from stdin
 # (one JSON line: nonce and argv) runs in a forked child that owns the real stdout and stderr, so
 # exit codes, fatals and shutdown hooks behave as in a cold `wp`. After the child, the worker writes
-# `<nonce> <status>` to stdout and to stderr: `exit=<code>`, `signal=<number>`, `stale` (code or
+# `<nonce>-err <status>` to stderr, then `<nonce> <status>` to stdout (a transport that merges stderr
+# into stdout carries both, in that order, on stdout): `exit=<code>`, `signal=<number>`, `stale` (code or
 # autoloaded options changed since boot) or `ineligible` (the argv needs a cold boot). It exits after
 # `stale` or `signal=`, and kills the running child and exits when stdin becomes readable mid-request
 # (the daemon cancelled). A host that cannot fork, or an object cache that cannot drop its runtime
@@ -153,8 +154,8 @@ $wp_control_baseline = $wp_control_fingerprint();
 if ( null === $wp_control_baseline ) {
 	exit( 0 );
 }
+fwrite( STDERR, "wp-control-worker ready stderr\n" );
 fwrite( STDOUT, "wp-control-worker ready\n" );
-fwrite( STDERR, "wp-control-worker ready\n" );
 while ( false !== ( $wp_control_line = fgets( STDIN ) ) ) {
 	$wp_control_request = json_decode( $wp_control_line, true );
 	$wp_control_argv    = $wp_control_request['argv'];
@@ -216,14 +217,15 @@ while ( false !== ( $wp_control_line = fgets( STDIN ) ) ) {
 			fclose( $wp_control_pair[0] );
 		}
 	}
+	fwrite( STDERR, $wp_control_request['nonce'] . '-err ' . $wp_control_status . "\n" );
 	fwrite( STDOUT, $wp_control_request['nonce'] . ' ' . $wp_control_status . "\n" );
-	fwrite( STDERR, $wp_control_request['nonce'] . ' ' . $wp_control_status . "\n" );
 	if ( 'ineligible' !== $wp_control_status && 0 !== strpos( $wp_control_status, 'exit=' ) ) {
 		exit( 0 );
 	}
 }
 """
 WORKER_READY = b"wp-control-worker ready\n"
+WORKER_READY_STDERR = b"wp-control-worker ready stderr\n"
 DAEMON_FLAG = "--worker-daemon"
 
 BATCH_HELP = __doc__
@@ -308,14 +310,20 @@ def socket_path(command: list) -> str:
 
 
 def at_socket(sock: socket.socket, method: str, path: str) -> None:
-    """Bind or connect from the socket's directory: socket paths are limited to about 100 bytes."""
-    cwd = os.open(".", os.O_RDONLY)
+    """Bind or connect, from the socket's directory when the path is too long for a socket address.
+
+    The working directory is restored by path, which needs no read permission on it; the worker runs
+    commands from it, so relative paths resolve as they do cold.
+    """
+    if len(os.fsencode(path)) < 100:
+        getattr(sock, method)(path)
+        return
+    cwd = os.getcwd()
     try:
         os.chdir(os.path.dirname(path))
         getattr(sock, method)(os.path.basename(path))
     finally:
-        os.fchdir(cwd)
-        os.close(cwd)
+        os.chdir(cwd)
 
 
 def stdin_is_dev_null() -> bool:
@@ -396,26 +404,39 @@ def start_daemon(path: str, command: list) -> None:
 
 
 class MarkedStream:
-    """Passes a worker stream through until `<nonce> <status>\\n`, holding back only a possible marker prefix."""
+    """Passes a worker stream through until `<marker> <status>\\n`, dropping `<skip> <status>\\n` lines on the way.
 
-    def __init__(self, nonce: str):
-        self.marker = nonce.encode("ascii") + b" "
+    It holds back only a possible marker prefix. The marker is the last thing the worker writes for a
+    request, so nothing follows it.
+    """
+
+    def __init__(self, marker: str, skip: str = ""):
+        self.marker = marker.encode("ascii") + b" "
+        self.markers = [self.marker] + ([skip.encode("ascii") + b" "] if skip else [])
+        self.longest = max(len(m) for m in self.markers)
         self.pending = b""
         self.status = None
 
     def feed(self, data: bytes) -> bytes:
         self.pending += data
-        at = self.pending.find(self.marker)
-        if at < 0:
-            cut = max(0, len(self.pending) - len(self.marker) + 1)
-            out, self.pending = self.pending[:cut], self.pending[cut:]
-            return out
-        out, self.pending = self.pending[:at], self.pending[at:]
-        end = self.pending.find(b"\n")
-        if end >= 0:
-            self.status = self.pending[len(self.marker):end].decode("ascii", "replace")
-            self.pending = b""
-        return out
+        out = b""
+        while True:
+            hits = [(self.pending.find(m), m) for m in self.markers]
+            hits = [hit for hit in hits if hit[0] >= 0]
+            if not hits:
+                cut = max(0, len(self.pending) - self.longest + 1)
+                out, self.pending = out + self.pending[:cut], self.pending[cut:]
+                return out
+            at, marker = min(hits)
+            out, self.pending = out + self.pending[:at], self.pending[at:]
+            end = self.pending.find(b"\n")
+            if end < 0:
+                return out
+            if marker is self.marker:
+                self.status = self.pending[len(marker):end].decode("ascii", "replace")
+                self.pending = b""
+                return out
+            self.pending = self.pending[end + 1:]
 
 
 class Worker:
@@ -428,14 +449,21 @@ class Worker:
         self.started = time.monotonic()
         self.boot = {self.process.stdout.fileno(): b"", self.process.stderr.fileno(): b""}
         self.ready = False
+        self.merged = False
 
     def boot_state(self):
-        """True when both streams carried exactly the ready line, False on any other output or exit, None while booting."""
-        if any(len(data) > len(WORKER_READY) or not WORKER_READY.startswith(data) for data in self.boot.values()):
-            return False
-        if all(data == WORKER_READY for data in self.boot.values()):
-            self.ready = True
+        """True once the ready lines arrived and nothing else, False on any other output or exit, None while booting.
+
+        The stderr ready line arrives on stdout, ahead of the stdout one, when the transport merges stderr
+        into stdout; requests then expect both end markers on stdout.
+        """
+        out, err = self.boot[self.process.stdout.fileno()], self.boot[self.process.stderr.fileno()]
+        separate, merged = (out, err) == (WORKER_READY, WORKER_READY_STDERR), (out, err) == (WORKER_READY_STDERR + WORKER_READY, b"")
+        if separate or merged:
+            self.ready, self.merged = True, merged
             return True
+        if not WORKER_READY_STDERR.startswith(err) or not (WORKER_READY.startswith(out) or (WORKER_READY_STDERR + WORKER_READY).startswith(out)):
+            return False
         return None
 
     def retire(self) -> None:
@@ -533,7 +561,8 @@ class Daemon:
             selector.register(self.server, selectors.EVENT_READ)
             selector.register(conn, selectors.EVENT_READ)
             for fd in worker.boot:
-                selector.register(fd, selectors.EVENT_READ)
+                if not (worker.merged and fd == worker.process.stderr.fileno()):
+                    selector.register(fd, selectors.EVENT_READ)
             # A call that arrives while the worker boots waits for it (a cold call would boot too).
             # Any output besides the ready line means a boot a cold call would print, so no worker.
             deadline = time.monotonic() + 30
@@ -547,6 +576,10 @@ class Daemon:
                     return cold
                 for fd in events:
                     data = os.read(fd, 65536)
+                    if not data and fd == worker.process.stderr.fileno():
+                        # A transport that merges stderr into stdout may close its stderr.
+                        selector.unregister(fd)
+                        continue
                     worker.boot[fd] += data if data else b"\0"
                 if worker.boot_state() is False:
                     worker.retire()
@@ -560,7 +593,12 @@ class Daemon:
             except OSError:
                 self.replace()
                 return cold
-            streams = {worker.process.stdout.fileno(): (MarkedStream(nonce), b"o"), worker.process.stderr.fileno(): (MarkedStream(nonce), b"e")}
+            if worker.merged:
+                if worker.process.stderr.fileno() in selector.get_map():
+                    selector.unregister(worker.process.stderr.fileno())
+                streams = {worker.process.stdout.fileno(): (MarkedStream(nonce, nonce + "-err"), b"o")}
+            else:
+                streams = {worker.process.stdout.fileno(): (MarkedStream(nonce), b"o"), worker.process.stderr.fileno(): (MarkedStream(nonce + "-err"), b"e")}
             while any(stream.status is None for stream, _ in streams.values()):
                 for fd in self.watch(selector, conn):
                     stream, kind = streams[fd]
