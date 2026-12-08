@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.27.0] - 2026-12-08
+
+### Added
+- restart the warm worker right after a command that changes the site
+
 ## [3.26.0] - 2026-12-08
 
 ### Added
