@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.27.3] - 2026-12-08
+
+### Fixed
+- surface homeboy upgrade output when the pin converge fails
+
 ## [3.27.2] - 2026-12-08
 
 ### Changed
