@@ -375,6 +375,28 @@ failing command does not stop the batch, which then exits 1. The commands share
 one PHP process, so commands that need a fresh process or their own stdin do
 not belong in a batch.
 
+Plain `wp-control` calls are served by a warm WordPress worker when they can
+be. The first call starts a daemon owned by the agent's user (socket in
+`$XDG_RUNTIME_DIR`, else `~/.cache/wp-coding-agents/wp-control/`, one per
+transport, site and working directory) and runs cold; the daemon boots
+WordPress once through the transport (`wp eval`) and runs each later call in a
+forked child, so output and exit codes match a cold `wp`. Only calls with stdin
+on `/dev/null`, no terminal on stdout or stderr, and no global WP-CLI flag
+(`--url`, `--skip-plugins`, `--user`, …) use it, one at a time; a call that
+arrives while another is running, `--batch`, `WP_CONTROL_WORKER=0`, and every
+worker problem run cold as before. The worker restarts when an included file,
+the plugin, mu-plugin or theme directories, or any autoloaded option changes,
+after a command dies by a signal or its client disconnects, and after
+`WP_CONTROL_WORKER_MAX_AGE` seconds (default 600). The daemon exits after
+`WP_CONTROL_WORKER_IDLE` seconds without calls (default 600). A site whose boot
+prints anything, a host without `pcntl`/`posix`, or a persistent object cache
+without `flush_runtime` is always served cold. Known limits: state a plugin
+reads at boot from somewhere other than code or autoloaded options can be up to
+the maximum age stale; `WP_CLI::get_runner()` describes the worker's `eval`
+call; and the `STDIN` constant is closed in the child, so a command that
+prompts without `--yes` or reads a value from `STDIN` fails instead of reading
+end-of-file.
+
 External setup also installs `.wp-coding-agents/bin/inbound-event-connector`.
 It continuously polls the durable inbound queue through `wp-control`, delivers
 supported events locally, and acknowledges only after a successful local HTTP
