@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.26.0] - 2026-12-08
+
+### Added
+- track Data Machine and Intelligence through a release lock and core update hooks
+
 ## [3.25.6] - 2026-12-08
 
 ### Changed
