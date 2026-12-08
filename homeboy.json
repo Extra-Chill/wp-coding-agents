@@ -59,6 +59,37 @@
       "policy": {
         "breaking": "commit-markers"
       }
+    },
+    {
+      "upstream": "data-machine",
+      "downstream": "wp-coding-agents",
+      "package": "data-machine",
+      "source": {
+        "repo": "https://github.com/Extra-Chill/data-machine.git",
+        "prefix": "data-machine"
+      },
+      "lock": {
+        "kind": "version-file",
+        "path": "carried-plugins/wp-coding-agents-integration/locks/data-machine-version"
+      },
+      "policy": {
+        "breaking": "commit-markers"
+      }
+    },
+    {
+      "upstream": "intelligence",
+      "downstream": "wp-coding-agents",
+      "package": "intelligence",
+      "source": {
+        "github_release": "Automattic/intelligence"
+      },
+      "lock": {
+        "kind": "version-file",
+        "path": "carried-plugins/wp-coding-agents-integration/locks/intelligence-version"
+      },
+      "policy": {
+        "breaking": "commit-markers"
+      }
     }
   ],
   "scripts": {

@@ -749,11 +749,11 @@ update_data_machine_plugins() {
 }
 
 _reconcile_data_machine_plugin() {
-  plugin_update_execute data-machine update_plugin_from_release_zip data-machine Extra-Chill/data-machine data-machine.zip data-machine
+  plugin_update_execute data-machine update_plugin_from_release_zip data-machine
 }
 
 _reconcile_intelligence_plugin() {
-  plugin_update_execute intelligence update_plugin_from_release_zip intelligence Automattic/intelligence intelligence.zip intelligence
+  plugin_update_execute intelligence update_plugin_from_release_zip intelligence
 }
 
 _reconcile_wp_codebox_plugin() {

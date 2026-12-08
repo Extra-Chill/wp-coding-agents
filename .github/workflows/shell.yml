@@ -159,6 +159,14 @@ jobs:
       - name: Run tests/runtime-sessions.sh
         run: bash tests/runtime-sessions.sh
 
+  plugin-updates:
+    name: locked plugin updates on a real WordPress
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run tests/plugin-updates.sh
+        run: bash tests/plugin-updates.sh
+
   wp-control-batch:
     name: wp-control --batch on a real WordPress
     runs-on: ubuntu-latest

@@ -9,6 +9,7 @@
  * Author: Extra Chill
  * License: GPL-2.0-or-later
  * License URI: https://spdx.org/licenses/GPL-2.0-or-later.html
+ * Update URI: https://github.com/Extra-Chill/wp-coding-agents
  * Text Domain: wp-coding-agents-integration
  *
  * @package WpCodingAgents\Integration
@@ -23,6 +24,7 @@ if (!defined('ABSPATH')) {
 }
 
 require_once __DIR__ . '/src/HostCapabilities.php';
+require_once __DIR__ . '/src/PluginUpdates.php';
 
 /**
  * Declare child-process support only after the installed host probe succeeds.
@@ -57,3 +59,5 @@ add_filter('wp_coding_agents_host_can_execute_processes', __NAMESPACE__ . '\\pro
 add_filter('wp_coding_agents_host_has_writable_process_workspace', __NAMESPACE__ . '\\provide_writable_process_workspace_capability');
 add_filter('intelligence_host_has_shell', __NAMESPACE__ . '\\provide_intelligence_shell_capability');
 add_filter('intelligence_host_has_writable_content_directory', __NAMESPACE__ . '\\provide_intelligence_writable_content_capability');
+
+PluginUpdates::register();

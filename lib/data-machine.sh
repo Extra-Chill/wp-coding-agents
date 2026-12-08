@@ -59,17 +59,17 @@ upgrade_data_machine_plugins() {
     return
   fi
 
-  log "Phase 2: Updating Data Machine plugins to latest tagged releases..."
+  log "Phase 2: Updating Data Machine plugins to their locked releases..."
   local status=0
   if [ "${PLUGINS_ONLY:-false}" = true ] && [ ! -d "$SITE_PATH/wp-content/plugins/data-machine" ]; then
     log "[data-machine] terminal=skipped reason=not-installed"
   else
-    plugin_update_execute data-machine update_plugin_from_release_zip data-machine Extra-Chill/data-machine data-machine.zip data-machine || status=$PLUGIN_UPDATE_EXIT_PARTIAL
+    plugin_update_execute data-machine update_plugin_from_release_zip data-machine || status=$PLUGIN_UPDATE_EXIT_PARTIAL
   fi
   if [ "${PLUGINS_ONLY:-false}" = true ] && [ ! -d "$SITE_PATH/wp-content/plugins/intelligence" ]; then
     log "[intelligence] terminal=skipped reason=not-installed"
   else
-    plugin_update_execute intelligence update_plugin_from_release_zip "${INTELLIGENCE_RELEASE_ARGS[@]}" || status=$PLUGIN_UPDATE_EXIT_PARTIAL
+    plugin_update_execute intelligence update_plugin_from_release_zip intelligence || status=$PLUGIN_UPDATE_EXIT_PARTIAL
   fi
 
   return "$status"

@@ -20,3 +20,7 @@ node_modules/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Built integration plugin zip and its generated lock (scripts/package-integration-plugin.sh)
+dist/
+carried-plugins/wp-coding-agents-integration/locks/plugins.json
