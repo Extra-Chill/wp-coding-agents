@@ -156,18 +156,22 @@ install_plugin_dependencies() {
 
 # Resolve component and legacy releases across every API page. Do not use
 # /latest: sibling components in a monorepo share the release list.
+github_api_get() {
+  local token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+  if command -v gh >/dev/null 2>&1; then
+    gh api "$1"
+    return
+  fi
+  local headers=(-H 'Accept: application/vnd.github+json')
+  [ -z "$token" ] || headers+=(-H "Authorization: Bearer $token")
+  curl --fail --silent --show-error --connect-timeout 10 --max-time 60 \
+    "${headers[@]}" "https://api.github.com/$1"
+}
+
 plugin_release_zip_resolve() {
   local repo="$1" asset="$2" prefix="$3" page=1 response releases='[]'
-  local token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
   while :; do
-    if command -v gh >/dev/null 2>&1; then
-      response=$(gh api "repos/$repo/releases?per_page=100&page=$page") || return $?
-    else
-      local headers=(-H 'Accept: application/vnd.github+json')
-      [ -z "$token" ] || headers+=(-H "Authorization: Bearer $token")
-      response=$(curl --fail --silent --show-error --connect-timeout 10 --max-time 60 \
-        "${headers[@]}" "https://api.github.com/repos/$repo/releases?per_page=100&page=$page") || return $?
-    fi
+    response=$(github_api_get "repos/$repo/releases?per_page=100&page=$page") || return $?
     jq -e 'type == "array"' >/dev/null <<<"$response" || return 1
     [ "$(jq length <<<"$response")" -ne 0 ] || break
     releases=$(jq -cn --argjson old "$releases" --argjson new "$response" '$old + $new') || return 1
@@ -185,6 +189,82 @@ plugin_release_zip_resolve() {
     | sort_by(.key) | last
     | select(.url != null and .url != "")
     | [.version, .tag, .url] | @tsv' <<<"$releases"
+}
+
+# Managed plugins pinned by version files under the integration plugin's
+# locks/ directory; homeboy.json's dependency_stack keeps those files current.
+# Fields: slug, GitHub repo, release asset, release tag prefix.
+WP_CODING_AGENTS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PLUGIN_LOCK_DIR="${PLUGIN_LOCK_DIR:-$WP_CODING_AGENTS_ROOT/carried-plugins/wp-coding-agents-integration/locks}"
+PLUGIN_LOCK_MANIFEST=(
+  "data-machine Extra-Chill/data-machine data-machine.zip data-machine-v"
+  "intelligence Automattic/intelligence intelligence.zip v"
+)
+
+# Print "version<TAB>tag<TAB>zip URL<TAB>sha256<TAB>repo" for a locked plugin.
+# The SHA-256 is the GitHub release asset's digest for the locked tag.
+plugin_lock_resolve() {
+  local slug="$1" entry name repo asset prefix version response
+  for entry in "${PLUGIN_LOCK_MANIFEST[@]}"; do
+    read -r name repo asset prefix <<<"$entry"
+    [ "$name" = "$slug" ] && break
+    name=''
+  done
+  [ -n "$name" ] || { warn "Plugin $slug has no release lock"; return 1; }
+  version=$(tr -d '[:space:]' < "$PLUGIN_LOCK_DIR/$slug-version") || return 1
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { warn "Invalid $slug lock version: $version"; return 1; }
+  response=$(github_api_get "repos/$repo/releases/tags/$prefix$version") || return $?
+  jq -er --arg version "$version" --arg tag "$prefix$version" --arg asset "$asset" --arg repo "$repo" '
+    [.assets[] | select(.name == $asset)][0]
+    | select(.browser_download_url != null and ((.digest // "") | test("^sha256:[0-9a-f]{64}$")))
+    | [$version, $tag, .browser_download_url, (.digest | ltrimstr("sha256:")), $repo] | @tsv' <<<"$response"
+}
+
+# Write the lock JSON the integration plugin reads, keyed by Update URI.
+plugin_lock_write_json() {
+  local dest="$1" entry slug lock='{}' version tag url sha repo
+  for entry in "${PLUGIN_LOCK_MANIFEST[@]}"; do
+    slug="${entry%% *}"
+    IFS=$'\t' read -r version tag url sha repo < <(plugin_lock_resolve "$slug") || return 1
+    [ -n "$sha" ] || return 1
+    lock=$(jq -c --arg uri "https://github.com/$repo" --arg version "$version" --arg url "$url" --arg sha "$sha" \
+      '.[$uri] = {version: $version, package: $url, sha256: $sha}' <<<"$lock") || return 1
+  done
+  mkdir -p "$(dirname "$dest")"
+  jq . <<<"$lock" > "$dest"
+}
+
+# Finish an installed or packaged copy of the integration plugin: stamp this
+# checkout's version (its self-update compares against the latest release)
+# and write the lock JSON its updater reads.
+integration_plugin_finalize() {
+  local main="$1/wp-coding-agents-integration.php" version
+  version=$(tr -d '[:space:]' < "$WP_CODING_AGENTS_ROOT/VERSION") || return 1
+  sed "s/^ \* Version: .*/ * Version: $version/" "$main" > "$main.tmp" && mv "$main.tmp" "$main" || return 1
+  plugin_lock_write_json "$1/locks/plugins.json"
+}
+
+# Download a release zip and keep it only when its SHA-256 matches.
+plugin_lock_download() {
+  local url="$1" sha="$2" dest="$3" actual
+  curl --fail --silent --show-error --location --connect-timeout 10 --max-time 300 -o "$dest" "$url" || return $?
+  actual=$( (sha256sum "$dest" 2>/dev/null || shasum -a 256 "$dest") | awk '{print $1}')
+  if [ "$actual" != "$sha" ]; then
+    rm -f "$dest"
+    warn "Refusing $url: sha256 $actual does not match locked $sha"
+    return 1
+  fi
+  chmod 644 "$dest"
+}
+
+# Install the verified locked zip; the temp dir stays readable for WP-CLI users.
+plugin_lock_install() {
+  local url="$1" sha="$2" dir status=0
+  dir=$(mktemp -d) || return 1
+  chmod 755 "$dir"
+  plugin_lock_download "$url" "$sha" "$dir/${url##*/}" && wp_cmd plugin install "$dir/${url##*/}" --force || status=$?
+  rm -rf "$dir"
+  return "$status"
 }
 
 # Reads must still execute in dry-run, while all writes use wp_cmd/run_cmd.
@@ -235,8 +315,9 @@ install_plugin_from_release_zip() {
   fix_ownership "$plugin_dir"
 }
 
+# Upgrade a release-zip plugin to its locked release, verifying the zip's sha256.
 update_plugin_from_release_zip() {
-  local slug="$1" repo="$2" asset="$3" prefix="$4"
+  local slug="$1"
   local plugin_dir="$SITE_PATH/wp-content/plugins/$slug" migration=false
   if [ -e "$plugin_dir/.git" ]; then
     plugin_update_run_phase "$slug" working-tree-inspection git -C "$plugin_dir" status --porcelain || return $?
@@ -249,26 +330,26 @@ update_plugin_from_release_zip() {
     log "Plugin $slug is managed outside wp-coding-agents (not a git checkout or recorded release-zip install) — skipping"
     return 0
   fi
-  plugin_update_run_phase "$slug" release-discovery plugin_release_zip_resolve "$repo" "$asset" "$prefix" || return $?
-  local version tag url current='' newest
-  IFS=$'\t' read -r version tag url <<<"$PLUGIN_PHASE_OUTPUT"
+  plugin_update_run_phase "$slug" release-discovery plugin_lock_resolve "$slug" || return $?
+  local version tag url sha current='' newest
+  IFS=$'\t' read -r version tag url sha _ <<<"$PLUGIN_PHASE_OUTPUT"
   if [ -d "$plugin_dir" ]; then
     plugin_update_run_phase "$slug" installed-version plugin_release_installed_version "$slug" || return $?
     current="$PLUGIN_PHASE_OUTPUT"
     [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { warn "Cannot compare $slug version: $current"; return 1; }
     newest=$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -n 1)
     if [ "$newest" = "$current" ] && { [ "$migration" = false ] || [ "$version" != "$current" ]; }; then
-      log "Plugin $slug already current ($current); no newer release"
+      log "Plugin $slug already current ($current); locked release is $version"
       return 0
     fi
   fi
   if [ "$DRY_RUN" = true ]; then
-    log "[dry-run] Would install $slug $tag from $url --force (git migration=$migration)"
+    log "[dry-run] Would install $slug $tag from $url (sha256 $sha) --force (git migration=$migration)"
     return 0
   fi
   # WP-CLI replaces the plugin directory (including .git), not its database
   # records or activation option. Do not deactivate/uninstall during migration.
-  plugin_update_run_phase "$slug" release-install wp_cmd plugin install "$url" --force || return $?
+  plugin_update_run_phase "$slug" release-install plugin_lock_install "$url" "$sha" || return $?
   plugin_update_run_phase "$slug" ownership-record plugin_release_zip_record "$slug" || return $?
   UPDATED_ITEMS+=("$slug $tag")
   PLUGIN_UPDATE_MUTATED=true

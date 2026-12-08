@@ -16,9 +16,23 @@ PLUGIN_UPDATE_MUTATED=false
 mkdir -p "$tmp/bin"
 export RELEASE_FIXTURES="$ROOT/tests/fixtures/plugin-updates" API_CALLS="$tmp/api"
 # Stub the real API executable; exercise the actual bounded phase runner.
-printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$API_CALLS"' 'case "$*" in' '*Automattic/intelligence*page=1) /bin/cat "$RELEASE_FIXTURES/intelligence-releases.json" ;;' '*Automattic/intelligence*) echo "[]" ;;' '*page=1) /bin/cat "$RELEASE_FIXTURES/releases.json" ;;' '*page=2) if [ "${LEGACY_ONLY:-false}" = true ]; then echo "[]"; else /bin/cat "$RELEASE_FIXTURES/releases-page-2.json"; fi ;;' '*) echo "[]" ;;' 'esac' > "$tmp/bin/gh"
+printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$API_CALLS"' 'case "$*" in' '*/releases/tags/*) /bin/cat "$TAG_FIXTURES/${2##*/}.json" ;;' '*Automattic/intelligence*page=1) /bin/cat "$RELEASE_FIXTURES/intelligence-releases.json" ;;' '*Automattic/intelligence*) echo "[]" ;;' '*page=1) /bin/cat "$RELEASE_FIXTURES/releases.json" ;;' '*page=2) if [ "${LEGACY_ONLY:-false}" = true ]; then echo "[]"; else /bin/cat "$RELEASE_FIXTURES/releases-page-2.json"; fi ;;' '*) echo "[]" ;;' 'esac' > "$tmp/bin/gh"
 chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH"
+# Upgrades install the locked release: version files plus the release asset
+# digest for that tag, served here as file:// zips.
+export TAG_FIXTURES="$tmp/tags"
+PLUGIN_LOCK_DIR="$tmp/locks"
+mkdir -p "$TAG_FIXTURES" "$PLUGIN_LOCK_DIR"
+echo 0.201.0 > "$PLUGIN_LOCK_DIR/data-machine-version"
+echo 1.0.1 > "$PLUGIN_LOCK_DIR/intelligence-version"
+lock_release() { # tag asset [digest]
+  printf 'zip %s\n' "$1" > "$tmp/$2"
+  local sha="${3:-$(sha256sum "$tmp/$2" | awk '{print $1}')}"
+  printf '{"tag_name":"%s","assets":[{"name":"%s","browser_download_url":"file://%s","digest":"sha256:%s"}]}\n' "$1" "$2" "$tmp/$2" "$sha" > "$TAG_FIXTURES/$1.json"
+}
+lock_release data-machine-v0.201.0 data-machine.zip
+lock_release v1.0.1 intelligence.zip
 log() { echo "$*"; }
 warn() { echo "$*" >&2; }
 wp_cmd() {
@@ -33,7 +47,7 @@ wp_cmd() {
     [ "$DRY_RUN" = true ] || { rm -rf "$SITE_PATH/wp-content/plugins/${plugin_slug:-data-machine}"; mkdir -p "$SITE_PATH/wp-content/plugins/${plugin_slug:-data-machine}"; }
   fi
 }
-update() { update_plugin_from_release_zip data-machine Extra-Chill/data-machine data-machine.zip data-machine; }
+update() { update_plugin_from_release_zip data-machine; }
 assert_contains() { grep -Fq -- "$2" "$1" || { echo "Missing: $2" >&2; exit 1; }; }
 
 install_plugin_from_release_zip data-machine Extra-Chill/data-machine data-machine.zip data-machine
@@ -48,8 +62,20 @@ installed=0.200.1
 update
 [ "$PLUGIN_UPDATE_MUTATED" = true ]
 [ "${UPDATED_ITEMS[0]}" = 'data-machine data-machine-v0.201.0' ]
-assert_contains "$tmp/wp" 'plugin install'
-echo 'PASS zip upgrade'
+assert_contains "$tmp/wp" '/data-machine.zip --force'
+assert_contains "$tmp/api" 'repos/Extra-Chill/data-machine/releases/tags/data-machine-v0.201.0'
+echo 'PASS zip upgrade to the locked release'
+
+# A zip whose SHA-256 differs from the locked digest is never installed.
+lock_release data-machine-v0.201.0 data-machine.zip "$(printf '0%.0s' $(seq 64))"
+: > "$tmp/wp"
+PLUGIN_UPDATE_MUTATED=false
+if update > "$tmp/wrong-sha" 2>&1; then echo 'wrong sha update succeeded' >&2; exit 1; fi
+! grep -q 'plugin install' "$tmp/wp"
+[ "$PLUGIN_UPDATE_MUTATED" = false ]
+assert_contains "$tmp/wrong-sha" 'does not match locked'
+lock_release data-machine-v0.201.0 data-machine.zip
+echo 'PASS wrong sha256 refused'
 
 : > "$tmp/wp"
 PLUGIN_UPDATE_MUTATED=false
@@ -81,7 +107,7 @@ DRY_RUN=true
 : > "$tmp/wp"
 update > "$tmp/dry"
 assert_contains "$tmp/dry" '[dry-run] Would install'
-assert_contains "$tmp/dry" 'https://example.test/data-machine.zip'
+assert_contains "$tmp/dry" "file://$tmp/data-machine.zip (sha256 "
 ! grep -q 'plugin install' "$tmp/wp"
 DRY_RUN=false
 
@@ -133,16 +159,16 @@ PLUGINS_ONLY=true
 plugin_update_execute() { shift; "$@"; }
 upgrade_data_machine_plugins > "$tmp/intelligence-upgrade"
 ! grep -q 'plugin install' "$tmp/wp"
-assert_contains "$tmp/intelligence-upgrade" 'Plugin intelligence already current (1.0.1)'
+assert_contains "$tmp/intelligence-upgrade" 'Plugin intelligence already current (1.0.1); locked release is 1.0.1'
 echo 'PASS Intelligence setup re-run and upgrade idempotent'
 
 installed=1.0.0
 : > "$tmp/wp"
 upgrade_data_machine_plugins > /dev/null
-assert_contains "$tmp/wp" 'plugin install https://example.test/intelligence.zip --force'
+assert_contains "$tmp/wp" '/intelligence.zip --force'
 [ "${UPDATED_ITEMS[0]}" = 'intelligence v1.0.1' ]
 [ "$PLUGIN_UPDATE_MUTATED" = true ]
-echo 'PASS Intelligence upgrade to latest release'
+echo 'PASS Intelligence upgrade to the locked release'
 unset -f plugin_update_execute
 PLUGINS_ONLY=false
 plugin_slug=data-machine

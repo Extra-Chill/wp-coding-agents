@@ -70,6 +70,12 @@ sync_carried_plugins() {
 
     mkdir -p "$target_dir"
     rsync -a --no-perms --no-owner --no-group --omit-dir-times --delete "$source_dir/" "$target_dir/"
+    # A checkout carries only the lock's version files; finish the copy the
+    # way packaging does (version stamp plus resolved zip SHA-256s).
+    if [ "$slug" = wp-coding-agents-integration ]; then
+      integration_plugin_finalize "$target_dir" || \
+        warn "Could not resolve the managed plugin lock; on-site Data Machine/Intelligence updates stay off until the next sync"
+    fi
     activate_plugin "$slug"
     fix_ownership "$target_dir"
 
