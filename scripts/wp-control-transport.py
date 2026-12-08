@@ -112,7 +112,8 @@ echo $wp_control_batch['nonce'] . ' failed=' . $wp_control_failed . "\n";
 # `<nonce>-err <status>` to stderr, then `<nonce> <status>` to stdout (a transport that merges stderr
 # into stdout carries both, in that order, on stdout): `exit=<code>`, `signal=<number>`, `stale` (code or
 # autoloaded options changed since boot) or `ineligible` (the argv needs a cold boot). It exits after
-# `stale` or `signal=`, and kills the running child and exits when stdin becomes readable mid-request
+# `stale` or `signal=`, and after an `exit=` whose command changed the fingerprint, so the daemon boots
+# the replacement before the next call instead of running that call cold. It kills the running child and exits when stdin becomes readable mid-request
 # (the daemon cancelled). A host that cannot fork, or an object cache that cannot drop its runtime
 # copy, ends the program before the ready line, which the daemon reads as "no worker".
 WORKER_PROGRAM = r"""
@@ -219,7 +220,8 @@ while ( false !== ( $wp_control_line = fgets( STDIN ) ) ) {
 	}
 	fwrite( STDERR, $wp_control_request['nonce'] . '-err ' . $wp_control_status . "\n" );
 	fwrite( STDOUT, $wp_control_request['nonce'] . ' ' . $wp_control_status . "\n" );
-	if ( 'ineligible' !== $wp_control_status && 0 !== strpos( $wp_control_status, 'exit=' ) ) {
+	if ( 'ineligible' !== $wp_control_status
+		&& ( 0 !== strpos( $wp_control_status, 'exit=' ) || $wp_control_fingerprint() !== $wp_control_baseline ) ) {
 		exit( 0 );
 	}
 }
@@ -497,14 +499,22 @@ class Daemon:
 
     def run(self) -> None:
         last = time.monotonic()
-        with selectors.DefaultSelector() as selector:
-            selector.register(self.server, selectors.EVENT_READ)
-            while True:
-                now = time.monotonic()
-                if now - last >= self.idle or (self.broken_at is not None and now - self.broken_at >= self.max_age):
-                    return
-                if not selector.select(self.idle - (now - last)):
-                    continue
+        while True:
+            now = time.monotonic()
+            if now - last >= self.idle or (self.broken_at is not None and now - self.broken_at >= self.max_age):
+                return
+            # Between requests a ready worker writes nothing; it closes its output when it exits after a
+            # command that changed the site, and the replacement then boots before the next call.
+            watched = self.worker.process.stdout if self.worker.ready and self.broken_at is None else None
+            with selectors.DefaultSelector() as selector:
+                selector.register(self.server, selectors.EVENT_READ)
+                if watched:
+                    selector.register(watched, selectors.EVENT_READ)
+                events = [key.fileobj for key, _ in selector.select(self.idle - (now - last))]
+            if watched in events:
+                os.read(watched.fileno(), 65536)
+                self.replace()
+            if self.server in events:
                 conn, _ = self.server.accept()
                 with conn:
                     self.serve(conn)
