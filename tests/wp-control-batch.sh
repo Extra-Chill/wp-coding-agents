@@ -137,7 +137,7 @@ printf 'option get blogname\n' | WORDPRESS_PATH="$TMP/missing" "$WP_CONTROL" --b
 status=$?
 set -e
 [ "$status" -ne 0 ] && ! grep -q '^== wp ' "$TMP/out" || fail_with_output "boot failure exited $status"
-[ "$("$WP_CONTROL" option get blogname)" = 'two words' ]
+[ "$(WP_CONTROL_WORKER=0 "$WP_CONTROL" option get blogname)" = 'two words' ]
 "$WP_CONTROL" --batch --help | grep -Fq 'relies on a'
 step 'boot failure is not reported as a batch; plain wp-control is unchanged'
 

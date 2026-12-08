@@ -1,0 +1,262 @@
+#!/bin/bash
+# End-to-end: plain `wp-control` calls are served by a warm WordPress worker against a
+# real SQLite-backed WordPress, with the WP-CLI phar as the external control transport.
+# Every warm call is compared byte for byte (stdout, stderr, exit code) with cold `wp`.
+#
+# Inputs default to downloads and can be pointed at local copies for offline runs:
+#   WP_CLI_PHAR, SQLITE_INTEGRATION_DIR.
+set -eu
+SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'pkill -f -- "$TMP/" 2>/dev/null || true; rm -rf "$TMP"' EXIT
+SITE="$TMP/site"
+mkdir -p "$SITE" "$TMP/bin"
+
+if [ -z "${WP_CLI_PHAR:-}" ]; then
+  WP_CLI_PHAR="$TMP/wp-cli.phar"
+  curl -fsSL -o "$WP_CLI_PHAR" https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
+fi
+if [ -z "${SQLITE_INTEGRATION_DIR:-}" ]; then
+  curl -fsSL -o "$TMP/sqlite.zip" https://downloads.wordpress.org/plugin/sqlite-database-integration.zip
+  (cd "$TMP" && unzip -q sqlite.zip)
+  SQLITE_INTEGRATION_DIR="$TMP/sqlite-database-integration"
+fi
+
+wp() { php -d memory_limit=512M "$WP_CLI_PHAR" --path="$SITE" "$@"; }
+step() { printf 'ok   %s\n' "$1"; }
+
+wp core download --quiet >/dev/null 2>&1 || wp core download --quiet
+cp -R "$SQLITE_INTEGRATION_DIR" "$SITE/wp-content/plugins/sqlite-database-integration"
+cp "$SITE/wp-content/plugins/sqlite-database-integration/db.copy" "$SITE/wp-content/db.php"
+wp config create --dbname=wp --dbuser=wp --dbpass=wp --skip-check --quiet
+wp core install --url=http://wp-control-worker.test --title=Original --admin_user=agent --admin_password=agent --admin_email=agent@example.test --skip-email --quiet
+
+# A plugin that adds a command, dated in the past so an edit always changes its mtime.
+PLUGIN="$SITE/wp-content/plugins/wpc-hello.php"
+write_plugin() {
+  cat > "$PLUGIN" <<PHP
+<?php
+/* Plugin Name: wpc-hello */
+if ( defined( 'WP_CLI' ) ) {
+	WP_CLI::add_command( 'wpc-hello', function () { WP_CLI::line( 'hello $1' ); } );
+}
+PHP
+}
+write_plugin v1
+touch -d '2 hours ago' "$PLUGIN" "$SITE/wp-content/plugins"
+# Let the first boots finish their one-time writes (cron events, update transients), which would
+# otherwise make the worker's first requests stale.
+for _ in 1 2; do wp plugin list > /dev/null; wp post list --post_type=page --format=count > /dev/null; done
+
+# The transport is `php <phar>`; a `php` wrapper counts each WordPress boot (cold calls and workers).
+REAL_PHP="$(command -v php)"
+CALLS="$TMP/calls"
+: > "$CALLS"
+cat > "$TMP/bin/php" <<SH
+#!/bin/bash
+echo call >> "$CALLS"
+exec "$REAL_PHP" -d memory_limit=512M "\$@"
+SH
+chmod +x "$TMP/bin/php"
+
+# Install wp-control the way an external runtime gets it.
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/common.sh"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/wordpress.sh"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/external-wordpress.sh"
+log() { :; }
+error() { printf '%s\n' "$*" >&2; exit 1; }
+DRY_RUN=false
+EXTERNAL_WORDPRESS=true
+RUNTIME_PROJECT_ROOT="$TMP/project"
+SITE_PATH="$RUNTIME_PROJECT_ROOT"
+WORDPRESS_PATH="$SITE"
+WORDPRESS_USER=agent
+export WP_CONTROL_TRANSPORT_JSON="[\"$TMP/bin/php\",\"$WP_CLI_PHAR\"]"
+external_wordpress_prepare_transport
+WP_CONTROL="$RUNTIME_PROJECT_ROOT/.wp-coding-agents/bin/wp-control"
+[ -x "$WP_CONTROL" ]
+export XDG_RUNTIME_DIR="$TMP/run"
+mkdir -m 0700 "$XDG_RUNTIME_DIR"
+unset WP_CONTROL_WORKER
+
+boots() { echo $(( $(wc -l < "$CALLS") )); }
+fail() { echo "FAIL: $1"; for f in warm.out warm.err cold.out cold.err; do [ -f "$TMP/$f" ] && { echo "--- $f"; cat "$TMP/$f"; echo; }; done; exit 1; }
+# Waits for the boot count to reach $1 (a worker restart happens in the background).
+wait_boots() {
+  local i
+  for i in $(seq 150); do
+    [ "$(boots)" -ge "$1" ] && break
+    sleep 0.1
+  done
+  [ "$(boots)" = "$1" ] || fail "expected $1 boots, saw $(boots)"
+}
+# Runs wp-control the way an agent's shell tool does (stdin on /dev/null, output to files).
+warm() { set +e; "$WP_CONTROL" "$@" < /dev/null > "$TMP/warm.out" 2> "$TMP/warm.err"; warm_status=$?; set -e; }
+# Runs cold `wp` with the same global args, outside the boot count.
+cold() { set +e; wp --user=agent "$@" < /dev/null > "$TMP/cold.out" 2> "$TMP/cold.err"; cold_status=$?; set -e; }
+same() {
+  cmp -s "$TMP/warm.out" "$TMP/cold.out" || fail "stdout differs from cold wp for: $*"
+  cmp -s "$TMP/warm.err" "$TMP/cold.err" || fail "stderr differs from cold wp for: $*"
+  [ "$warm_status" = "$cold_status" ] || fail "exit $warm_status differs from cold wp's $cold_status for: $*"
+}
+# A read command: warm, then cold, compared byte for byte; the warm call must not boot.
+warm_read() {
+  local before
+  before=$(boots)
+  warm "$@"
+  [ "$(boots)" = "$before" ] || fail "warm call booted WordPress: $*"
+  cold "$@"
+  same "$@"
+}
+
+# The first call runs cold and starts the daemon, whose worker boots once in the background.
+warm option get blogname
+[ "$(cat "$TMP/warm.out")" = Original ] || fail 'first call did not read the title'
+wait_boots 2
+step 'the first call runs cold and starts one worker'
+
+# Repeated calls boot WordPress once, with output and exit codes identical to cold wp.
+for _ in 1 2 3; do warm_read option get blogname; done
+warm_read plugin list --format=csv
+warm_read post list --post_type=page --format=count
+warm_read option get nonexistent_option
+[ "$warm_status" = 1 ] || fail "missing option exited $warm_status"
+step 'repeated calls boot once and match cold wp byte for byte'
+
+# A failing command keeps its exit code; output without a trailing newline stays exact.
+warm_read post get 999999
+[ "$warm_status" = 1 ] && grep -Fq 'Could not find the post with ID 999999' "$TMP/warm.err" || fail 'failing command'
+warm_read eval 'exit( 3 );'
+[ "$warm_status" = 3 ] || fail "eval exit(3) exited $warm_status"
+warm_read eval 'echo "no newline"; fwrite( STDERR, "err without newline" );'
+printf 'no newline' | cmp -s - "$TMP/warm.out" || fail 'stdout without a trailing newline changed'
+printf 'err without newline' | cmp -s - "$TMP/warm.err" || fail 'stderr without a trailing newline changed'
+warm_read eval 'var_dump( stream_get_contents( fopen( "php://stdin", "r" ) ) );'
+grep -Fxq 'string(0) ""' "$TMP/warm.out" || fail 'the command could read something on stdin'
+warm_read option get
+step 'a failing command keeps its exit code; output without a trailing newline is exact; stdin reads empty'
+
+# option update, then option get: the write changes autoloaded options, so the next call runs
+# cold, sees the new value, and the worker restarts.
+before=$(boots)
+warm option update blogname Updated
+[ "$warm_status" = 0 ] && [ "$(cat "$TMP/warm.out")" = "Success: Updated 'blogname' option." ] || fail 'option update'
+[ "$(boots)" = "$before" ] || fail 'option update booted WordPress'
+warm option get blogname
+cold option get blogname
+same option get blogname
+[ "$(cat "$TMP/warm.out")" = Updated ] || fail 'option get after update did not read the new value'
+wait_boots $((before + 2))
+warm_read option get blogname
+step 'option update then option get reads the new value'
+
+# plugin activate, then that plugin's command: a fingerprint restart.
+before=$(boots)
+warm plugin activate wpc-hello
+[ "$warm_status" = 0 ] || fail 'plugin activate'
+[ "$(boots)" = "$before" ] || fail 'plugin activate booted WordPress'
+warm wpc-hello
+cold wpc-hello
+same wpc-hello
+[ "$(cat "$TMP/warm.out")" = 'hello v1' ] || fail 'the activated plugin command did not run'
+wait_boots $((before + 2))
+warm_read wpc-hello
+step 'plugin activate then its command restarts the worker'
+
+# An edited plugin file restarts the worker.
+before=$(boots)
+write_plugin v2
+warm wpc-hello
+cold wpc-hello
+same wpc-hello
+[ "$(cat "$TMP/warm.out")" = 'hello v2' ] || fail 'the edited plugin was not reloaded'
+wait_boots $((before + 2))
+warm_read wpc-hello
+step 'an edited plugin file restarts the worker'
+
+# A call made while another is running goes cold; the running call still completes warm.
+before=$(boots)
+"$WP_CONTROL" eval "touch( '$TMP/slow.started' ); sleep( 3 ); echo 'slow';" < /dev/null > "$TMP/slow.out" 2>&1 &
+slow=$!
+for _ in $(seq 100); do [ -f "$TMP/slow.started" ] && break; sleep 0.1; done
+[ -f "$TMP/slow.started" ] || fail 'the slow call never started'
+warm option get blogname
+cold option get blogname
+same option get blogname
+[ "$(boots)" = $((before + 1)) ] || fail 'the concurrent call did not run cold'
+wait "$slow" || fail 'the slow call failed'
+[ "$(cat "$TMP/slow.out")" = slow ] || fail 'the slow call output changed'
+[ "$(boots)" = $((before + 1)) ] || fail 'the slow call booted WordPress'
+warm_read option get blogname
+step 'a call made while another runs goes cold'
+
+# A killed client cancels its request: the command's process is killed and the worker retires.
+before=$(boots)
+"$WP_CONTROL" eval "file_put_contents( '$TMP/child.pid', getmypid() ); sleep( 60 );" < /dev/null > /dev/null 2>&1 &
+client=$!
+for _ in $(seq 100); do [ -s "$TMP/child.pid" ] && break; sleep 0.1; done
+[ -s "$TMP/child.pid" ] || fail 'the long call never started'
+kill -9 "$client"
+wait "$client" 2>/dev/null || true
+child=$(cat "$TMP/child.pid")
+for _ in $(seq 100); do kill -0 "$child" 2>/dev/null || break; sleep 0.1; done
+! kill -0 "$child" 2>/dev/null || fail 'the cancelled command is still running'
+wait_boots $((before + 1))
+warm_read option get blogname
+step 'a killed client cancels its command and retires the worker'
+
+# A command that dies by a signal exits like cold wp and retires the worker.
+before=$(boots)
+warm eval 'posix_kill( getmypid(), SIGTERM ); sleep( 5 );'
+cold eval 'posix_kill( getmypid(), SIGTERM ); sleep( 5 );'
+# (bash reports the signal on stderr naming each command, so stderr is not compared here.)
+cmp -s "$TMP/warm.out" "$TMP/cold.out" || fail 'signalled command stdout differs from cold wp'
+[ "$warm_status" = 143 ] && [ "$cold_status" = 143 ] || fail "signalled command exited $warm_status, cold $cold_status"
+wait_boots $((before + 1))
+warm_read option get blogname
+step 'a command killed by a signal exits the same way and retires the worker'
+
+# stdin piped in, a global flag, or WP_CONTROL_WORKER=0: the call goes cold.
+before=$(boots)
+[ "$(echo piped | "$WP_CONTROL" option get blogname 2>&1)" = Updated ] || fail 'piped call output'
+[ "$(boots)" = $((before + 1)) ] || fail 'a call with stdin piped in did not run cold'
+[ "$("$WP_CONTROL" option get blogname --skip-plugins < /dev/null 2>&1)" = Updated ] || fail 'global flag call output'
+[ "$(boots)" = $((before + 2)) ] || fail 'a call with a global flag did not run cold'
+[ "$(WP_CONTROL_WORKER=0 "$WP_CONTROL" option get blogname < /dev/null 2>&1)" = Updated ] || fail 'opted-out call output'
+[ "$(boots)" = $((before + 3)) ] || fail 'WP_CONTROL_WORKER=0 did not run cold'
+warm_read option get blogname
+step 'stdin piped in, a boot flag, or WP_CONTROL_WORKER=0 runs cold'
+
+# Cold against warm `option get` timing.
+elapsed_ms() {
+  local start end
+  start=$(date +%s%N)
+  for _ in 1 2 3 4 5; do "$@" > /dev/null 2>&1; done
+  end=$(date +%s%N)
+  echo $(( (end - start) / 5000000 ))
+}
+cold_ms=$(WP_CONTROL_WORKER=0 elapsed_ms "$WP_CONTROL" option get blogname < /dev/null)
+warm_ms=$(elapsed_ms "$WP_CONTROL" option get blogname < /dev/null)
+echo "time option get blogname: cold ${cold_ms} ms, warm ${warm_ms} ms (mean of 5)"
+
+# A boot that prints anything is never served warm, and the worker is not rebooted per call.
+before=$(boots)
+mkdir -p "$SITE/wp-content/mu-plugins"
+printf '<?php echo "boot noise\\n";\n' > "$SITE/wp-content/mu-plugins/noise.php"
+warm option get blogname
+cold option get blogname
+same option get blogname
+wait_boots $((before + 2))
+for n in 3 4; do
+  warm option get blogname
+  cold option get blogname
+  same option get blogname
+  sleep 0.5
+  [ "$(boots)" = $((before + n)) ] || fail "a noisy boot was served warm or rebooted the worker ($(boots) boots)"
+done
+step 'a site whose boot prints output always runs cold, without rebooting the worker'
+
+echo 'PASS: wp-control serves plain calls from a warm WordPress worker'
