@@ -1,6 +1,7 @@
 #!/bin/bash
 # End-to-end: `wp coding-agents session push|pull|list` against a real WordPress
-# with Agents API and its default CPT conversation store.
+# with Agents API and its table conversation store, including the migration of
+# sessions saved by the earlier posts backend.
 #
 # Builds a throwaway SQLite-backed site. Inputs default to downloads and can be
 # pointed at local copies for offline runs:
@@ -45,9 +46,32 @@ source "$SCRIPT_DIR/lib/common.sh"
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib/runtime-sessions.sh"
 log() { :; }
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/wordpress.sh"
+warn() { echo "$1" >&2; }
+export WP_CMD="php -d memory_limit=512M $WP_CLI_PHAR --skip-themes" WP_ROOT_FLAG=""
+# shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+session_rows() { wp eval 'global $wpdb; echo (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}agents_api_sessions" );'; }
+# shellcheck disable=SC2016
+session_posts() { wp eval 'global $wpdb; echo (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = \"agents_api_session\"" );'; }
+
+# 0. A session saved while the site still used the posts backend.
 SITE_PATH="$SITE" DRY_RUN=false runtime_sessions_install
 cmp "$SCRIPT_DIR/templates/wp-coding-agents-runtime-sessions.php" "$SITE/wp-content/mu-plugins/wp-coding-agents-runtime-sessions.php"
 step 'installer synced the runtime sessions mu-plugin'
+printf '%s\n' '<?php add_filter( "agents_api_enable_default_conversation_store", fn() => "posts", 5 );' > "$SITE/wp-content/mu-plugins/legacy-posts-backend.php"
+wp --user=agent coding-agents session push conv-legacy --porcelain < "$FIXTURE" > /dev/null
+[ "$(session_posts)" = 1 ] || { echo 'FAIL: legacy session was not saved as a post'; exit 1; }
+rm "$SITE/wp-content/mu-plugins/legacy-posts-backend.php"
+
+# Upgrading re-runs the installer, which migrates posts into the table.
+SITE_PATH="$SITE" DRY_RUN=false runtime_sessions_install
+[ "$(session_posts)" = 0 ] && [ "$(session_rows)" = 1 ] || { echo "FAIL: migration left $(session_posts) posts and $(session_rows) rows"; exit 1; }
+wp --user=agent coding-agents session pull conv-legacy | cmp "$FIXTURE" -
+step 'installer migrated the posts-backend session into the table, byte-identical'
+SITE_PATH="$SITE" DRY_RUN=false runtime_sessions_install
+[ "$(session_rows)" = 1 ] || { echo 'FAIL: re-running the installer changed the table'; exit 1; }
+step 're-running the installer is a no-op'
 
 # 1. Push a real Pi session.
 first="$(wp --user=agent coding-agents session push conv-962 --porcelain < "$FIXTURE")"
@@ -64,8 +88,7 @@ step "pull is byte-identical ($(wc -c < "$FIXTURE") bytes)"
 second="$(wp --user=agent coding-agents session push conv-962 --porcelain < "$TMP/grown.jsonl")"
 [ "$first" = "$second" ] || { echo "FAIL: second push created $second instead of updating $first"; exit 1; }
 wp --user=agent coding-agents session pull conv-962 | cmp "$TMP/grown.jsonl" -
-count="$(wp --user=agent post list --post_type=agents_api_session --post_status=any --format=count)"
-[ "$count" = 1 ] || { echo "FAIL: expected 1 stored session, found $count"; exit 1; }
+[ "$(session_rows)" = 2 ] && [ "$(session_posts)" = 0 ] || { echo "FAIL: expected 2 table sessions and no posts, found $(session_rows) and $(session_posts)"; exit 1; }
 step 'second push updated the same session'
 
 # 4. agents/get-conversation-session shows the projected messages.
@@ -107,7 +130,7 @@ wp --user=agent coding-agents session pull conv-962-large | cmp "$TMP/large.json
 step "large session round-trips byte-identical ($(wc -c < "$TMP/large.jsonl") bytes)"
 
 # List names each conversation with a stored session, for its owner only.
-[ "$(wp --user=agent coding-agents session list | sort | tr '\n' ' ')" = 'conv-962 conv-962-large ' ] || { echo "FAIL: list printed '$(wp --user=agent coding-agents session list | tr '\n' ' ')'"; exit 1; }
+[ "$(wp --user=agent coding-agents session list | sort | tr '\n' ' ')" = 'conv-962 conv-962-large conv-legacy ' ] || { echo "FAIL: list printed '$(wp --user=agent coding-agents session list | tr '\n' ' ')'"; exit 1; }
 [ -z "$(wp --user=other coding-agents session list)" ] || { echo 'FAIL: another user listed the sessions'; exit 1; }
 step 'list names the stored conversations, for their owner only'
 
