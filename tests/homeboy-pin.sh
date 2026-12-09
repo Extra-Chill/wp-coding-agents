@@ -47,6 +47,7 @@ homeboy_run() {
     --version) printf 'homeboy %s+0123abcd\n' "$(cat "$TMP/installed")" ;;
     upgrade)
       printf '%s\n' "$*" >> "$TMP/upgrade.calls"
+      printf '%s\n' "${TMPDIR:-}" > "$TMP/upgrade.tmpdir"
       case "$MODE" in
         ok) printf '%s\n' "${3#v}" > "$TMP/installed"; printf '{"success":true}\n' ;;
         deferred) printf '%s\n' "${3#v}" > "$TMP/installed"
@@ -122,6 +123,14 @@ reset 0.1.0 ok; ( READY=false; homeboy_converge_pinned_version ); rc=$?
 
 reset 0.1.0 ok; ( MANAGED=false; SYSTEM_BIN=; homeboy_converge_pinned_version ); rc=$?
 [ "$rc" -eq 0 ] && [ ! -e "$TMP/upgrade.calls" ] && grep -q "WARN Homeboy pin not applied: no Homeboy binary" "$TMP/out.log"; check $? "no Homeboy at all: warned, non-fatal"
+
+echo "==> executable scratch"
+mkdir -p "$TMP/noexec" "$TMP/exec"
+homeboy_dir_is_noexec() { [ "$1" = "$TMP/noexec" ]; }
+reset 0.1.0 ok; ( TMPDIR="$TMP/noexec"; AGENT_TMPDIR="$TMP/exec"; homeboy_converge_pinned_version ) >/dev/null
+[ "$(cat "$TMP/upgrade.tmpdir")" = "$TMP/exec" ]; check $? "noexec TMPDIR: upgrade runs from an executable scratch dir"
+reset 0.1.0 ok; ( TMPDIR="$TMP/exec"; homeboy_converge_pinned_version ) >/dev/null
+[ "$(cat "$TMP/upgrade.tmpdir")" = "$TMP/exec" ]; check $? "executable TMPDIR is kept"
 
 echo "==> wiring"
 grep -A1 '^homeboy_provision_service_bin$' "$ROOT/upgrade.sh" | grep -q '^homeboy_converge_pinned_version$'; check $? "upgrade.sh converges right after provisioning the managed bin"
