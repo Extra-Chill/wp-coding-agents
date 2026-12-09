@@ -280,7 +280,11 @@ homeboy_dir_is_noexec() {
 # directory: the current TMPDIR, the agent TMPDIR, then /var/tmp.
 homeboy_upgrade_tmpdir() {
   local dir
-  for dir in "${TMPDIR:-/tmp}" "${AGENT_TMPDIR:-}" /var/tmp; do
+  local -a candidates=("${TMPDIR:-/tmp}" "${AGENT_TMPDIR:-}" /var/tmp)
+  # A service-owned Homeboy runs as the service user, which cannot write the
+  # root caller's TMPDIR. Use its own agent TMPDIR, then sticky /var/tmp.
+  homeboy_uses_service_owned_bin && candidates=("${AGENT_TMPDIR:-}" /var/tmp)
+  for dir in "${candidates[@]}"; do
     [ -n "$dir" ] && [ -d "$dir" ] && [ -w "$dir" ] || continue
     homeboy_dir_is_noexec "$dir" && continue
     printf '%s\n' "$dir"; return 0
@@ -370,11 +374,12 @@ homeboy_run() {
      [ -n "${SERVICE_HOME:-}" ] && \
      { [ "${WP_CODING_AGENTS_TEST_ASSUME_ROOT:-false}" = true ] || [ "$(id -u)" -eq 0 ]; } && \
      command -v sudo >/dev/null 2>&1; then
-    if [ -n "${HOMEBOY_DATA_DIR:-}" ]; then
-      sudo -n -H -u "$SERVICE_USER" env HOME="$SERVICE_HOME" PATH="$run_path" HOMEBOY_DATA_DIR="$HOMEBOY_DATA_DIR" "$bin" "$@"
-      return $?
-    fi
-    sudo -n -H -u "$SERVICE_USER" env HOME="$SERVICE_HOME" PATH="$run_path" "$bin" "$@"
+    # sudo resets the environment; forward only what Homeboy needs. TMPDIR
+    # matters because `homeboy upgrade` executes its candidate from there.
+    local -a child_env=(HOME="$SERVICE_HOME" PATH="$run_path")
+    [ -z "${HOMEBOY_DATA_DIR:-}" ] || child_env+=(HOMEBOY_DATA_DIR="$HOMEBOY_DATA_DIR")
+    [ -z "${TMPDIR:-}" ] || child_env+=(TMPDIR="$TMPDIR")
+    sudo -n -H -u "$SERVICE_USER" env "${child_env[@]}" "$bin" "$@"
     return $?
   fi
 

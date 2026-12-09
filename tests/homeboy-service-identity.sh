@@ -212,6 +212,12 @@ grep -Fq -- "$TARGET --version" "$TMP/sudo-argv" || fail "homeboy_run did not us
 grep -Fq -- "PATH=$(dirname "$TARGET"):$PATH" "$TMP/sudo-argv" || fail "service-user Homeboy child PATH does not prefer managed bin"
 ok "homeboy_run drops to the service identity before execution"
 
+TMPDIR="$TMP/scratch" homeboy_run upgrade --version v1.2.3
+grep -Fq -- "TMPDIR=$TMP/scratch" "$TMP/sudo-argv" || fail "service-user Homeboy child lost TMPDIR"
+HOMEBOY_DATA_DIR="$TMP/hbdata" homeboy_run --version
+grep -Fq -- "HOMEBOY_DATA_DIR=$TMP/hbdata" "$TMP/sudo-argv" || fail "service-user Homeboy child lost HOMEBOY_DATA_DIR"
+ok "homeboy_run forwards TMPDIR and HOMEBOY_DATA_DIR across sudo"
+
 SERVICE_USER=root
 SERVICE_HOME=/root
 [ "$(homeboy_bin)" = "$SYSTEM_BIN" ] || fail "root mode stopped using the system binary"

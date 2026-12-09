@@ -127,10 +127,13 @@ reset 0.1.0 ok; ( MANAGED=false; SYSTEM_BIN=; homeboy_converge_pinned_version );
 echo "==> executable scratch"
 mkdir -p "$TMP/noexec" "$TMP/exec"
 homeboy_dir_is_noexec() { [ "$1" = "$TMP/noexec" ]; }
-reset 0.1.0 ok; ( TMPDIR="$TMP/noexec"; AGENT_TMPDIR="$TMP/exec"; homeboy_converge_pinned_version ) >/dev/null
+reset 0.1.0 ok; ( MANAGED=false; TMPDIR="$TMP/noexec"; AGENT_TMPDIR="$TMP/exec"; homeboy_converge_pinned_version ) >/dev/null
 [ "$(cat "$TMP/upgrade.tmpdir")" = "$TMP/exec" ]; check $? "noexec TMPDIR: upgrade runs from an executable scratch dir"
-reset 0.1.0 ok; ( TMPDIR="$TMP/exec"; homeboy_converge_pinned_version ) >/dev/null
+reset 0.1.0 ok; ( MANAGED=false; TMPDIR="$TMP/exec"; homeboy_converge_pinned_version ) >/dev/null
 [ "$(cat "$TMP/upgrade.tmpdir")" = "$TMP/exec" ]; check $? "executable TMPDIR is kept"
+mkdir -p "$TMP/agent"
+reset 0.1.0 ok; ( MANAGED=true; READY=true; TMPDIR="$TMP/exec"; AGENT_TMPDIR="$TMP/agent"; homeboy_converge_pinned_version ) >/dev/null
+[ "$(cat "$TMP/upgrade.tmpdir")" = "$TMP/agent" ]; check $? "service-owned Homeboy: upgrade uses the agent TMPDIR, not root's"
 
 echo "==> wiring"
 grep -A1 '^homeboy_provision_service_bin$' "$ROOT/upgrade.sh" | grep -q '^homeboy_converge_pinned_version$'; check $? "upgrade.sh converges right after provisioning the managed bin"
