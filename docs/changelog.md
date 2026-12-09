@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.28.0] - 2026-12-09
+
+### Added
+- provision, upgrade and verify the credential pool host as a managed role
+
 ## [3.27.18] - 2026-12-09
 
 ### Changed
