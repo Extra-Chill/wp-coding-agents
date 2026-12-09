@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.27.8] - 2026-12-09
+
+### Changed
+- Store runtime sessions in the Agents API table store
+
 ## [3.27.7] - 2026-12-09
 
 ### Changed
