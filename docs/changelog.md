@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.28.7] - 2026-12-09
+
+### Fixed
+- keep TMPDIR when Homeboy runs as the service user
+
 ## [3.28.6] - 2026-12-09
 
 ### Changed
