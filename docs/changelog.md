@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.28.3] - 2026-12-09
+
+### Changed
+- skip per-site probes when Data Machine is network-active
+
 ## [3.28.2] - 2026-12-09
 
 ### Changed
