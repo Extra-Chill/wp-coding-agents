@@ -46,10 +46,6 @@ source "$SCRIPT_DIR/lib/common.sh"
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib/runtime-sessions.sh"
 log() { :; }
-# shellcheck disable=SC1091
-source "$SCRIPT_DIR/lib/wordpress.sh"
-warn() { echo "$1" >&2; }
-export WP_CMD="php -d memory_limit=512M $WP_CLI_PHAR --skip-themes" WP_ROOT_FLAG=""
 # shellcheck disable=SC2016 # PHP code, expanded by WordPress.
 session_rows() { wp eval 'global $wpdb; echo (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}agents_api_sessions" );'; }
 # shellcheck disable=SC2016
@@ -64,14 +60,11 @@ wp --user=agent coding-agents session push conv-legacy --porcelain < "$FIXTURE" 
 [ "$(session_posts)" = 1 ] || { echo 'FAIL: legacy session was not saved as a post'; exit 1; }
 rm "$SITE/wp-content/mu-plugins/legacy-posts-backend.php"
 
-# Upgrading re-runs the installer, which migrates posts into the table.
-SITE_PATH="$SITE" DRY_RUN=false runtime_sessions_install
+# With the table store selected, Agents API moves the post into the table on the next load.
+wp eval 'echo "loaded";' > /dev/null
 [ "$(session_posts)" = 0 ] && [ "$(session_rows)" = 1 ] || { echo "FAIL: migration left $(session_posts) posts and $(session_rows) rows"; exit 1; }
 wp --user=agent coding-agents session pull conv-legacy | cmp "$FIXTURE" -
-step 'installer migrated the posts-backend session into the table, byte-identical'
-SITE_PATH="$SITE" DRY_RUN=false runtime_sessions_install
-[ "$(session_rows)" = 1 ] || { echo 'FAIL: re-running the installer changed the table'; exit 1; }
-step 're-running the installer is a no-op'
+step 'the posts-backend session moved into the table, byte-identical'
 
 # 1. Push a real Pi session.
 first="$(wp --user=agent coding-agents session push conv-962 --porcelain < "$FIXTURE")"
