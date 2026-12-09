@@ -268,6 +268,26 @@ homeboy_upgrade_failure_detail() {
   fi
 }
 
+# True when DIR sits on a noexec mount. Without findmnt, assume it executes.
+homeboy_dir_is_noexec() {
+  command -v findmnt >/dev/null 2>&1 || return 1
+  findmnt -no OPTIONS -T "$1" 2>/dev/null | tr ',' '\n' | grep -qx noexec
+}
+
+# `homeboy upgrade` executes the downloaded candidate to verify it, from
+# TMPDIR. A noexec /tmp makes that check fail ("verified archive candidate
+# reports unverifiable") and the pin never lands. Pick an executable scratch
+# directory: the current TMPDIR, the agent TMPDIR, then /var/tmp.
+homeboy_upgrade_tmpdir() {
+  local dir
+  for dir in "${TMPDIR:-/tmp}" "${AGENT_TMPDIR:-}" /var/tmp; do
+    [ -n "$dir" ] && [ -d "$dir" ] && [ -w "$dir" ] || continue
+    homeboy_dir_is_noexec "$dir" && continue
+    printf '%s\n' "$dir"; return 0
+  done
+  printf '%s\n' "${TMPDIR:-/tmp}"
+}
+
 homeboy_converge_pinned_version() {
   local scope
   scope="$(homeboy_pin_converge_scope)"
@@ -301,7 +321,9 @@ homeboy_converge_pinned_version() {
   fi
 
   log "Upgrading Homeboy ${installed:-unknown} -> $pinned"
-  output="$(homeboy_run upgrade --version "v$pinned" 2>&1)" || rc=$?
+  local upgrade_tmpdir
+  upgrade_tmpdir="$(homeboy_upgrade_tmpdir)"
+  output="$(TMPDIR="$upgrade_tmpdir" homeboy_run upgrade --version "v$pinned" 2>&1)" || rc=$?
   installed="$(homeboy_installed_version || true)"
 
   if [ "$installed" != "$pinned" ]; then
