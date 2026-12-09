@@ -369,7 +369,8 @@ systemd units. Re-run setup to refresh projected Data Machine context.
 
 `wp-control --batch` reads WP-CLI commands from stdin, one per line without the
 leading `wp` (shell-word quoting works; blank and `#` lines are skipped), and
-runs them all in one WordPress boot through a single transport call. Each
+runs them all in one WordPress process: a forked child of the warm worker
+described below when it can be, else one cold transport call. Each
 command's stdout and stderr follow a `== wp <command> (exit <code>)` header; a
 failing command does not stop the batch, which then exits 1. The commands share
 one PHP process, so commands that need a fresh process or their own stdin do
@@ -381,10 +382,20 @@ be. The first call starts a daemon owned by the agent's user (socket in
 transport, site and working directory) and runs cold; the daemon boots
 WordPress once through the transport (`wp eval`) and runs each later call in a
 forked child, so output and exit codes match a cold `wp`. Only calls with stdin
-on `/dev/null`, no terminal on stdout or stderr, and no global WP-CLI flag
-(`--url`, `--skip-plugins`, `--user`, …) use it, one at a time; a call that
-arrives while another is running, `--batch`, `WP_CONTROL_WORKER=0`, and every
-worker problem run cold as before. The worker restarts when an included file,
+on `/dev/null` and no terminal on stdout or stderr use it. Boot flags given
+before the command (`--user`, `--url`, `--skip-plugins`, `--skip-themes`,
+`--skip-packages`, `--context`) select a worker booted with those flags, one
+daemon per flag set, so such a call matches a cold call with the same flags; a
+global flag after the command, or any other global flag, runs cold. A call that
+arrives while another is running waits for the worker, up to
+`WP_CONTROL_WORKER_QUEUE_WAIT` seconds (default 1) before its turn starts, then
+asks the daemon to drop it and runs cold; the daemon answers with either the
+start or a cold result, so a call never runs twice. `--batch` is served warm
+too: its payload reaches the child on fd 0. `WP_CONTROL_WORKER=0` and every
+worker problem run cold as before. Other piped stdin stays cold: the child's
+`STDIN` constant is closed (the worker reaches WordPress only through the
+transport's stdio, so fd 0 cannot be handed a fresh stream), and WP-CLI's own
+`-`/stdin helpers read that constant. The worker restarts when an included file,
 the plugin, mu-plugin or theme directories, or any autoloaded option changes,
 after a command dies by a signal or its client disconnects, and after
 `WP_CONTROL_WORKER_MAX_AGE` seconds (default 600). A command that makes such a
