@@ -31,6 +31,8 @@ cp "$SITE/wp-content/plugins/sqlite-database-integration/db.copy" "$SITE/wp-cont
 wp config create --dbname=wp --dbuser=wp --dbpass=wp --skip-check --quiet
 wp core install --url=http://wp-control-worker.test --title=Original --admin_user=agent --admin_password=agent --admin_email=agent@example.test --skip-email --quiet
 
+wp user create editor2 editor2@example.test --role=editor --quiet --porcelain > /dev/null
+
 # A plugin that adds a command, dated in the past so an edit always changes its mtime.
 PLUGIN="$SITE/wp-content/plugins/wpc-hello.php"
 write_plugin() {
@@ -169,21 +171,47 @@ wait_boots $((before + 2))
 warm_read wpc-hello
 step 'an edited plugin file restarts the worker'
 
-# A call made while another is running goes cold; the running call still completes warm.
+# A call made while another is running waits for the worker and is served warm in turn.
+slow_call() {
+  rm -f "$TMP/slow.started"
+  "$WP_CONTROL" eval "touch( '$TMP/slow.started' ); sleep( $1 ); echo 'slow';" < /dev/null > "$TMP/slow.out" 2>&1 &
+  slow=$!
+  for _ in $(seq 100); do [ -f "$TMP/slow.started" ] && break; sleep 0.1; done
+  [ -f "$TMP/slow.started" ] || fail 'the slow call never started'
+}
 before=$(boots)
-"$WP_CONTROL" eval "touch( '$TMP/slow.started' ); sleep( 3 ); echo 'slow';" < /dev/null > "$TMP/slow.out" 2>&1 &
-slow=$!
-for _ in $(seq 100); do [ -f "$TMP/slow.started" ] && break; sleep 0.1; done
-[ -f "$TMP/slow.started" ] || fail 'the slow call never started'
-warm option get blogname
+slow_call 2
+WP_CONTROL_WORKER_QUEUE_WAIT=10 warm option get blogname
 cold option get blogname
 same option get blogname
-[ "$(boots)" = $((before + 1)) ] || fail 'the concurrent call did not run cold'
 wait "$slow" || fail 'the slow call failed'
 [ "$(cat "$TMP/slow.out")" = slow ] || fail 'the slow call output changed'
-[ "$(boots)" = $((before + 1)) ] || fail 'the slow call booted WordPress'
+[ "$(boots)" = "$before" ] || fail 'the waiting call or the slow call booted WordPress'
+step 'a call made while another runs waits and is served warm'
+
+# Several waiting calls are served in order, all warm.
+before=$(boots)
+slow_call 1
+for n in 1 2 3; do
+  WP_CONTROL_WORKER_QUEUE_WAIT=10 "$WP_CONTROL" eval "echo $n;" < /dev/null > "$TMP/queued.$n" 2>&1 &
+done
+wait
+for n in 1 2 3; do [ "$(cat "$TMP/queued.$n")" = "$n" ] || fail "queued call $n printed $(cat "$TMP/queued.$n")"; done
+[ "$(boots)" = "$before" ] || fail 'queued calls booted WordPress'
+step 'several waiting calls are all served warm'
+
+# A call that waits longer than WP_CONTROL_WORKER_QUEUE_WAIT runs cold, exactly once.
+before=$(boots)
+: > "$TMP/once"
+slow_call 3
+WP_CONTROL_WORKER_QUEUE_WAIT=0.3 warm eval "file_put_contents( '$TMP/once', 'x', FILE_APPEND ); echo 'ran';"
+[ "$warm_status" = 0 ] && [ "$(cat "$TMP/warm.out")" = ran ] || fail 'the impatient call did not run'
+[ "$(boots)" = $((before + 1)) ] || fail 'the impatient call did not run cold'
+wait "$slow" || fail 'the slow call failed'
+sleep 0.5
+[ "$(cat "$TMP/once")" = x ] || fail "the impatient call ran $(wc -c < "$TMP/once") times"
 warm_read option get blogname
-step 'a call made while another runs goes cold'
+step 'a call that waits past WP_CONTROL_WORKER_QUEUE_WAIT runs cold, exactly once'
 
 # A killed client cancels its request: the command's process is killed and the worker retires.
 before=$(boots)
@@ -211,16 +239,59 @@ wait_boots $((before + 1))
 warm_read option get blogname
 step 'a command killed by a signal exits the same way and retires the worker'
 
-# stdin piped in, a global flag, or WP_CONTROL_WORKER=0: the call goes cold.
+# stdin piped in, a global flag after the command, or WP_CONTROL_WORKER=0: the call goes cold.
 before=$(boots)
 [ "$(echo piped | "$WP_CONTROL" option get blogname 2>&1)" = Updated ] || fail 'piped call output'
 [ "$(boots)" = $((before + 1)) ] || fail 'a call with stdin piped in did not run cold'
 [ "$("$WP_CONTROL" option get blogname --skip-plugins < /dev/null 2>&1)" = Updated ] || fail 'global flag call output'
-[ "$(boots)" = $((before + 2)) ] || fail 'a call with a global flag did not run cold'
+[ "$(boots)" = $((before + 2)) ] || fail 'a call with a global flag after the command did not run cold'
+[ "$("$WP_CONTROL" --debug option get blogname < /dev/null 2>/dev/null)" = Updated ] || fail 'non-boot flag call output'
+[ "$(boots)" = $((before + 3)) ] || fail 'a call with a leading non-boot flag did not run cold'
 [ "$(WP_CONTROL_WORKER=0 "$WP_CONTROL" option get blogname < /dev/null 2>&1)" = Updated ] || fail 'opted-out call output'
-[ "$(boots)" = $((before + 3)) ] || fail 'WP_CONTROL_WORKER=0 did not run cold'
+[ "$(boots)" = $((before + 4)) ] || fail 'WP_CONTROL_WORKER=0 did not run cold'
 warm_read option get blogname
-step 'stdin piped in, a boot flag, or WP_CONTROL_WORKER=0 runs cold'
+step 'stdin piped in, a global flag after the command, a non-boot flag, or WP_CONTROL_WORKER=0 runs cold'
+
+# Leading boot flags select a worker booted with them: the first call runs cold and starts it,
+# later calls are warm and match cold wp given the same flags.
+before=$(boots)
+warm --user=editor2 eval 'echo wp_get_current_user()->user_login;'
+[ "$(cat "$TMP/warm.out")" = editor2 ] || fail "--user=editor2 ran as $(cat "$TMP/warm.out")"
+wait_boots $((before + 2))
+warm_read --user=editor2 eval 'echo wp_get_current_user()->user_login, " ", current_user_can( "manage_options" ) ? "admin" : "not-admin";'
+[ "$(cat "$TMP/warm.out")" = 'editor2 not-admin' ] || fail "--user=editor2 warm output: $(cat "$TMP/warm.out")"
+warm_read --user=editor2 option get blogname
+warm_read --user=editor2 post get 999999
+warm_read option get blogname
+[ "$(boots)" = $((before + 2)) ] || fail 'the default worker was rebooted by a --user call'
+step 'a leading --user is served warm by its own worker, matching cold wp byte for byte'
+
+before=$(boots)
+warm --skip-plugins --skip-themes option get blogname
+wait_boots $((before + 2))
+warm_read --skip-plugins --skip-themes plugin list --field=name --status=active
+warm_read --skip-plugins --skip-themes option get blogname
+step 'leading --skip-plugins/--skip-themes are served warm by their own worker'
+
+# --batch is served warm: one forked child runs every command, with output identical to a cold batch.
+batch_pair() {
+  set +e
+  printf '%s\n' "$@" | "$WP_CONTROL" --batch > "$TMP/warm.out" 2> "$TMP/warm.err"; warm_status=$?
+  printf '%s\n' "$@" | WP_CONTROL_WORKER=0 "$WP_CONTROL" --batch > "$TMP/cold.out" 2> "$TMP/cold.err"; cold_status=$?
+  set -e
+}
+"$WP_CONTROL" option get blogname < /dev/null > /dev/null
+before=$(boots)
+batch_pair 'option get blogname' 'post list --post_type=page --format=count' 'eval "echo \"q\";"'
+[ "$(boots)" = $((before + 1)) ] || fail "a warm batch booted WordPress ($(boots) boots; the cold reference is one)"
+same 'warm batch'
+[ "$warm_status" = 0 ] && grep -Fxq '== wp option get blogname (exit 0)' "$TMP/warm.out" || fail 'warm batch output'
+before=$(boots)
+batch_pair 'post get 999999' 'option get blogname'
+[ "$(boots)" = $((before + 1)) ] || fail 'a warm batch with a failing command booted WordPress'
+same 'warm batch with a failing command'
+[ "$warm_status" = 1 ] || fail "warm batch with a failing command exited $warm_status"
+step '--batch is served warm with output identical to a cold batch'
 
 # Cold against warm `option get` timing.
 elapsed_ms() {

@@ -20,11 +20,13 @@ fresh process or reads its own stdin does not belong in a batch.
 # Plain calls are served by a warm WordPress worker when they can be (see WORKER_PROGRAM and the
 # README); every other call, and every worker problem, runs the transport cold.
 
+import base64
 import fcntl
 import hashlib
 import json
 import os
 import secrets
+import select
 import selectors
 import shlex
 import signal
@@ -41,9 +43,11 @@ def fail(message: str) -> None:
     raise SystemExit(2)
 
 
-# Runs inside `wp eval`. The commands arrive as JSON on stdin so they never land in an argv.
+# Runs inside `wp eval`. The commands arrive as JSON on stdin so they never land in an argv. It reads
+# php://stdin rather than the STDIN constant, which is closed in a warm worker's child; php://stdin
+# reads fd 0, where the child puts the payload.
 BATCH_PROGRAM = r"""
-$wp_control_batch = json_decode( stream_get_contents( STDIN ), true );
+$wp_control_batch = json_decode( file_get_contents( 'php://stdin' ), true );
 if ( ! is_array( $wp_control_batch ) || ! isset( $wp_control_batch['nonce'], $wp_control_batch['commands'] ) ) {
 	fwrite( STDERR, "wp-control --batch: malformed batch input\n" );
 	exit( 2 );
@@ -107,7 +111,8 @@ echo $wp_control_batch['nonce'] . ' failed=' . $wp_control_failed . "\n";
 """
 
 # Runs inside `wp eval` as a warm worker: WordPress boots once, then each request read from stdin
-# (one JSON line: nonce and argv) runs in a forked child that owns the real stdout and stderr, so
+# (one JSON line: nonce, argv and, for --batch only, a base64 `stdin` payload the child reads on fd 0)
+# runs in a forked child that owns the real stdout and stderr, so
 # exit codes, fatals and shutdown hooks behave as in a cold `wp`. After the child, the worker writes
 # `<nonce>-err <status>` to stderr, then `<nonce> <status>` to stdout (a transport that merges stderr
 # into stdout carries both, in that order, on stdout): `exit=<code>`, `signal=<number>`, `stale` (code or
@@ -171,11 +176,18 @@ while ( false !== ( $wp_control_line = fgets( STDIN ) ) ) {
 		$wp_control_pair = stream_socket_pair( STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP );
 		$wp_control_pid  = pcntl_fork();
 		if ( 0 === $wp_control_pid ) {
-			// The child: fd 0 becomes /dev/null (the lowest free descriptor) so the command cannot
-			// read the request pipe, then it runs the command the way WP-CLI's runner does.
+			// The child: fd 0 becomes /dev/null, or a temporary file holding the request's payload (the
+			// lowest free descriptor either way), so the command cannot read the request pipe, then it
+			// runs the command the way WP-CLI's runner does.
 			fclose( $wp_control_pair[0] );
 			fclose( STDIN );
-			$wp_control_stdin = fopen( '/dev/null', 'r' );
+			if ( isset( $wp_control_request['stdin'] ) ) {
+				$wp_control_stdin = tmpfile();
+				fwrite( $wp_control_stdin, (string) base64_decode( $wp_control_request['stdin'] ) );
+				rewind( $wp_control_stdin );
+			} else {
+				$wp_control_stdin = fopen( '/dev/null', 'r' );
+			}
 			$wpdb->db_connect();
 			if ( wp_using_ext_object_cache() ) {
 				wp_cache_flush_runtime();
@@ -226,6 +238,13 @@ while ( false !== ( $wp_control_line = fgets( STDIN ) ) ) {
 	}
 }
 """
+# Bumped when the client/daemon protocol changes, so a new client never talks to an old daemon.
+PROTOCOL = "2"
+
+# Global flags that only shape the WordPress boot. Given before the command, they select a warm worker
+# booted with the same flags (one daemon per flag set), so the call matches a cold call with them.
+WARM_GLOBAL_FLAGS = ("user", "url", "skip-plugins", "skip-themes", "skip-packages", "context")
+
 WORKER_READY = b"wp-control-worker ready\n"
 WORKER_READY_STDERR = b"wp-control-worker ready stderr\n"
 DAEMON_FLAG = "--worker-daemon"
@@ -249,48 +268,82 @@ def read_batch_commands() -> list:
     return commands
 
 
+class BatchOutput:
+    """Writes the batch's stdout through, taking out the `<nonce> failed=<n>` status line."""
+
+    def __init__(self, nonce: str):
+        self.sentinel = f"{nonce} failed=".encode("ascii")
+        self.pending = b""
+        self.failed = None
+
+    def feed(self, data: bytes) -> None:
+        self.pending += data
+        *lines, self.pending = self.pending.split(b"\n")
+        for line in lines:
+            self.line(line + b"\n")
+
+    def close(self) -> None:
+        if self.pending:
+            self.line(self.pending)
+            self.pending = b""
+
+    def line(self, raw: bytes) -> None:
+        out = sys.stdout.buffer
+        position = raw.find(self.sentinel)
+        if position >= 0:
+            # Output not captured per command may share the status line; keep it.
+            if position:
+                out.write(raw[:position] + b"\n")
+            try:
+                self.failed = int(raw[position + len(self.sentinel):].decode("ascii", "replace").rstrip("\r\n"))
+            except ValueError:
+                self.failed = 1
+        else:
+            out.write(raw)
+        out.flush()
+
+
+def write_stderr(data: bytes) -> None:
+    sys.stderr.buffer.write(data)
+    sys.stderr.buffer.flush()
+
+
 def run_batch(command: list) -> int:
     commands = read_batch_commands()
     if not commands:
         return 0
     nonce = f"wp-control-batch-{secrets.token_hex(16)}"
     payload = json.dumps({"nonce": nonce, "commands": commands}).encode("utf-8")
-    sentinel = f"{nonce} failed="
-    try:
-        process = subprocess.Popen(
-            [*command, "eval", BATCH_PROGRAM], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=os.environ
-        )
-    except OSError as exc:
-        fail(f"could not run the control transport: {exc}")
-    try:
-        process.stdin.write(payload)
-        process.stdin.close()
-    except BrokenPipeError:
-        pass
-    failed = None
-    out = sys.stdout.buffer
-    for raw in process.stdout:
-        text = raw.decode("utf-8", "replace").rstrip("\r\n")
-        position = text.find(sentinel)
-        if position >= 0:
-            # Output not captured per command may share the status line; keep it.
-            if position:
-                out.write(text[:position].encode("utf-8") + b"\n")
-            try:
-                failed = int(text[position + len(sentinel):])
-            except ValueError:
-                failed = 1
-            continue
-        out.write(raw)
-        out.flush()
-    out.flush()
-    code = process.wait()
+    output = BatchOutput(nonce)
+    # The warm worker runs the batch program in one forked child, with the payload on its fd 0.
+    result = worker_call(command, ["eval", BATCH_PROGRAM], payload, lambda kind, data: output.feed(data) if kind == b"o" else write_stderr(data))
+    if result is not None:
+        output.close()
+        if result["result"] == "signal":
+            exit_by_signal(result["signal"])
+        code = result["code"]
+    else:
+        try:
+            process = subprocess.Popen(
+                [*command, "eval", BATCH_PROGRAM], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=os.environ
+            )
+        except OSError as exc:
+            fail(f"could not run the control transport: {exc}")
+        try:
+            process.stdin.write(payload)
+            process.stdin.close()
+        except BrokenPipeError:
+            pass
+        for raw in process.stdout:
+            output.feed(raw)
+        output.close()
+        code = process.wait()
     if code != 0:
         return code
-    if failed is None:
+    if output.failed is None:
         print("wp-control: --batch did not complete inside WordPress", file=sys.stderr)
         return 1
-    return 1 if failed else 0
+    return 1 if output.failed else 0
 
 
 def env_seconds(name: str, default: float) -> float:
@@ -307,7 +360,7 @@ def socket_path(command: list) -> str:
         directory = os.path.join(os.path.expanduser("~"), ".cache", "wp-coding-agents", "wp-control")
         os.makedirs(directory, mode=0o700, exist_ok=True)
         os.chmod(directory, 0o700)
-    key = hashlib.sha256(json.dumps([command, os.getcwd()]).encode("utf-8")).hexdigest()[:24]
+    key = hashlib.sha256(json.dumps([PROTOCOL, command, os.getcwd()]).encode("utf-8")).hexdigest()[:24]
     return os.path.join(directory, f"wp-control-{key}.sock")
 
 
@@ -340,30 +393,54 @@ def send_frame(conn: socket.socket, kind: bytes, data: bytes) -> None:
     conn.sendall(struct.pack(">cI", kind, len(data)) + data)
 
 
-def call_worker(command: list, argv: list) -> None:
-    """Serve the call from the warm worker and exit; return when the call should run cold.
+def exit_by_signal(number: int) -> None:
+    signal.signal(number, signal.SIG_DFL)
+    os.kill(os.getpid(), number)
+    raise SystemExit(128 + number)
 
-    Only calls with stdin on /dev/null and no terminal on stdout or stderr qualify: anything else may
-    read input, prompt, or format for a terminal, which the worker cannot reproduce.
+
+def forward(kind: bytes, data: bytes) -> None:
+    stream = sys.stdout.buffer if kind == b"o" else sys.stderr.buffer
+    stream.write(data)
+    stream.flush()
+
+
+def worker_call(command: list, argv: list, payload=None, sink=forward):
+    """Serve the call from the warm worker; return its result, or None when it should run cold.
+
+    Only calls with no terminal on stdout or stderr qualify, and, unless the caller supplies the
+    payload the command reads on fd 0 (--batch), stdin on /dev/null: anything else may read input,
+    prompt, or format for a terminal, which the worker cannot reproduce. A call that finds the worker
+    busy waits up to WP_CONTROL_WORKER_QUEUE_WAIT seconds for it to start, then asks the daemon to drop
+    it; the daemon answers with either the start (the call goes ahead) or a cold result, so a call
+    never runs twice.
     """
-    if os.environ.get("WP_CONTROL_WORKER") == "0" or not argv or not stdin_is_dev_null() or os.isatty(1) or os.isatty(2):
-        return
+    if os.environ.get("WP_CONTROL_WORKER") == "0" or not argv or os.isatty(1) or os.isatty(2):
+        return None
+    if payload is None and not stdin_is_dev_null():
+        return None
     try:
         path = socket_path(command)
     except OSError:
-        return
+        return None
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         at_socket(client, "connect", path)
     except OSError:
         client.close()
         start_daemon(path, command)
-        return
+        return None
     forwarded = False
     result = {"result": "cold"}
+    request = {"argv": argv}
+    if payload is not None:
+        request["stdin"] = base64.b64encode(payload).decode("ascii")
     with client:
         try:
-            client.sendall(json.dumps({"argv": argv}).encode("utf-8") + b"\n")
+            client.sendall(json.dumps(request).encode("utf-8") + b"\n")
+            ready, _, _ = select.select([client], [], [], env_seconds("WP_CONTROL_WORKER_QUEUE_WAIT", 1))
+            if not ready:
+                client.sendall(b"c")
             reader = client.makefile("rb")
             while True:
                 header = reader.read(5)
@@ -376,20 +453,27 @@ def call_worker(command: list, argv: list) -> None:
                 if kind == b"x":
                     result = json.loads(data)
                     break
-                stream = sys.stdout.buffer if kind == b"o" else sys.stderr.buffer
-                stream.write(data)
-                stream.flush()
+                if kind == b"s":
+                    continue
+                sink(kind, data)
                 forwarded = True
         except OSError:
             pass
-    if result["result"] == "exit":
-        raise SystemExit(result["code"])
-    if result["result"] == "signal":
-        signal.signal(result["signal"], signal.SIG_DFL)
-        os.kill(os.getpid(), result["signal"])
-        raise SystemExit(128 + result["signal"])
+    if result["result"] in ("exit", "signal"):
+        return result
     if forwarded:
         fail("the warm worker stopped partway through this call; it was not rerun")
+    return None
+
+
+def call_worker(command: list, argv: list) -> None:
+    """Serve the call from the warm worker and exit; return when the call should run cold."""
+    result = worker_call(command, argv)
+    if result is None:
+        return
+    if result["result"] == "signal":
+        exit_by_signal(result["signal"])
+    raise SystemExit(result["code"])
 
 
 def start_daemon(path: str, command: list) -> None:
@@ -482,12 +566,43 @@ class Worker:
         self.process.stderr.close()
 
 
+def read_request(conn: socket.socket):
+    """Read one request line; returns (request, bytes after it) or (None, b"") for a bad or missing request."""
+    conn.settimeout(5)
+    try:
+        data = b""
+        while b"\n" not in data:
+            chunk = conn.recv(65536)
+            if not chunk:
+                return None, b""
+            data += chunk
+        line, extra = data.split(b"\n", 1)
+        request = json.loads(line)
+        if not isinstance(request, dict) or not isinstance(request.get("argv"), list):
+            return None, b""
+    except (OSError, ValueError):
+        return None, b""
+    finally:
+        try:
+            conn.settimeout(None)
+        except OSError:
+            pass
+    return request, extra
+
+
 class ClientGone(Exception):
     pass
 
 
 class Daemon:
-    """Serves one request at a time from the warm worker; a connection that arrives meanwhile is closed, so it runs cold."""
+    """Serves one request at a time from the warm worker.
+
+    A connection that arrives meanwhile waits in a queue (up to MAX_WAITING) and is served in order.
+    Each served request first gets an `s` (started) frame; a waiting client that gives up sends `c`,
+    and the daemon answers a request it has not started with a cold result, so it runs cold once.
+    """
+
+    MAX_WAITING = 8
 
     def __init__(self, server: socket.socket, command: list):
         self.server = server
@@ -496,6 +611,7 @@ class Daemon:
         self.idle = env_seconds("WP_CONTROL_WORKER_IDLE", 600)
         self.worker = Worker(command)
         self.broken_at = None
+        self.waiting = []
 
     def run(self) -> None:
         last = time.monotonic()
@@ -516,49 +632,94 @@ class Daemon:
                 self.replace()
             if self.server in events:
                 conn, _ = self.server.accept()
-                with conn:
-                    self.serve(conn)
+                request, _ = read_request(conn)
+                if request is None:
+                    conn.close()
+                else:
+                    self.serve(conn, request)
+                while self.waiting:
+                    conn, request = self.waiting.pop(0)
+                    if self.cancelled(conn):
+                        continue
+                    self.refresh_worker()
+                    self.serve(conn, request)
                 last = time.monotonic()
 
     def replace(self) -> None:
         self.worker.retire()
         self.worker = Worker(self.command)
 
-    def serve(self, conn: socket.socket) -> None:
-        conn.settimeout(5)
+    def refresh_worker(self) -> None:
+        """Replace a ready worker that has exited (after a command that changed the site) before a queued call."""
+        worker = self.worker
+        if worker.ready and self.broken_at is None:
+            readable, _, _ = select.select([worker.process.stdout], [], [], 0)
+            if readable:
+                os.read(worker.process.stdout.fileno(), 65536)
+                self.replace()
+
+    def cancelled(self, conn: socket.socket) -> bool:
+        """Whether a waiting client gave up or left; a cancelled one is told to run cold."""
         try:
-            request = b""
-            while not request.endswith(b"\n"):
-                chunk = conn.recv(65536)
-                if not chunk:
-                    return
-                request += chunk
-            argv = json.loads(request)["argv"]
-        except (OSError, ValueError, KeyError):
-            return
-        conn.settimeout(None)
-        try:
-            result = self.handle(conn, argv)
-            send_frame(conn, b"x", json.dumps(result).encode("utf-8"))
-        except ClientGone:
-            self.replace()
+            readable, _, _ = select.select([conn], [], [], 0)
+            if not readable:
+                return False
+            if conn.recv(1) == b"c":
+                send_frame(conn, b"x", json.dumps({"result": "cold"}).encode("utf-8"))
         except OSError:
             pass
+        conn.close()
+        return True
+
+    def serve(self, conn: socket.socket, request: dict) -> None:
+        with conn:
+            try:
+                send_frame(conn, b"s", b"")
+                result = self.handle(conn, request)
+                send_frame(conn, b"x", json.dumps(result).encode("utf-8"))
+            except ClientGone:
+                self.replace()
+            except OSError:
+                pass
+
+    def enqueue(self, selector: selectors.BaseSelector) -> None:
+        conn, _ = self.server.accept()
+        if len(self.waiting) >= self.MAX_WAITING:
+            conn.close()
+            return
+        request, extra = read_request(conn)
+        if request is None:
+            conn.close()
+            return
+        if extra:
+            # The client already gave up.
+            try:
+                send_frame(conn, b"x", json.dumps({"result": "cold"}).encode("utf-8"))
+            except OSError:
+                pass
+            conn.close()
+            return
+        self.waiting.append((conn, request))
+        selector.register(conn, selectors.EVENT_READ, "waiting")
 
     def watch(self, selector: selectors.BaseSelector, conn: socket.socket, timeout=None) -> list:
-        """Select, turning away other clients and raising ClientGone when this client disconnects."""
+        """Select, queueing other clients, dropping waiting ones that give up, and raising ClientGone when this client disconnects."""
         events = []
         for key, _ in selector.select(timeout):
             if key.fileobj is self.server:
-                self.server.accept()[0].close()
+                self.enqueue(selector)
             elif key.fileobj is conn:
                 if not conn.recv(1):
                     raise ClientGone()
+            elif key.data == "waiting":
+                selector.unregister(key.fileobj)
+                self.waiting = [(c, r) for c, r in self.waiting if c is not key.fileobj]
+                self.cancelled(key.fileobj)
             else:
                 events.append(key.fileobj)
         return events
 
-    def handle(self, conn: socket.socket, argv: list) -> dict:
+    def handle(self, conn: socket.socket, request: dict) -> dict:
         cold = {"result": "cold"}
         if self.broken_at is not None:
             return cold
@@ -567,9 +728,12 @@ class Daemon:
         if (worker.ready and worker.process.poll() is not None) or time.monotonic() - worker.started >= self.max_age:
             self.replace()
             return cold
+        argv = request["argv"]
         with selectors.DefaultSelector() as selector:
             selector.register(self.server, selectors.EVENT_READ)
             selector.register(conn, selectors.EVENT_READ)
+            for waiting, _ in self.waiting:
+                selector.register(waiting, selectors.EVENT_READ, "waiting")
             for fd in worker.boot:
                 if not (worker.merged and fd == worker.process.stderr.fileno()):
                     selector.register(fd, selectors.EVENT_READ)
@@ -598,7 +762,10 @@ class Daemon:
 
             nonce = f"wp-control-worker-{secrets.token_hex(16)}"
             try:
-                worker.process.stdin.write(json.dumps({"nonce": nonce, "argv": argv}).encode("utf-8") + b"\n")
+                message = {"nonce": nonce, "argv": argv}
+                if isinstance(request.get("stdin"), str):
+                    message["stdin"] = request["stdin"]
+                worker.process.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
                 worker.process.stdin.flush()
             except OSError:
                 self.replace()
@@ -698,6 +865,12 @@ if wordpress_user:
 global_args.append(f"--path={wordpress_path}")
 if batch:
     raise SystemExit(run_batch([*transport, *global_args]))
-call_worker([*transport, *global_args], sys.argv[1:])
+# Leading boot flags (`--user=…`, `--url=…`, …) select a worker booted with them; anywhere else, or any
+# other global flag, the worker sees a runtime argument and the call runs cold.
+argv = sys.argv[1:]
+boot_flags = []
+while argv and argv[0].startswith("--") and argv[0][2:].split("=", 1)[0] in WARM_GLOBAL_FLAGS:
+    boot_flags.append(argv.pop(0))
+call_worker([*transport, *global_args, *boot_flags], argv)
 command = [*transport, *global_args, *sys.argv[1:]]
 os.execvpe(command[0], command, os.environ)

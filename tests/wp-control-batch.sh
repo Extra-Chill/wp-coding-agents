@@ -61,6 +61,8 @@ external_wordpress_prepare_transport
 WP_CONTROL="$RUNTIME_PROJECT_ROOT/.wp-coding-agents/bin/wp-control"
 [ -x "$WP_CONTROL" ]
 
+# This suite covers the cold batch path; tests/wp-control-worker.sh covers a batch served warm.
+export WP_CONTROL_WORKER=0
 batch() { : > "$CALLS"; "$WP_CONTROL" --batch > "$TMP/out" 2> "$TMP/err"; }
 fail_with_output() { echo "FAIL: $1"; echo '--- stdout'; cat "$TMP/out"; echo '--- stderr'; cat "$TMP/err"; exit 1; }
 
