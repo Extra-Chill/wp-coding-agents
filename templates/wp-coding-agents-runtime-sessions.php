@@ -51,16 +51,16 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 			}
 		}
 
-		/** Turn on the Agents API CPT store unless the host already provides a store. */
-		public static function enable_default_store( mixed $enabled ): bool {
-			if ( $enabled || self::$resolving_host_store ) { return (bool) $enabled; }
+		/** Select the Agents API table store unless a backend is already chosen or the host provides a store. */
+		public static function enable_default_store( mixed $backend ): mixed {
+			if ( ( is_string( $backend ) && '' !== $backend ) || self::$resolving_host_store ) { return $backend; }
 			self::$resolving_host_store = true;
 			try {
 				$host = apply_filters( 'wp_agent_conversation_store', null, array() );
 			} finally {
 				self::$resolving_host_store = false;
 			}
-			return ! $host instanceof WP_Agent_Conversation_Store;
+			return $host instanceof WP_Agent_Conversation_Store ? $backend : 'table';
 		}
 
 		public static function cli_push( array $args, array $assoc ): void {
