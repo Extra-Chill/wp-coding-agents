@@ -21,6 +21,18 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Credential pool host role (#1007): a host that runs only `roadie credentials
+# serve`, with no WordPress install. It has its own flags; see
+# lib/roadie-pool-host.sh.
+for _pool_arg in "$@"; do
+  if [ "$_pool_arg" = --roadie-pool-host ]; then
+    # shellcheck disable=SC1091
+    source "$SCRIPT_DIR/lib/roadie-pool-host.sh"
+    roadie_pool_host_main setup "$@"
+    exit $?
+  fi
+done
+
 # Source shared modules
 for lib in common grants detect install-source source-policy owned-source-discovery agent-state-ownership desired-state-reconciler convergence-orchestrator integration-adapters runtime-guidance-desired-state bridge-service-adapters wordpress external-wordpress infrastructure data-machine carried-plugins homeboy ai-gateway skills summary cli-transport inbound-event-bridge runtime-sessions wordpress-chat cli-channel runtime-signature runtime-guard source-reconcile agents-md-guidance systems-capabilities self-upgrade php-upgrade codebox-database composer-provision; do
   source "$SCRIPT_DIR/lib/${lib}.sh"
@@ -456,6 +468,11 @@ OPTIONS:
                      or <secrets>/pool-admin-key lets /credentials and /login
                      manage the host's accounts. Pass "local" to return to
                      the bot's own pool.
+  --roadie-pool-host --roadie-pool-listen <host>:<port>
+                     Install this host as the credential pool host itself
+                     (roadie credentials serve at the pinned Roadie), with no
+                     WordPress install. Adopts an existing roadie-pool unit.
+                     See ./setup.sh --roadie-pool-host --help.
   --roadie-send-listen <host>:<port>
                      Serve a send-only listener (POST /roadie/send, GET
                      /health; same send token) so a runner on another
