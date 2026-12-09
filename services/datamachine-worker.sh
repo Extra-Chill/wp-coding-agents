@@ -57,11 +57,13 @@ _datamachine_worker_command() {
   if [ "${MULTISITE:-false}" = true ]; then
     # One process per live network site: Action Scheduler tables and active
     # plugins are per site, and switch_to_blog would not load per-site
-    # plugins. Sites are resolved each tick (no hand-maintained list). Sites
-    # without Data Machine are skipped; one site's failure does not stop the
-    # rest, but makes the tick exit non-zero so it stays visible.
-    printf 'cd "%s" && urls=$(%s site list --field=url --archived=0 --deleted=0) || exit 1; failed=0; for url in $urls; do %s --url="$url" cli has-command "datamachine worker" </dev/null >/dev/null 2>&1 || continue; %s datamachine worker run --once --url="$url" </dev/null || { echo "datamachine-worker: $url failed" >&2; failed=1; }; done; exit $failed' \
-      "$SITE_PATH" "$command" "$command" "$command"
+    # plugins. Sites are resolved each tick (no hand-maintained list). A
+    # network-activated Data Machine runs on every site, so per-site probes
+    # (one WordPress boot each) only run when it is not. Sites without Data
+    # Machine are skipped; one site's failure does not stop the rest, but makes
+    # the tick exit non-zero so it stays visible.
+    printf 'cd "%s" && urls=$(%s site list --field=url --archived=0 --deleted=0) || exit 1; probe=1; %s plugin is-active data-machine --network </dev/null >/dev/null 2>&1 && probe=0; failed=0; for url in $urls; do [ "$probe" = 0 ] || %s --url="$url" cli has-command "datamachine worker" </dev/null >/dev/null 2>&1 || continue; %s datamachine worker run --once --url="$url" </dev/null || { echo "datamachine-worker: $url failed" >&2; failed=1; }; done; exit $failed' \
+      "$SITE_PATH" "$command" "$command" "$command" "$command"
     return
   fi
   printf 'cd "%s" && %s datamachine worker run --once' "$SITE_PATH" "$command"
