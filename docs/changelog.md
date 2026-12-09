@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.28.5] - 2026-12-09
+
+### Fixed
+- run the pin upgrade from an executable TMPDIR
+
 ## [3.28.4] - 2026-12-09
 
 ### Changed
