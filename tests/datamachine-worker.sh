@@ -49,7 +49,8 @@ grep -Fq 'wp datamachine worker run --once --url="$$url"' <<< "$multisite_servic
 
 # Execute the rendered multisite command against a stub wp: a site without
 # Data Machine is a no-op, a failing site does not stop the next one, and the
-# tick exits non-zero so the failure stays visible.
+# tick exits non-zero so the failure stays visible. A network-activated Data
+# Machine skips the per-site probes and drains every site.
 ms_root="$(mktemp -d)"
 mkdir -p "$ms_root/bin" "$ms_root/site"
 cat > "$ms_root/bin/wp" <<'STUB'
@@ -57,6 +58,7 @@ cat > "$ms_root/bin/wp" <<'STUB'
 echo "$*" >> "$WP_STUB_LOG"
 case "$*" in
   "site list --field=url --archived=0 --deleted=0") printf 'https://a.test/\nhttps://nodm.test/\nhttps://bad.test/\nhttps://c.test/\n' ;;
+  "plugin is-active data-machine --network") exit "$WP_STUB_NETWORK_INACTIVE" ;;
   *nodm.test*"cli has-command"*) exit 1 ;;
   *"cli has-command"*) exit 0 ;;
   *"--url=https://bad.test/"*) exit 1 ;;
@@ -64,14 +66,24 @@ case "$*" in
 esac
 STUB
 chmod +x "$ms_root/bin/wp"
-ms_status=0
-(
-  MULTISITE=true SITE_PATH="$ms_root/site"
-  DATAMACHINE_WORKER_TRANSPORT=(wp)
-  ms_command="$(_datamachine_worker_command)"
-  PATH="$ms_root/bin:$PATH" WP_STUB_LOG="$ms_root/log" /bin/sh -c "$ms_command" 2>"$ms_root/err"
-) || ms_status=$?
-[ "$ms_status" -eq 1 ]
+ms_run() {
+  local status=0
+  : > "$ms_root/log"
+  (
+    MULTISITE=true SITE_PATH="$ms_root/site"
+    DATAMACHINE_WORKER_TRANSPORT=(wp)
+    ms_command="$(_datamachine_worker_command)"
+    PATH="$ms_root/bin:$PATH" WP_STUB_LOG="$ms_root/log" WP_STUB_NETWORK_INACTIVE="$1" /bin/sh -c "$ms_command" 2>"$ms_root/err"
+  ) || status=$?
+  [ "$status" -eq 1 ]
+}
+ms_run 0
+if grep -q 'cli has-command' "$ms_root/log"; then
+  echo "FAIL: network-activated Data Machine must not probe each site" >&2
+  exit 1
+fi
+grep -qx 'datamachine worker run --once --url=https://nodm.test/' "$ms_root/log"
+ms_run 1
 grep -qx 'datamachine worker run --once --url=https://a.test/' "$ms_root/log"
 grep -qx 'datamachine worker run --once --url=https://c.test/' "$ms_root/log"
 grep -qx 'datamachine worker run --once --url=https://bad.test/' "$ms_root/log"

@@ -9,4 +9,4 @@ User=www-data
 WorkingDirectory=/var/www/site
 Environment=HOME=/var/www
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=/bin/sh -lc 'cd "/var/www/site" && urls=$$(wp site list --field=url --archived=0 --deleted=0) || exit 1; failed=0; for url in $$urls; do wp --url="$$url" cli has-command "datamachine worker" </dev/null >/dev/null 2>&1 || continue; wp datamachine worker run --once --url="$$url" </dev/null || { echo "datamachine-worker: $$url failed" >&2; failed=1; }; done; exit $$failed'
+ExecStart=/bin/sh -lc 'cd "/var/www/site" && urls=$$(wp site list --field=url --archived=0 --deleted=0) || exit 1; probe=1; wp plugin is-active data-machine --network </dev/null >/dev/null 2>&1 && probe=0; failed=0; for url in $$urls; do [ "$$probe" = 0 ] || wp --url="$$url" cli has-command "datamachine worker" </dev/null >/dev/null 2>&1 || continue; wp datamachine worker run --once --url="$$url" </dev/null || { echo "datamachine-worker: $$url failed" >&2; failed=1; }; done; exit $$failed'
