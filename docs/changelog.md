@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.28.4] - 2026-12-09
+
+### Changed
+- serve boot-flag, --batch and concurrent calls from a warm worker
+
 ## [3.28.3] - 2026-12-09
 
 ### Changed
