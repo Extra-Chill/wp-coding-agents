@@ -13,6 +13,10 @@
  * session metadata with its SHA-256. Plain user and assistant text from Pi
  * JSONL message entries is projected into the store's `messages` so other
  * clients can read the history.
+ *
+ * The `wp-coding-agents/get-runtime-conversation` ability returns that text
+ * for one of the current user's conversations, each message with the time Pi
+ * recorded it, so a chat client elsewhere can show the history it doesn't keep.
  */
 
 declare( strict_types = 1 );
@@ -26,6 +30,9 @@ defined( 'ABSPATH' ) || exit;
 if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 	class WpCodingAgents_Runtime_Sessions {
 		public const META_KEY = 'wp_coding_agents_runtime';
+		public const HISTORY_ABILITY = 'wp-coding-agents/get-runtime-conversation';
+		/** User meta naming the store session of each of the user's conversations, so a lookup reads one row. */
+		public const INDEX_META_KEY = 'wp_coding_agents_runtime_sessions';
 		public const EXIT_NOT_FOUND = 3;
 		/** Encoded payload cap; keeps one metadata write under MariaDB's default 16 MiB packet. */
 		public const MAX_ENCODED_BYTES = 12582912;
@@ -35,6 +42,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 
 		public static function register(): void {
 			add_filter( 'agents_api_enable_default_conversation_store', array( self::class, 'enable_default_store' ) );
+			add_action( 'wp_abilities_api_init', array( self::class, 'register_ability' ) );
 			if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				$conversation = array( 'type' => 'positional', 'name' => 'conversation', 'description' => 'Runtime conversation ID.' );
 				WP_CLI::add_command( 'coding-agents session push', array( self::class, 'cli_push' ), array(
@@ -61,6 +69,49 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 				self::$resolving_host_store = false;
 			}
 			return $host instanceof WP_Agent_Conversation_Store ? $backend : 'table';
+		}
+
+		public static function register_ability(): void {
+			if ( ! function_exists( 'wp_register_ability' ) || wp_has_ability( self::HISTORY_ABILITY ) ) { return; }
+			$message = array(
+				'type'       => 'object',
+				'properties' => array(
+					'role'     => array( 'type' => 'string', 'enum' => array( 'user', 'assistant' ) ),
+					'content'  => array( 'type' => 'string' ),
+					'metadata' => array( 'type' => 'object', 'properties' => array( 'timestamp' => array( 'type' => 'string' ) ) ),
+				),
+			);
+			wp_register_ability( self::HISTORY_ABILITY, array(
+				'label'               => 'Get Runtime Conversation',
+				'description'         => 'Returns the user and assistant text of one of the current user\'s runtime conversations, each message with the ISO 8601 time it was recorded. Input: conversation, the runtime conversation ID. Output: messages, oldest first; an unknown conversation returns none.',
+				'category'            => 'agents-api',
+				'input_schema'        => array(
+					'type'       => 'object',
+					'required'   => array( 'conversation' ),
+					'properties' => array( 'conversation' => array( 'type' => 'string' ) ),
+				),
+				'output_schema'       => array(
+					'type'       => 'object',
+					'properties' => array( 'messages' => array( 'type' => 'array', 'items' => $message ) ),
+				),
+				'execute_callback'    => array( self::class, 'history' ),
+				'permission_callback' => static fn(): bool => is_user_logged_in(),
+				'meta'                => array(
+					'show_in_rest' => true,
+					'annotations'  => array( 'readonly' => true, 'idempotent' => true ),
+				),
+			) );
+		}
+
+		/** @return array{messages:list<array<string,mixed>>}|WP_Error */
+		public static function history( array $input ) {
+			$conversation = (string) ( $input['conversation'] ?? '' );
+			$context = self::context( $conversation );
+			if ( is_wp_error( $context ) ) { return $context; }
+			[ $store, $scope, $user_id ] = $context;
+			// Push stores the projected text with the raw session, so the raw session stays packed.
+			$session = self::find( $store, $scope, $user_id, $conversation );
+			return array( 'messages' => is_array( $session['messages'] ?? null ) ? array_values( $session['messages'] ) : array() );
 		}
 
 		public static function cli_push( array $args, array $assoc ): void {
@@ -153,10 +204,10 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 
 		/**
 		 * Plain user and assistant text from Pi JSONL `message` entries, in file
-		 * order. Tool calls, tool results, thinking and non-message entries stay
-		 * only in the raw session.
+		 * order, each with the entry's timestamp when it has one. Tool calls, tool
+		 * results, thinking and non-message entries stay only in the raw session.
 		 *
-		 * @return list<array{role:string,content:string}>
+		 * @return list<array{role:string,content:string,metadata?:array{timestamp:string}}>
 		 */
 		public static function project( string $raw ): array {
 			$messages = array();
@@ -172,7 +223,10 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 					}
 					$content = implode( "\n", $parts );
 				}
-				if ( is_string( $content ) && '' !== trim( $content ) ) { $messages[] = array( 'role' => $message['role'], 'content' => $content ); }
+				if ( ! is_string( $content ) || '' === trim( $content ) ) { continue; }
+				$projected = array( 'role' => $message['role'], 'content' => $content );
+				if ( is_string( $entry['timestamp'] ?? null ) && '' !== $entry['timestamp'] ) { $projected['metadata'] = array( 'timestamp' => $entry['timestamp'] ); }
+				$messages[] = $projected;
 			}
 			return $messages;
 		}
@@ -192,10 +246,32 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 
 		/** @return array<string,mixed>|null */
 		private static function find( WP_Agent_Conversation_Store $store, WP_Agent_Workspace_Scope $scope, int $user_id, string $conversation ): ?array {
+			$index = get_user_meta( $user_id, self::INDEX_META_KEY, true );
+			$known = is_array( $index ) && is_string( $index[ $conversation ] ?? null ) ? $store->get_session( $index[ $conversation ] ) : null;
+			if ( null !== $known && self::is_session_for( $known, $scope, $user_id, $conversation ) ) { return $known; }
+			// The first lookup of a conversation scans once, then remembers its session.
 			foreach ( self::sessions( $store, $scope, $user_id ) as $session ) {
-				if ( $conversation === ( $session['metadata'][ self::META_KEY ]['conversation'] ?? null ) ) { return $session; }
+				if ( $conversation === ( $session['metadata'][ self::META_KEY ]['conversation'] ?? null ) ) {
+					self::remember( $user_id, $conversation, (string) $session['session_id'] );
+					return $store->get_session( (string) $session['session_id'] ) ?? $session;
+				}
 			}
 			return null;
+		}
+
+		/** Whether a stored session is the user's session for the conversation in this scope. */
+		private static function is_session_for( array $session, WP_Agent_Workspace_Scope $scope, int $user_id, string $conversation ): bool {
+			return $user_id === (int) ( $session['user_id'] ?? 0 )
+				&& $scope->workspace_type === ( $session['workspace_type'] ?? null )
+				&& $scope->workspace_id === ( $session['workspace_id'] ?? null )
+				&& $conversation === ( $session['metadata'][ self::META_KEY ]['conversation'] ?? null );
+		}
+
+		private static function remember( int $user_id, string $conversation, string $session_id ): void {
+			$index = get_user_meta( $user_id, self::INDEX_META_KEY, true );
+			$index = is_array( $index ) ? $index : array();
+			$index[ $conversation ] = $session_id;
+			update_user_meta( $user_id, self::INDEX_META_KEY, $index );
 		}
 
 		/** @return Generator<array<string,mixed>> Each of the user's sessions in the scope, a page at a time. */

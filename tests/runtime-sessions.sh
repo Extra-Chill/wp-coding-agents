@@ -110,6 +110,37 @@ assert actual == expected, json.dumps(actual, ensure_ascii=False, indent=1)
 PY
 step 'agents/get-conversation-session shows the projected user/assistant text'
 
+# The history ability returns the same text over REST, each message with Pi's timestamp, for its owner only.
+cat > "$TMP/history.php" <<'PHP'
+<?php
+$request = new WP_REST_Request( "GET", "/wp-abilities/v1/abilities/wp-coding-agents/get-runtime-conversation/run" );
+$request->set_query_params( array( "input" => array( "conversation" => $args[0] ) ) );
+$response = rest_do_request( $request );
+if ( 200 !== $response->get_status() ) { fwrite( STDERR, wp_json_encode( $response->get_data() ) ); exit( 1 ); }
+echo wp_json_encode( $response->get_data()["messages"] );
+PHP
+wp --user=agent eval-file "$TMP/history.php" conv-962 > "$TMP/history.json"
+wp --user=other eval-file "$TMP/history.php" conv-962 > "$TMP/history-other.json"
+python3 - "$TMP/history.json" "$TMP/messages.json" "$TMP/history-other.json" <<'PY'
+import json, sys
+history, stored, other = (json.load(open(path)) for path in sys.argv[1:])
+assert [(m["role"], m["content"]) for m in history] == [(m["role"], m["content"]) for m in stored], history
+assert history[0]["metadata"]["timestamp"] == "2026-12-05T16:12:40.344Z", history[0]
+assert history[-1]["metadata"]["timestamp"] == "2026-12-05T16:20:00.000Z", history[-1]
+assert other == [], other
+PY
+step 'the history ability returns timestamped text over REST, for its owner only'
+
+# A lookup reads the one session the user's index names, and only when it is theirs.
+# shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+[ "$(wp --user=agent eval 'echo get_user_meta( get_current_user_id(), "wp_coding_agents_runtime_sessions", true )["conv-962"] ?? "";')" = "$first" ] || { echo 'FAIL: the index does not name the pushed session'; exit 1; }
+# shellcheck disable=SC2016
+printf '%s\n' '<?php update_user_meta( get_user_by( "login", "other" )->ID, "wp_coding_agents_runtime_sessions", array( "conv-962" => $args[0] ) );' > "$TMP/forge-index.php"
+wp eval-file "$TMP/forge-index.php" "$first"
+wp --user=other eval-file "$TMP/history.php" conv-962 > "$TMP/history-forged.json"
+[ "$(cat "$TMP/history-forged.json")" = '[]' ] || { echo "FAIL: an index entry reached another user's session"; exit 1; }
+step "the index names each conversation's session, and never reaches another user's"
+
 # A large session (multi-MiB, poorly compressible tool output) survives too.
 python3 - "$FIXTURE" > "$TMP/large.jsonl" <<'PY'
 import base64, json, os, sys
