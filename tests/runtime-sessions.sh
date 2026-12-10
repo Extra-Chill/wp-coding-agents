@@ -131,6 +131,16 @@ assert other == [], other
 PY
 step 'the history ability returns timestamped text over REST, for its owner only'
 
+# A lookup reads the one session the user's index names, and only when it is theirs.
+# shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+[ "$(wp --user=agent eval 'echo get_user_meta( get_current_user_id(), "wp_coding_agents_runtime_sessions", true )["conv-962"] ?? "";')" = "$first" ] || { echo 'FAIL: the index does not name the pushed session'; exit 1; }
+# shellcheck disable=SC2016
+printf '%s\n' '<?php update_user_meta( get_user_by( "login", "other" )->ID, "wp_coding_agents_runtime_sessions", array( "conv-962" => $args[0] ) );' > "$TMP/forge-index.php"
+wp eval-file "$TMP/forge-index.php" "$first"
+wp --user=other eval-file "$TMP/history.php" conv-962 > "$TMP/history-forged.json"
+[ "$(cat "$TMP/history-forged.json")" = '[]' ] || { echo "FAIL: an index entry reached another user's session"; exit 1; }
+step "the index names each conversation's session, and never reaches another user's"
+
 # A large session (multi-MiB, poorly compressible tool output) survives too.
 python3 - "$FIXTURE" > "$TMP/large.jsonl" <<'PY'
 import base64, json, os, sys
