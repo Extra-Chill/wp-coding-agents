@@ -56,6 +56,21 @@ external_wordpress_prepare_transport() {
     else
       rm -f "$(external_wordpress_site_exec_command)"
     fi
+    # Commands under their usual names that reach the site the fast way; a runtime opts in by
+    # putting this directory first on the agent's PATH. `wp` is wp-control. The searches need both
+    # the mount and site-exec: they run mounted-site searches on the host.
+    local tools_dir name
+    tools_dir="$(runtime_project_root)/.wp-coding-agents/site-tools"
+    rm -rf "$tools_dir"
+    mkdir -p "$tools_dir"
+    ln -s ../bin/wp-control "$tools_dir/wp"
+    if [ -n "${WORDPRESS_MOUNT:-}" ] && [ -n "${SITE_EXEC_TRANSPORT_JSON:-}" ]; then
+      cp "$SCRIPT_DIR/scripts/site-search.py" "$tools_dir/grep"
+      chmod 0755 "$tools_dir/grep"
+      for name in egrep fgrep find rg; do
+        ln -s grep "$tools_dir/$name"
+      done
+    fi
     rm -f "$control_dir/kimaki" "$control_dir/kimaki-seed-credential"
     chmod 0755 "$control_command"
     # The bridge launcher exists only when this install runs the Roadie chat bridge.
@@ -65,11 +80,15 @@ external_wordpress_prepare_transport() {
     else
       rm -f "$bridge_command"
     fi
-    python3 - "$profile_file" "$WORDPRESS_PATH" "${WORDPRESS_USER:-}" <<'PY'
+    python3 - "$profile_file" "$WORDPRESS_PATH" "${WORDPRESS_USER:-}" "${WORDPRESS_MOUNT:-}" <<'PY'
 import json, sys
-path, wordpress_path, wordpress_user = sys.argv[1:]
+path, wordpress_path, wordpress_user, wordpress_mount = sys.argv[1:]
 with open(path, "w", encoding="utf-8") as stream:
-    json.dump({"wordpress_path": wordpress_path, "wordpress_user": wordpress_user}, stream, indent=2)
+    json.dump(
+        {"wordpress_path": wordpress_path, "wordpress_user": wordpress_user, "wordpress_mount": wordpress_mount},
+        stream,
+        indent=2,
+    )
     stream.write("\n")
 PY
   fi
