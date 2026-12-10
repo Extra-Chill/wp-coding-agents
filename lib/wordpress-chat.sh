@@ -279,8 +279,8 @@ wordpress_chat_channels_file() {
 # Ensure the `wordpress:<context>` channel resolves in ROADIE_CHANNELS_CONFIG
 # (ensureRuntime refuses an unconfigured channel). channels.yaml is
 # operator-owned policy, so the edit is text-preserving: a missing file is
-# created, a block- or flow-style `channels:` mapping gains one entry, and
-# anything this cannot edit safely becomes a pending item instead of a rewrite.
+# created, a block- or flow-style `channels:` mapping gains one entry (or
+# upgrades the legacy empty entry), and unsafe edits are left to the operator.
 wordpress_chat_ensure_channel() {
   wordpress_chat_enabled || return 0
   local file channel outcome status=0
@@ -296,13 +296,34 @@ from pathlib import Path
 
 file = Path(sys.argv[1])
 channel = sys.argv[2]
-entry = '"%s": {}' % channel
+key = '"%s":' % channel
+# agents/chat already authorizes the caller before queuing the turn.
+policy = '{ respond: always, threads: per-message }'
+entry = f'{key} {policy}'
 if not file.exists():
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text("channels:\n  %s\n" % entry, encoding="utf-8")
     print("created")
     raise SystemExit
-text = file.read_text(encoding="utf-8")
+text = file.read_bytes().decode("utf-8")
+# Match only the empty entry this installer used to write, in the block
+# mapping or immediately after the opening brace of a flow mapping.
+flow = re.search(r"^channels:[ \t]*\{", text, flags=re.M)
+block = re.search(r"^channels:[ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)", text, flags=re.M)
+legacy = None
+if flow:
+    legacy = re.match(r"[ \t]*" + re.escape(key) + r"[ \t]*(\{\})(?=\s*[,}])", text[flow.end():])
+    offset = flow.end()
+elif block:
+    offset = block.end()
+    end = re.search(r"^[^ \t#\r\n]", text[offset:], flags=re.M)
+    body = text[offset:offset + end.start()] if end else text[offset:]
+    legacy = re.search(r"^  " + re.escape(key) + r"[ \t]*(\{\})(?=[ \t]*(?:#[^\r\n]*)?\r?$)", body, flags=re.M)
+if legacy:
+    start, end = legacy.span(1)
+    file.write_bytes((text[:offset + start] + policy + text[offset + end:]).encode("utf-8"))
+    print("upgraded")
+    raise SystemExit
 if channel in text:
     print("present")
     raise SystemExit
@@ -310,14 +331,14 @@ if not text.strip():
     file.write_text("channels:\n  %s\n" % entry, encoding="utf-8")
     print("created")
     raise SystemExit
-lines = text.splitlines(keepends=True)
-for index, line in enumerate(lines):
-    if re.match(r"^channels:\s*(#.*)?$", line):
-        lines.insert(index + 1, "  %s\n" % entry)
-        file.write_text("".join(lines), encoding="utf-8")
-        print("inserted")
-        raise SystemExit
-flow = re.search(r"^channels:\s*\{", text, flags=re.M)
+if block:
+    position = block.end()
+    header = block.group()
+    newline = "\r\n" if header.endswith("\r\n") else "\n"
+    prefix = "" if header.endswith("\n") else newline
+    file.write_text(text[:position] + prefix + "  " + entry + newline + text[position:], encoding="utf-8")
+    print("inserted")
+    raise SystemExit
 if flow:
     position = flow.end()
     separator = "" if text[position:].lstrip().startswith("}") else ", "
@@ -329,14 +350,14 @@ raise SystemExit(3)
 PY
 )" || status=$?
   case "$outcome" in
-    created|inserted)
+    created|inserted|upgraded)
       log "  channels.yaml: $outcome \"$channel\" in $file"
       [ -z "${UPDATED_ITEMS+x}" ] || UPDATED_ITEMS+=("Roadie channel $channel ($file)")
       ;;
     present) ;;
     *)
       warn "  Could not add \"$channel\" to $file automatically (status $status)."
-      warn "  Add it under channels: so Roadie admits the bound WordPress context."
+      warn "  Add it under channels: with respond: always and threads: per-message so Roadie answers the bound WordPress context."
       [ -z "${PENDING_ITEMS+x}" ] || PENDING_ITEMS+=("Roadie channels.yaml entry \"$channel\" in $file")
       ;;
   esac

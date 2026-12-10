@@ -14,6 +14,11 @@
  * queues a message for a configured runtime ID as a `dispatch` inbound event.
  */
 
+use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Principal_Conversation_Store;
+use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+
 defined( 'ABSPATH' ) || exit;
 
 if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
@@ -295,8 +300,9 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
  * untouched. Each accepted turn validates permission as the authenticated WP
  * user and is durably queued as one inbound event with conversation_id = the
  * WP session_id; the runtime claims it with the existing claim/ack contract.
- * The WP session is durably mapped to a runtime conversation ID on the first
- * turn; a continuing session without a mapping fails closed. Cancellation
+ * A session-less turn creates an owned session in the agents-api store and
+ * durably maps it to a runtime conversation ID. A continuing session without
+ * a mapping fails closed. Cancellation
  * flows through the same queue via `wp_agent_chat_run_cancel_handler`.
  *
  * Answers to a waiting run (#778): `agents/queue-chat-message` stores the
@@ -344,8 +350,12 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			if ( null === $run_id || strlen( $run_id ) > 180 || null === $message ) { return new WP_Error( 'wp_coding_agents_runtime_chat_invalid_turn', 'Runtime-backed chat requires a bounded run_id and a message.', array( 'status' => 400 ) ); }
 			$session_id = self::text( $input['session_id'] ?? null );
 			$new_session = null === $session_id;
-			$session_id = $session_id ?? 'wpca-' . wp_generate_uuid4();
-			if ( strlen( $session_id ) > 191 ) { return new WP_Error( 'wp_coding_agents_runtime_chat_invalid_turn', 'Runtime-backed chat requires a bounded session_id.', array( 'status' => 400 ) ); }
+			if ( $new_session ) {
+				$session_id = self::create_canonical_session( $input, $agent );
+				if ( is_wp_error( $session_id ) ) { return $session_id; }
+			} elseif ( strlen( $session_id ) > 191 ) {
+				return new WP_Error( 'wp_coding_agents_runtime_chat_invalid_turn', 'Runtime-backed chat requires a bounded session_id.', array( 'status' => 400 ) );
+			}
 			$mapping = self::ensure_conversation_mapping( $session_id, $runtime_id, $new_session );
 			if ( is_wp_error( $mapping ) ) { return $mapping; }
 			$attachments = array();
@@ -376,6 +386,39 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				'completed' => false,
 				'metadata' => array( 'wp_coding_agents' => array( 'pending' => true, 'runtime_id' => $runtime_id, 'event_id' => $queued['id'], 'duplicate' => ! $queued['new'], 'runtime_conversation_id' => $mapping['runtime_conversation_id'] ) ),
 			);
+		}
+
+		/** @return string|WP_Error */
+		private static function create_canonical_session( array $input, string $agent ) {
+			if ( ! class_exists( WP_Agent_Chat_Run_Control::class ) ) {
+				return new WP_Error( 'wp_coding_agents_runtime_chat_session_unavailable', 'The agents-api chat run contract is unavailable.' );
+			}
+			$context = WP_Agent_Chat_Run_Control::context_from_input( $input );
+			if ( is_wp_error( $context ) ) { return $context; }
+
+			$store = $context['conversation_store'];
+			$owner = $context['owner'];
+			if ( ! $store instanceof WP_Agent_Conversation_Store || ! is_array( $owner ) ) {
+				return new WP_Error( 'wp_coding_agents_runtime_chat_session_unavailable', 'Runtime-backed chat requires a canonical conversation store and owner.' );
+			}
+
+			try {
+				// Match start_run()'s site scope when the request omits a workspace.
+				$workspace = $context['workspace'] ?? WP_Agent_Workspace_Scope::from_parts( 'site', function_exists( 'get_current_blog_id' ) ? (string) get_current_blog_id() : 'default' );
+				if ( 'user' === $owner['type'] && (int) $owner['key'] > 0 && (string) (int) $owner['key'] === $owner['key'] ) {
+					$session_id = $store->create_session( $workspace, (int) $owner['key'], $agent );
+				} elseif ( $store instanceof WP_Agent_Principal_Conversation_Store ) {
+					$session_id = $store->create_session_for_owner( $workspace, $owner, $agent );
+				} else {
+					return new WP_Error( 'wp_coding_agents_runtime_chat_session_unavailable', 'The canonical conversation store does not support this owner.' );
+				}
+			} catch ( \InvalidArgumentException | \RuntimeException $error ) {
+				return new WP_Error( 'wp_coding_agents_runtime_chat_session_failed', $error->getMessage() );
+			}
+			if ( '' === $session_id || trim( $session_id ) !== $session_id || strlen( $session_id ) > 191 ) {
+				return new WP_Error( 'wp_coding_agents_runtime_chat_session_failed', 'The canonical conversation store returned no usable session ID.' );
+			}
+			return $session_id;
 		}
 
 		/** Claim queued answers only for sessions this layer durably mapped to a configured runtime. @param mixed $handler @return mixed */

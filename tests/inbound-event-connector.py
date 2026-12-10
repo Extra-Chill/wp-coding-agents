@@ -66,12 +66,17 @@ with tempfile.TemporaryDirectory() as temp:
     assert "poll --format=json --runtime-id=runtime" in log.read_text()
     state.write_text(json.dumps({"status": "empty"}))
     assert subprocess.run([str(connector), "--once"], env=env, capture_output=True).returncode == 0
+    state.write_text(json.dumps({"status": "claimed", "claim": {"id": 9}}))
+    result = subprocess.run([str(connector), "--once"], env=env, capture_output=True, text=True)
+    assert result.returncode == 1 and "invalid claim envelope; no usable lease" in result.stderr
+    assert " retry " not in log.read_text()
     for status in (500, 302):
         Receiver.status = status
         state.write_text(json.dumps({"status": "claimed", "claim": claim("1710000002.000001", "1710000000.000001")}))
         result = subprocess.run([str(connector), "--once"], env=env, capture_output=True, text=True)
         outputs.append(result.stdout + result.stderr)
         assert result.returncode == 1 and "retry 9 --lease-token=lease-9" in log.read_text()
+        assert f"Retrying inbound claim 9 in 1s: local delivery returned HTTP {status}" in result.stderr
     Receiver.status = 200
     bad = claim("1710000003.000001", "1710000000.000001")
     del bad["event"]["attributes"]["actor_id"]
@@ -85,6 +90,7 @@ with tempfile.TemporaryDirectory() as temp:
     result = subprocess.run([str(connector), "--once"], env=env, capture_output=True, text=True)
     outputs.append(result.stdout + result.stderr)
     assert result.returncode == 1 and len(Receiver.requests) == 4
+    assert "claim rejected: event runtime does not match connector runtime" in result.stderr
     attached = claim("1710000005.000001", "1710000000.000001")
     attached["event"]["attachments"] = [{"type": "image", "url": "https://example.com/a.png"}]
     state.write_text(json.dumps({"status": "claimed", "claim": attached}))
@@ -101,7 +107,9 @@ with tempfile.TemporaryDirectory() as temp:
     # included) to the Roadie wordpress-platform plugin's loopback ingress,
     # signed with the WordPress-surface secret.
     env_wp = env | {"WP_CODING_AGENTS_INBOUND_WORDPRESS_ENABLED": "1", "WP_CODING_AGENTS_INBOUND_WORDPRESS_ENDPOINT": f"http://127.0.0.1:{server.server_port}/wordpress/events", "WP_CODING_AGENTS_INBOUND_WORDPRESS_SIGNING_SECRET_ENV": "TEST_WP_SECRET", "TEST_WP_SECRET": WP_SECRET}
-    state.write_text(json.dumps({"status": "claimed", "claim": wp_claim("run_1", attachments=[{"type": "image", "url": "https://example.com/a.png"}])}))
+    queued_claim = wp_claim("run_1", attachments=[{"type": "image", "url": "https://example.com/a.png"}])
+    queued_claim["attempts"] = 17
+    state.write_text(json.dumps({"status": "claimed", "claim": queued_claim}))
     result = subprocess.run([str(connector), "--once"], env=env_wp, capture_output=True, text=True)
     outputs.append(result.stdout + result.stderr)
     assert result.returncode == 0 and len(Receiver.requests) == 5
@@ -109,7 +117,7 @@ with tempfile.TemporaryDirectory() as temp:
     expected = "v0=" + hmac.new(WP_SECRET.encode(), b"v0:" + wp_headers["X-WpCodingAgents-Request-Timestamp"].encode() + b":" + wp_body, hashlib.sha256).hexdigest()
     assert wp_headers["X-WpCodingAgents-Signature"] == expected and wp_headers["Content-Type"] == "application/json"
     wp_payload = json.loads(wp_body)
-    assert wp_payload["event"] == wp_claim("run_1", attachments=[{"type": "image", "url": "https://example.com/a.png"}])["event"]
+    assert wp_payload == {"event": queued_claim["event"]}
     assert " ack 11 --lease-token=lease-11" in log.read_text()
     # A cancel rides the same path; a malformed event or a surface that was
     # never enabled is retried, never guessed at.
@@ -129,5 +137,6 @@ with tempfile.TemporaryDirectory() as temp:
     assert result.returncode == 1 and len(Receiver.requests) == 6, "WordPress delivery must be explicitly enabled"
     observed = connector.read_text() + log.read_text() + "".join(outputs)
     assert SECRET not in observed and WP_SECRET not in observed and MESSAGE not in observed
+    assert all(private not in "".join(outputs) for private in ("lease-9", "lease-11", "tok-1"))
     server.shutdown()
 print("OK: inbound event connector assertions passed")

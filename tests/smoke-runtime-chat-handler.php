@@ -13,14 +13,66 @@ namespace AgentsAPI\AI\Channels {
 	function agents_chat_permission( array $input ): bool { return (bool) $GLOBALS['chat_permission']; }
 }
 
+namespace AgentsAPI\Core\Workspace {
+	class WP_Agent_Workspace_Scope {
+		private function __construct( public string $type, public string $id ) {}
+		public static function from_parts( string $type, string $id ): self { return new self( $type, $id ); }
+	}
+}
+
+namespace AgentsAPI\Core\Database\Chat {
+	use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+
+	interface WP_Agent_Conversation_Store {
+		public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '' ): string;
+	}
+
+	interface WP_Agent_Principal_Conversation_Store extends WP_Agent_Conversation_Store {
+		public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '' ): string;
+	}
+
+	class FakeConversationStore implements WP_Agent_Principal_Conversation_Store {
+		public array $sessions = array();
+		public bool $fail_create = false;
+
+		public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '' ): string {
+			return $this->create_session_for_owner( $workspace, array( 'type' => 'user', 'key' => (string) $user_id ), $agent_slug );
+		}
+
+		public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '' ): string {
+			if ( $this->fail_create ) { return ''; }
+			$id = 'canonical-' . ( count( $this->sessions ) + 1 );
+			$this->sessions[ $id ] = compact( 'workspace', 'owner', 'agent_slug' );
+			return $id;
+		}
+	}
+}
+
 namespace AgentsAPI\AI {
-	// Stub of the canonical queued-input contract (#778): queue_message stores
-	// an answer where agents/claim-chat-run-input drains it for the waiting run.
+	use AgentsAPI\Core\Database\Chat\FakeConversationStore;
+	use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+
 	class WP_Agent_Chat_Run_Control {
 		public static mixed $queue_result = null;
 		public static array $queue_calls = array();
+		public static ?FakeConversationStore $store = null;
+
 		public static function context_from_input( array $input ): array {
-			return array( 'workspace' => null, 'owner' => array( 'type' => 'user', 'key' => (string) \get_current_user_id() ), 'principal' => null, 'conversation_store' => null );
+			return array(
+				'workspace' => $input['workspace'] ?? null,
+				'owner' => $input['principal_owner'] ?? array( 'type' => 'user', 'key' => (string) \get_current_user_id() ),
+				'conversation_store' => self::$store,
+			);
+		}
+
+		// Mirror the run-start ownership gate against the store, not the runtime mapping.
+		public static function start_run( string $run_id, string $session_id, array $metadata, ?WP_Agent_Workspace_Scope $workspace, array $owner, FakeConversationStore $store ): array|\WP_Error {
+			$workspace ??= WP_Agent_Workspace_Scope::from_parts( 'site', (string) \get_current_blog_id() );
+			$session = $store->sessions[ $session_id ] ?? null;
+			if ( null === $session || $session['workspace'] != $workspace || $session['owner'] !== $owner ) {
+				return new \WP_Error( 'agents_chat_run_owner_forbidden', 'The canonical conversation session is not owned by this workspace principal.' );
+			}
+			return array( 'run_id' => $run_id, 'session_id' => $session_id, 'status' => 'running' );
 		}
 		public static function queue_message( array $input, mixed $workspace = null, mixed $owner = null, mixed $store = null ): mixed {
 			self::$queue_calls[] = array( 'input' => $input, 'owner' => $owner );
@@ -30,6 +82,10 @@ namespace AgentsAPI\AI {
 }
 
 namespace {
+use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
+use AgentsAPI\Core\Database\Chat\FakeConversationStore;
+use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+
 define( 'ABSPATH', __DIR__ . '/' );
 define( 'ARRAY_A', 'ARRAY_A' );
 class WP_Error { public function __construct( public string $code = '', public string $message = '', public mixed $data = null ) {} public function get_error_code(): string { return $this->code; } }
@@ -43,6 +99,7 @@ function get_option( string $key, mixed $default = false ): mixed { global $opti
 function update_option( string $key, mixed $value, mixed $autoload = null ): bool { global $options; $options[ $key ] = $value; return true; }
 function dbDelta( string $sql ): void {}
 function get_current_user_id(): int { global $current_user_id; return $current_user_id; }
+function get_current_blog_id(): int { return 42; }
 function add_action( string $hook, callable $callback, int $priority = 10, int $accepted = 1 ): void {}
 function do_action( string $hook, mixed ...$args ): void { global $actions; $actions[] = array( $hook, $args ); }
 function add_filter( string $hook, callable $callback, int $priority = 10, int $accepted = 1 ): void { global $filters; $filters[ $hook ][] = $callback; }
@@ -92,10 +149,22 @@ $assert( 'an earlier registered handler is respected', $existing === apply_filte
 $handler = apply_filters( 'wp_agent_chat_handler', null, $turn );
 $assert( 'a configured agent gets the runtime chat handler', is_callable( $handler ) );
 
+$missing_store = call_user_func( $handler, $turn );
+$assert( 'a turn without a canonical store fails before mapping or enqueueing', is_wp_error( $missing_store ) && 'wp_coding_agents_runtime_chat_session_unavailable' === $missing_store->get_error_code() && ! $wpdb->maps && ! $wpdb->rows );
+$store = new FakeConversationStore();
+WP_Agent_Chat_Run_Control::$store = $store;
+$store->fail_create = true;
+$failed_session = call_user_func( $handler, $turn );
+$assert( 'a failed canonical session creation does not map or enqueue a turn', is_wp_error( $failed_session ) && 'wp_coding_agents_runtime_chat_session_failed' === $failed_session->get_error_code() && ! $wpdb->maps && ! $wpdb->rows );
+$store->fail_create = false;
+
 $result = call_user_func( $handler, $turn );
 $assert( 'a configured turn enqueues exactly one event', is_array( $result ) && 1 === count( $wpdb->rows ) );
 $assert( 'the turn returns a pending run', is_array( $result ) && false === $result['completed'] && '' === $result['reply'] && is_string( $result['session_id'] ) && '' !== $result['session_id'] && true === $result['metadata']['wp_coding_agents']['pending'] && false === $result['metadata']['wp_coding_agents']['duplicate'] );
 $session_id = is_array( $result ) ? $result['session_id'] : '';
+$context = WP_Agent_Chat_Run_Control::context_from_input( $turn );
+$started = WP_Agent_Chat_Run_Control::start_run( $turn['run_id'], $session_id, array(), $context['workspace'], $context['owner'], $context['conversation_store'] );
+$assert( 'the session-less turn creates a canonical session owned by the caller so start_run succeeds', is_array( $started ) && 'running' === $started['status'] && 'site-agent' === $store->sessions[ $session_id ]['agent_slug'] );
 $envelope = json_decode( $wpdb->rows[0]['envelope'] ?? '', true );
 $assert( 'the event carries conversation_id = WP session_id, the message, the acting user, and the run_id', is_array( $envelope ) && 'agents-chat' === $envelope['source'] && 'chat_message' === $envelope['type'] && $session_id === $envelope['conversation_id'] && 'runtime-chat-1' === $envelope['runtime_id'] && 'deploy the fix' === $envelope['message'] && 'run_0001' === $envelope['attributes']['run_id'] && '7' === $envelope['attributes']['actor_user_id'] && 'site-agent' === $envelope['attributes']['agent'] );
 $assert( 'the event carries the attachments', is_array( $envelope ) && array( array( 'type' => 'image', 'url' => 'https://example.com/a.png' ) ) === $envelope['attachments'] );
@@ -167,6 +236,16 @@ $claim = WpCodingAgents_Inbound_Events::claim( 'runtime-chat-1' );
 $assert( 'the configured runtime claims the chat turn with its attachments', is_array( $claim ) && 'runtime-chat-1' === $claim['event']['runtime_id'] && 'chat_message' === $claim['event']['type'] && array( array( 'type' => 'image', 'url' => 'https://example.com/a.png' ) ) === $claim['event']['attachments'] );
 $assert( 'a foreign lease token cannot acknowledge the claimed chat turn', ! WpCodingAgents_Inbound_Events::acknowledge( $claim['id'], 'wrong-token' ) );
 $assert( 'the lease owner acknowledges after the runtime accepts the turn', WpCodingAgents_Inbound_Events::acknowledge( $claim['id'], $claim['lease_token'] ) );
+
+$principal_turn = array_merge( $turn, array(
+	'run_id' => 'run_principal',
+	'workspace' => WP_Agent_Workspace_Scope::from_parts( 'site', '99' ),
+	'principal_owner' => array( 'type' => 'token', 'key' => 'client-1' ),
+) );
+$principal_result = call_user_func( $handler, $principal_turn );
+$context = WP_Agent_Chat_Run_Control::context_from_input( $principal_turn );
+$started = WP_Agent_Chat_Run_Control::start_run( $principal_turn['run_id'], is_array( $principal_result ) ? $principal_result['session_id'] : '', array(), $context['workspace'], $context['owner'], $context['conversation_store'] );
+$assert( 'session creation uses the resolved workspace and principal, not the acting WP user', is_array( $started ) && 'running' === $started['status'] );
 
 exit( $failures ? 1 : 0 );
 }
