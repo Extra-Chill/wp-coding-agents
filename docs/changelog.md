@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.30.0] - 2026-12-10
+
+### Added
+- site tools — wp, and grep/find on the mount through site-exec
+
 ## [3.29.3] - 2026-12-10
 
 ### Changed
