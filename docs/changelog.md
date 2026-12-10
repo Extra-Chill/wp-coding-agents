@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.29.0] - 2026-12-10
+
+### Added
+- report the agent's model with its injectable memory files
+
 ## [3.28.15] - 2026-12-10
 
 ### Changed
