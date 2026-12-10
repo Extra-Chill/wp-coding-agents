@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.29.1] - 2026-12-10
+
+### Fixed
+- restore WordPress runtime chat turn delivery
+
 ## [3.29.0] - 2026-12-10
 
 ### Added
