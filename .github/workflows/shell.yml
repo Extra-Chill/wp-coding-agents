@@ -159,6 +159,14 @@ jobs:
       - name: Run tests/runtime-sessions.sh
         run: bash tests/runtime-sessions.sh
 
+  runtime-model:
+    name: runtime model on a real WordPress
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run tests/runtime-model.sh
+        run: bash tests/runtime-model.sh
+
   plugin-updates:
     name: locked plugin updates on a real WordPress
     runs-on: ubuntu-latest
