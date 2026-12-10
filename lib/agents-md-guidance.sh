@@ -699,6 +699,8 @@ if site_exec:
         f"`{wordpress_path}`. Search the site there, for example `{site_exec} grep -rl <text> {wordpress_path}/wp-content`: "
         "it runs where the files are, so it is far faster than searching through a mount."
     )
+if mount and site_exec:
+    lines.append(f"`grep` and `find` on `{mount}` run on the WordPress host, so searching the mounted site is fast.")
 lines.append("Use the control command for live WordPress state and abilities.")
 if not mount:
     lines.append(
