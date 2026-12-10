@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.29.2] - 2026-12-10
+
+### Changed
+- Update @extrachill/roadie to 0.102.0
+
 ## [3.29.1] - 2026-12-10
 
 ### Fixed
