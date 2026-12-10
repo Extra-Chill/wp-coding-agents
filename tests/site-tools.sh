@@ -1,6 +1,6 @@
 #!/bin/bash
-# .wp-coding-agents/site-search: grep and find on the mounted site run on the WordPress host
-# through site-exec; every other search runs the real local binary unchanged.
+# .wp-coding-agents/site-tools: `wp` runs wp-control; grep and find on the mounted site run on the
+# WordPress host through site-exec; every other search runs the real local binary unchanged.
 set -eu
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
@@ -48,10 +48,10 @@ RUNTIME_PROJECT_ROOT="$TMP/project"
 SITE_PATH="$RUNTIME_PROJECT_ROOT"
 WORDPRESS_PATH="$HOST"
 WP_CONTROL_TRANSPORT_JSON="[\"$TMP/bin/transport\"]"
-SEARCH_DIR="$RUNTIME_PROJECT_ROOT/.wp-coding-agents/site-search"
+SEARCH_DIR="$RUNTIME_PROJECT_ROOT/.wp-coding-agents/site-tools"
 PROFILE="$RUNTIME_PROJECT_ROOT/.wp-coding-agents/wordpress.json"
 
-echo "site-search: installation"
+echo "site-tools: installation"
 installed_names() { (cd "$SEARCH_DIR" 2>/dev/null && ls) | tr '\n' ' '; }
 for case in 'mount-only|1||' 'site-exec-only||1|' 'neither|||'; do
   IFS='|' read -r label with_mount with_exec _ <<< "$case"
@@ -60,7 +60,7 @@ for case in 'mount-only|1||' 'site-exec-only||1|' 'neither|||'; do
   [ -z "$with_exec" ] || export SITE_EXEC_TRANSPORT_JSON="[\"$TMP/bin/transport\"]"
   mkdir -p "$SEARCH_DIR" && touch "$SEARCH_DIR/grep"
   external_wordpress_prepare_transport
-  if [ -e "$SEARCH_DIR" ]; then fail "$label installed site-search"; else ok "$label installs nothing"; fi
+  [ "$(installed_names)" = 'wp ' ] && ok "$label installs only wp" || fail "$label installed: $(installed_names)"
 done
 [ "$(python3 -c 'import json,sys; print(repr(json.load(open(sys.argv[1]))["wordpress_mount"]))' "$PROFILE")" = "''" ] \
   && ok "wordpress.json has an empty wordpress_mount without a mount" || fail "wordpress_mount not empty"
@@ -68,7 +68,7 @@ done
 WORDPRESS_MOUNT="$MOUNT"
 export SITE_EXEC_TRANSPORT_JSON="[\"$TMP/bin/transport\"]"
 external_wordpress_prepare_transport
-[ "$(installed_names)" = 'egrep fgrep find grep rg ' ] && ok "installs grep egrep fgrep find rg" || fail "installed: $(installed_names)"
+[ "$(installed_names)" = 'egrep fgrep find grep rg wp ' ] && ok "installs grep egrep fgrep find rg wp" || fail "installed: $(installed_names)"
 cmp -s "$SCRIPT_DIR/scripts/site-search.py" "$SEARCH_DIR/grep" && [ "$(stat -c %a "$SEARCH_DIR/grep")" = 755 ] \
   && ok "grep is the script, mode 0755" || fail "grep is not the script with mode 0755"
 for name in egrep fgrep find rg; do
@@ -78,12 +78,20 @@ done
   && ok "wordpress.json records wordpress_mount" || fail "wordpress_mount missing"
 
 export PATH="$SEARCH_DIR:$REAL_PATH"
-[ "$(command -v grep)" = "$SEARCH_DIR/grep" ] || fail "site-search is not first on PATH"
+[ "$(command -v grep)" = "$SEARCH_DIR/grep" ] || fail "site-tools is not first on PATH"
+
+# `wp` is wp-control: the call reaches the control transport with its arguments.
+rm -f "$TRANSPORT_LOG"
+printf '#!/bin/bash\nprintf "%%s\\n" "$@" > "%s"\n' "$TRANSPORT_LOG" > "$TMP/bin/control-transport"
+chmod +x "$TMP/bin/control-transport"
+WP_CONTROL_TRANSPORT_JSON="[\"$TMP/bin/control-transport\"]" WP_CONTROL_WORKER=0 wp option get blogname >/dev/null 2>&1 || true
+grep -qx 'blogname' "$TRANSPORT_LOG" 2>/dev/null && grep -qx 'option' "$TRANSPORT_LOG" \
+  && ok "wp runs wp-control with its arguments" || fail "wp did not reach the control transport: $(tr '\n' ' ' < "$TRANSPORT_LOG" 2>/dev/null)"
 
 # run_case <label> <working directory> <expected status> <expected stdout> <expected transport argv>
 # <command...>. An empty argv means the transport must not run. Stdout and argv show newlines as ';'
 # and NUL as '@'.
-echo "site-search: routing"
+echo "site-tools: routing"
 run_case() {
   local label="$1" dir="$2" want_status="$3" want_out="$4" want_argv="$5"
   shift 5
@@ -141,8 +149,8 @@ grep -q 'site-exec transport failed' "$TMP/err" && [ "$(wc -l < "$TMP/err")" -eq
 
 echo ""
 if [ "$FAILED" -eq 0 ]; then
-  echo "site-search: all assertions passed"
+  echo "site-tools: all assertions passed"
 else
-  echo "site-search: $FAILED assertion(s) failed"
+  echo "site-tools: $FAILED assertion(s) failed"
   exit 1
 fi

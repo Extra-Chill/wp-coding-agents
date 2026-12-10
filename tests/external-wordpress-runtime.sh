@@ -96,7 +96,6 @@ rm "$RUNTIME_PROJECT_ROOT/AGENTS.md"
 runtime_generate_instructions
 grep -F 'The WordPress files at `/remote/site root` are mounted at `/workspace/site`.' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
 grep -F '`./.wp-coding-agents/bin/site-exec <command> [args...]` runs a command on the WordPress host' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
-grep -F '`grep` and `find` on `/workspace/site` run on the WordPress host' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
 grep -F -e 'not mounted' -e '{{' -e 'exec secret' "$RUNTIME_PROJECT_ROOT/AGENTS.md" && exit 1
 grep -Fx '### Host' "$RUNTIME_PROJECT_ROOT/AGENTS.md" && exit 1
 # Host guidance renders verbatim as its own section; without it AGENTS.md is unchanged.

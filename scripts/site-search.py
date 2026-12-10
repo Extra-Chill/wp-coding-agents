@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run grep, egrep, fgrep, find or rg on the WordPress host when it searches only the mounted site.
 
-Installed as .wp-coding-agents/site-search/<name>; the name it is invoked as is the command it runs.
+Installed as .wp-coding-agents/site-tools/<name>; the name it is invoked as is the command it runs.
 Searches of the mount run through the site-exec transport, where the files are, with the mount
 translated to the host path and back. Everything else execs the real local binary unchanged.
 """

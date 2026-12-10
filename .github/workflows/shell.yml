@@ -331,7 +331,7 @@ jobs:
           - detect-site-domain
           - dmc-migration-inventory
           - external-wordpress-runtime
-          - site-search
+          - site-tools
           - homeboy-codebox-canary
           - homeboy-components
           - homeboy-project-id

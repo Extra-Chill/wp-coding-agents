@@ -56,17 +56,19 @@ external_wordpress_prepare_transport() {
     else
       rm -f "$(external_wordpress_site_exec_command)"
     fi
-    # Search commands that run mounted-site searches on the host; a runtime opts in by putting
-    # this directory first on the agent's PATH. They need both the mount and site-exec.
-    local search_dir name
-    search_dir="$(runtime_project_root)/.wp-coding-agents/site-search"
-    rm -rf "$search_dir"
+    # Commands under their usual names that reach the site the fast way; a runtime opts in by
+    # putting this directory first on the agent's PATH. `wp` is wp-control. The searches need both
+    # the mount and site-exec: they run mounted-site searches on the host.
+    local tools_dir name
+    tools_dir="$(runtime_project_root)/.wp-coding-agents/site-tools"
+    rm -rf "$tools_dir"
+    mkdir -p "$tools_dir"
+    ln -s ../bin/wp-control "$tools_dir/wp"
     if [ -n "${WORDPRESS_MOUNT:-}" ] && [ -n "${SITE_EXEC_TRANSPORT_JSON:-}" ]; then
-      mkdir -p "$search_dir"
-      cp "$SCRIPT_DIR/scripts/site-search.py" "$search_dir/grep"
-      chmod 0755 "$search_dir/grep"
+      cp "$SCRIPT_DIR/scripts/site-search.py" "$tools_dir/grep"
+      chmod 0755 "$tools_dir/grep"
       for name in egrep fgrep find rg; do
-        ln -s grep "$search_dir/$name"
+        ln -s grep "$tools_dir/$name"
       done
     fi
     rm -f "$control_dir/kimaki" "$control_dir/kimaki-seed-credential"

@@ -353,11 +353,12 @@ generated AGENTS.md states them for the agent:
   WordPress host. Setup then installs `.wp-coding-agents/bin/site-exec`, which
   appends its arguments to the transport. Searching the site through it runs
   where the files are, which is far faster than searching a network mount.
-- With both of the above, setup also installs `.wp-coding-agents/site-search`,
-  holding `grep`, `egrep`, `fgrep`, `find` and `rg`. A runtime that wants
-  mounted-site searches to run on the WordPress host puts this directory first
-  on the agent's PATH: searches of the mount run through site-exec and report
-  mount paths, and every other search runs the local binary unchanged.
+- Setup also installs `.wp-coding-agents/site-tools`, which a runtime can put
+  first on the agent's PATH so the usual command names reach the site the fast
+  way. `wp` there is `wp-control`. With both of the above it also holds `grep`,
+  `egrep`, `fgrep`, `find` and `rg`: searches of the mount run through site-exec
+  on the WordPress host and report mount paths, and every other search runs the
+  local binary unchanged.
 - `--host-guidance <file>`: an absolute path to a readable Markdown file written
   by whoever runs the runtime, for example what persists between sessions, how
   scheduled wakes arrive, turn limits, or how replies reach each chat surface.
