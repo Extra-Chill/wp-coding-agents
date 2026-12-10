@@ -8,7 +8,7 @@ request:
 
 ```json
 "agent": { "agent_id": 1, "agent_slug": "franklin", "agent_name": "Franklin",
-           "model": { "provider": "wpcom", "model": "balanced" } }
+           "model": { "provider": "anthropic", "model": "claude-sonnet-5-5" } }
 ```
 
 The model is what Data Machine resolves for the agent in its `agent` mode, the
@@ -18,7 +18,7 @@ strings are empty when nothing is set. Set it with Data Machine's agent or site
 settings, for example:
 
 ```sh
-wp datamachine agents config <agent> --set='mode_models={"agent":{"provider":"wpcom","model":"balanced"}}'
+wp datamachine agents config <agent> --set='mode_models={"agent":{"provider":"anthropic","model":"claude-sonnet-5-5"}}'
 ```
 
 The runtime decides which of these it can run and falls back to its own default

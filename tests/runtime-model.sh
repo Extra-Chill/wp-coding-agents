@@ -65,6 +65,6 @@ expect 'no model set' '200 {"provider":"","model":""}'
 wp datamachine settings set default_provider openai >/dev/null
 wp datamachine settings set default_model gpt-5.5 >/dev/null
 expect "the site's default model" '200 {"provider":"openai","model":"gpt-5.5"}'
-wp datamachine agents config agent --set='mode_models={"agent":{"provider":"wpcom","model":"balanced"}}' >/dev/null
-expect "the agent's own model" '200 {"provider":"wpcom","model":"balanced"}'
+wp datamachine agents config agent --set='mode_models={"agent":{"provider":"anthropic","model":"claude-sonnet-5-5"}}' >/dev/null
+expect "the agent's own model" '200 {"provider":"anthropic","model":"claude-sonnet-5-5"}'
 echo 'PASS: runtime model'
