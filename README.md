@@ -448,6 +448,8 @@ site: before a turn, if the local file is missing, run
 after a successful turn, pipe the file to
 `wp coding-agents session push <conversation>`. Both store it in the site's
 Agents API conversation store. See [runtime sessions](docs/runtime-sessions.md).
+The agent's context from Data Machine also carries the agent's model, so the
+runtime can run the model the site chose. See [runtime model](docs/runtime-model.md).
 A long-running process that runs turns for callers serves the
 [turn contract](docs/turn-contract.md) (`wca-turn/1`), which uses these commands
 as its session store.

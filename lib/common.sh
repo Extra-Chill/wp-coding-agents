@@ -336,6 +336,24 @@ mu_plugin_template_sync() {
   [ "${EXTERNAL_WORDPRESS:-false}" = true ] || service_file_normalize_perms "$file"
 }
 
+# runtime_mu_plugin_install <template-file-name> <label>
+#
+# Install a mu-plugin a runtime needs on its site. External WordPress runtimes
+# install into the site only through --wordpress-mount; without a mount the host
+# installs the mu-plugin itself.
+runtime_mu_plugin_install() {
+  local name="$1" label="$2"
+  if [ "${EXTERNAL_WORDPRESS:-false}" = true ]; then
+    if [ -z "${WORDPRESS_MOUNT:-}" ]; then
+      log "  $label: no --wordpress-mount — the host installs the mu-plugin"
+      return 0
+    fi
+    mu_plugin_template_sync "$name" "$label" "$WORDPRESS_MOUNT"
+    return
+  fi
+  mu_plugin_template_sync "$name" "$label"
+}
+
 # service_file_normalize_perms <file>
 #
 # Normalize ownership/mode of a service file wp-coding-agents just wrote
