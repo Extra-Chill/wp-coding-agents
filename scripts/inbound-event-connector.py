@@ -32,23 +32,36 @@ def control(argv, timeout=CONTROL_TIMEOUT):
     except (OSError, subprocess.TimeoutExpired):
         return None
 
-def valid_claim(value, runtime_id):
-    if not isinstance(value, dict) or set(value) != {"id", "lease_token", "event"} or not isinstance(value["id"], int) or value["id"] <= 0 or not isinstance(value["lease_token"], str) or not value["lease_token"]:
-        return False
+def has_lease(value):
+    return isinstance(value, dict) and type(value.get("id")) is int and value["id"] > 0 and isinstance(value.get("lease_token"), str) and bool(value["lease_token"])
+
+def claim_error(value, runtime_id):
+    # attempts is informational; older queue versions omit it.
+    if not has_lease(value) or set(value) - {"attempts"} != {"id", "lease_token", "event"}:
+        return "invalid claim envelope"
     event = value["event"]
     if not isinstance(event, dict) or set(event) - {"attachments"} != REQUIRED or not all(isinstance(event[key], str) and event[key] and len(event[key]) <= 65535 for key in REQUIRED - {"attributes"}):
-        return False
+        return "invalid event fields"
     attachments = event.get("attachments", [])
     if not isinstance(attachments, list) or len(attachments) > 8 or not all(isinstance(entry, dict) and entry for entry in attachments):
-        return False
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", event["source"]) or len(event["external_id"]) > 191 or not RUNTIME_ID.fullmatch(event["runtime_id"]) or event["runtime_id"] != runtime_id:
-        return False
+        return "invalid event attachments"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", event["source"]) or len(event["external_id"]) > 191:
+        return "invalid event identifiers"
+    if event["runtime_id"] != runtime_id:
+        return "event runtime does not match connector runtime"
     attributes = event["attributes"]
-    return isinstance(attributes, dict) and len(attributes) <= 8 and all(isinstance(k, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", k) and isinstance(v, str) and v and len(v) <= 191 for k, v in attributes.items()) and len(json.dumps(event, separators=(",", ":")).encode()) <= 8192
+    if not isinstance(attributes, dict) or len(attributes) > 8 or not all(isinstance(k, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", k) and isinstance(v, str) and v and len(v) <= 191 for k, v in attributes.items()):
+        return "invalid event attributes"
+    if len(json.dumps(event, separators=(",", ":")).encode()) > 8192:
+        return "event exceeds size limit"
+    return None
+
+class DeliveryError(Exception):
+    """A delivery failure with a log-safe reason."""
 
 def local_delivery_config(surface, enabled_var, endpoint_var, default_endpoint, secret_name_var):
     if os.environ.get(enabled_var) != "1":
-        raise ValueError(surface + " local delivery is not explicitly enabled")
+        raise DeliveryError(surface + " local delivery is not explicitly enabled")
     endpoint = os.environ.get(endpoint_var, default_endpoint)
     parsed = urllib.parse.urlparse(endpoint)
     try:
@@ -56,10 +69,10 @@ def local_delivery_config(surface, enabled_var, endpoint_var, default_endpoint, 
     except ValueError:
         loopback = False
     if parsed.scheme not in {"http", "https"} or not loopback or parsed.username or parsed.password or parsed.fragment:
-        raise ValueError(surface + " endpoint must be an http(s) loopback URL")
+        raise DeliveryError(surface + " endpoint must be an http(s) loopback URL")
     secret_name = os.environ.get(secret_name_var, "")
     if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", secret_name or "") or not os.environ.get(secret_name):
-        raise ValueError(surface + " signing secret environment variable is not configured")
+        raise DeliveryError(surface + " signing secret environment variable is not configured")
     return endpoint, os.environ[secret_name]
 
 def slack_config():
@@ -74,16 +87,16 @@ def post_signed(endpoint, secret, body, timestamp_header, signature_header):
             return None
     with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(request, timeout=10) as response:
         if not 200 <= response.status < 300:
-            raise RuntimeError("local delivery failed")
+            raise DeliveryError(f"local delivery returned HTTP {response.status}")
 
 def deliver_slack(claim):
     event = claim["event"]
     attributes = event["attributes"]
     if event["source"] != "slack" or event.get("attachments") or set(attributes) != ATTRIBUTE_KEYS or not all(attributes.get(key) for key in ATTRIBUTE_KEYS) or not TIMESTAMP.fullmatch(attributes["message_ts"]) or not TIMESTAMP.fullmatch(attributes["thread_ts"]):
-        raise ValueError("unsupported or malformed Slack event")
+        raise DeliveryError("unsupported or malformed Slack event")
     endpoint, secret = slack_config()
     if event["type"] not in {"message", "app_mention"}:
-        raise ValueError("unsupported Slack event type")
+        raise DeliveryError("unsupported Slack event type")
     body = json.dumps({"type": "event_callback", "team_id": attributes["team_id"], "event_id": event["external_id"], "event": {"type": event["type"], "user": attributes["actor_id"], "channel": attributes["channel_id"], "ts": attributes["message_ts"], "thread_ts": attributes["thread_ts"], "text": event["message"]}}, separators=(",", ":")).encode()
     post_signed(endpoint, secret, body, "X-Slack-Request-Timestamp", "X-Slack-Signature")
 
@@ -96,7 +109,7 @@ def deliver_wordpress(claim):
     event = claim["event"]
     attributes = event["attributes"]
     if event["source"] != "agents-chat" or event["type"] not in WORDPRESS_EVENT_TYPES or not attributes.get("run_id") or not attributes.get("actor_user_id"):
-        raise ValueError("unsupported or malformed WordPress chat event")
+        raise DeliveryError("unsupported or malformed WordPress chat event")
     endpoint, secret = local_delivery_config("WordPress", "WP_CODING_AGENTS_INBOUND_WORDPRESS_ENABLED", "WP_CODING_AGENTS_INBOUND_WORDPRESS_ENDPOINT", "http://127.0.0.1:3712/wordpress/events", "WP_CODING_AGENTS_INBOUND_WORDPRESS_SIGNING_SECRET_ENV")
     post_signed(endpoint, secret, json.dumps({"event": event}, separators=(",", ":")).encode(), "X-WpCodingAgents-Request-Timestamp", "X-WpCodingAgents-Signature")
 
@@ -104,11 +117,14 @@ def deliver(claim):
     deliveries = {"slack": deliver_slack, "agents-chat": deliver_wordpress}
     handler = deliveries.get(claim["event"]["source"])
     if handler is None:
-        raise ValueError("no local delivery for source " + claim["event"]["source"])
+        raise DeliveryError("no local delivery for event source")
     handler(claim)
 
-def retry(claim, delay):
-    return control(["retry", str(claim["id"]), "--lease-token=" + claim["lease_token"], "--delay=" + str(delay)])
+def retry(claim, delay, reason):
+    print(f"Retrying inbound claim {claim['id']} in {delay}s: {reason}", file=sys.stderr)
+    result = control(["retry", str(claim["id"]), "--lease-token=" + claim["lease_token"], "--delay=" + str(delay)])
+    if result is None or result.returncode:
+        print(f"Could not requeue inbound claim {claim['id']}; waiting for lease expiry", file=sys.stderr)
 
 def main():
     once = "--once" in sys.argv[1:]
@@ -124,6 +140,8 @@ def main():
         except json.JSONDecodeError:
             poll = None
         if result is None or result.returncode or not isinstance(poll, dict) or set(poll) - {"status", "claim"} or poll.get("status") not in {"empty", "claimed"}:
+            print("Inbound poll rejected: wp-control failed or returned an invalid poll response", file=sys.stderr)
+            if once: return 1
             time.sleep(delay)
             delay = min(delay * 2, 30)
             continue
@@ -133,20 +151,33 @@ def main():
             delay = 1
             continue
         claim = poll.get("claim")
-        if not valid_claim(claim, runtime_id):
-            if isinstance(claim, dict) and isinstance(claim.get("id"), int) and isinstance(claim.get("lease_token"), str): retry(claim, delay)
-            if once: return 1
-            time.sleep(delay); delay = min(delay * 2, 30); continue
-        try:
-            deliver(claim)
-            acknowledged = control(["ack", str(claim["id"]), "--lease-token=" + claim["lease_token"]])
-            if acknowledged is None or acknowledged.returncode: raise RuntimeError("acknowledgement failed")
-            delay = 1
-        except (ValueError, RuntimeError, urllib.error.URLError, urllib.error.HTTPError, TimeoutError):
-            retry(claim, delay)
-            if once: return 1
-            time.sleep(delay); delay = min(delay * 2, 30)
-        if once: return 0
+        reason = claim_error(claim, runtime_id)
+        if reason is not None:
+            if has_lease(claim):
+                retry(claim, delay, "claim rejected: " + reason)
+            else:
+                print(f"Inbound claim rejected: {reason}; no usable lease", file=sys.stderr)
+        else:
+            try:
+                deliver(claim)
+                acknowledged = control(["ack", str(claim["id"]), "--lease-token=" + claim["lease_token"]])
+                if acknowledged is None or acknowledged.returncode:
+                    raise DeliveryError("acknowledgement failed")
+            except DeliveryError as error:
+                reason = str(error)
+            except urllib.error.HTTPError as error:
+                reason = f"local delivery returned HTTP {error.code}"
+            except (OSError, ValueError, RuntimeError) as error:
+                # Do not log exception messages that can contain URLs or payloads.
+                reason = f"local delivery failed ({type(error).__name__})"
+            else:
+                if once: return 0
+                delay = 1
+                continue
+            retry(claim, delay, reason)
+        if once: return 1
+        time.sleep(delay)
+        delay = min(delay * 2, 30)
     return 0
 
 if __name__ == "__main__":

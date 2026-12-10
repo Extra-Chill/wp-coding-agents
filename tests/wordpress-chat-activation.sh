@@ -175,32 +175,46 @@ fi
 ok "runtime-chat adapter config maps intelligence -> roadie through adapter_config()"
 
 # ---------------------------------------------------------------------------
-# 5. channels.yaml: created, inserted (block + flow), idempotent, context-bound
+# 5. channels.yaml: created, inserted, upgraded, idempotent, context-bound
 # ---------------------------------------------------------------------------
 channels="$ROADIE_CONFIG_DIR/channels.yaml"
+answering='{ respond: always, threads: per-message }'
+entry="\"wordpress:intelligence\": $answering"
 wordpress_chat_ensure_channel
-grep -qF '"wordpress:intelligence": {}' "$channels" || fail "missing channels.yaml was not created with the channel"
+grep -qF "$entry" "$channels" || fail "missing channels.yaml was not created with an answering channel"
 before="$(cat "$channels")"
 wordpress_chat_ensure_channel
 [ "$before" = "$(cat "$channels")" ] || fail "second ensure-channel pass rewrote channels.yaml"
 ok "channels.yaml created with wordpress:intelligence and left alone when present"
 
-printf '# operator file\napplication:\n  channel: "123"\nchannels:\n  "123": {}\n' > "$channels"
+printf '# operator file\napplication:\n  channel: "123"\nchannels:\n  "*": { respond: never }\n  "123": {}\n' > "$channels"
 wordpress_chat_ensure_channel
-grep -qF '"wordpress:intelligence": {}' "$channels" || fail "channel not inserted into a block-style channels map"
+grep -qF "$entry" "$channels" || fail "answering channel not inserted into a block-style channels map"
+grep -qF '"*": { respond: never }' "$channels" || fail "catch-all response policy changed"
 grep -qF '"123": {}' "$channels" || fail "existing block-style entry lost"
 grep -qF '# operator file' "$channels" || fail "operator comment lost"
 printf 'channels: {"123": {}}\n' > "$channels"
 wordpress_chat_ensure_channel
-grep -qF '"wordpress:intelligence": {}, "123": {}' "$channels" || fail "channel not inserted into a flow-style channels map"
-ok "channel inserted text-preservingly into block- and flow-style operator files"
+grep -qF "$entry, \"123\": {}" "$channels" || fail "answering channel not inserted into a flow-style channels map"
+ok "answering channel inserted text-preservingly into block- and flow-style operator files"
+
+printf 'channels:\n  "wordpress:intelligence": {} # existing entry\n  "*": { respond: never }\n' > "$channels"
+wordpress_chat_ensure_channel
+printf 'channels:\n  %s # existing entry\n  "*": { respond: never }\n' "$entry" | cmp -s - "$channels" || fail "legacy block entry was not upgraded in place"
+printf 'channels: {"wordpress:intelligence": {}, "*": { respond: never }}\n' > "$channels"
+wordpress_chat_ensure_channel
+printf 'channels: {%s, "*": { respond: never }}\n' "$entry" | cmp -s - "$channels" || fail "legacy flow entry was not upgraded in place"
+printf 'channels:\n  "wordpress:intelligence":\n    respond: never\n' > "$channels"
+wordpress_chat_ensure_channel
+printf 'channels:\n  "wordpress:intelligence":\n    respond: never\n' | cmp -s - "$channels" || fail "operator-edited policy was overwritten"
+ok "legacy empty entries are upgraded without overwriting operator policy"
 
 printf '{"version":1,"contexts":{"prod":{"agentSlug":"intelligence","sitePath":"%s"}}}\n' "$SITE_PATH" \
   > "$ROADIE_CONFIG_DIR/wordpress-context.json"
 [ "$(wordpress_chat_context_key)" = prod ] || fail "context key not resolved from wordpress-context.json"
 rm -f "$channels"
 wordpress_chat_ensure_channel
-grep -qF '"wordpress:prod": {}' "$channels" || fail "channel entry not keyed by the bound context"
+grep -qF "\"wordpress:prod\": $answering" "$channels" || fail "answering channel entry not keyed by the bound context"
 rm -f "$ROADIE_CONFIG_DIR/wordpress-context.json"
 ok "channel entry follows the wordpress-context.json binding for the agent"
 
