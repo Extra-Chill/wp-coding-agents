@@ -160,7 +160,7 @@ jobs:
         run: bash tests/runtime-sessions.sh
 
   runtime-model:
-    name: runtime model on a real WordPress
+    name: retired runtime model mu-plugin
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

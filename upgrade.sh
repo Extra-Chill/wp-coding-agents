@@ -821,7 +821,7 @@ sync_cli_transport_runtime() {
   cli_transport_install
   inbound_event_bridge_install
   runtime_sessions_install
-  runtime_model_install
+  runtime_model_retire
   runtime_guard_sync
   source_reconcile_sync
   source_reconcile_run
