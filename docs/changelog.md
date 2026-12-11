@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.30.18] - 2026-12-11
+
+### Fixed
+- turn off Roadie status footers for WordPress runtime chats
+
 ## [3.30.17] - 2026-12-11
 
 ### Changed
