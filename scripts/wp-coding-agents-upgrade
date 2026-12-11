@@ -6,10 +6,15 @@
 # (root:root 0755) with a grant for the service user:
 #
 #     <service-user> ALL=(root) NOPASSWD: /usr/local/sbin/wp-coding-agents-upgrade start, \
+#                                         /usr/local/sbin/wp-coding-agents-upgrade start --wait, \
 #                                         /usr/local/sbin/wp-coding-agents-upgrade status
 #
-#   start   launch the upgrade in its own transient systemd unit and return
-#   status  report whether one is running and how the last one ended
+#   start         launch the upgrade in its own transient systemd unit and return
+#   start --wait  launch it exactly as `start` does, then block until the unit
+#                 finishes (bounded by WAIT_MINUTES in the root-owned config,
+#                 default 40); on failure or timeout print the last status line
+#                 and the unit's journal tail on stderr
+#   status        report whether one is running and how the last one ended
 #
 # `host-config-parse` (unprivileged, not granted) validates host config on
 # stdin; apply runs it from the freshly fetched copy of this script.
@@ -27,8 +32,10 @@
 # restarts the bridge, possibly halfway through migrating it. systemd-run puts
 # the upgrade in its own cgroup, so it outlives the bridge it replaces.
 #
-# Exit codes: 0 started / status printed, 1 failed, 2 usage or refused,
-#             3 an upgrade is already running.
+# Exit codes: 0 started / status printed / waited upgrade succeeded,
+#             1 failed (including a waited upgrade that failed or timed out),
+#             2 usage or refused, 3 an upgrade is already running (`start`),
+#             75 an upgrade is already running (`start --wait`; EX_TEMPFAIL).
 set -Eeuo pipefail
 
 readonly PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -48,6 +55,8 @@ readonly STATE=/var/lib/wp-coding-agents/self-upgrade.last
 readonly HOST_CONFIG_MIRROR=/var/lib/wp-coding-agents/host-config.git
 readonly UNIT=wp-coding-agents-upgrade
 readonly SELF=/usr/local/sbin/wp-coding-agents-upgrade
+readonly WAIT_POLL_SECONDS=5
+readonly WAIT_JOURNAL_LINES=40
 
 log() {
   logger -t "$PROGRAM" -- "$*" 2>/dev/null || true
@@ -95,6 +104,11 @@ load_config() {
   case "$SITE_PATH" in /*) ;; *) die "SITE_PATH must be an absolute path" 2 ;; esac
   [[ "$TRUST_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || die "invalid TRUST_REF" 2
   [ -d "$CHECKOUT/.git" ] || die "$CHECKOUT is not a git checkout" 2
+  # Bound for `start --wait`; only root-owned config can change it.
+  WAIT_MINUTES="$(config_value WAIT_MINUTES)"
+  WAIT_MINUTES="${WAIT_MINUTES:-40}"
+  [[ "$WAIT_MINUTES" =~ ^[0-9]{1,4}$ ]] && [ "$((10#$WAIT_MINUTES))" -gt 0 ] \
+    || die "WAIT_MINUTES must be a positive integer" 2
   # Host-declared opt-ins (#799): optional. When HOST_CONFIG_REPO is set, the
   # repo/path/ref triple names one reviewed file of KEY=value opt-ins.
   HOST_CONFIG_REPO="$(config_value HOST_CONFIG_REPO)"
@@ -115,17 +129,73 @@ load_config() {
   done
 }
 
-cmd_start() {
+# Launch the transient unit. Returns 3 when an upgrade is already running.
+# Callers run this in an `||` context, so every failure is handled explicitly.
+start_unit() {
   [ "$(id -u)" -eq 0 ] || die "start must run as root (via sudo)" 2
   load_config
   if systemctl is-active --quiet "$UNIT.service"; then
-    die "an upgrade is already running; check: $PROGRAM status" 3
+    return 3
   fi
   systemctl reset-failed "$UNIT.service" >/dev/null 2>&1 || true
   systemd-run --unit="$UNIT" --description="wp-coding-agents self-upgrade" \
-    --property=Type=exec --collect --quiet "$SELF" apply
+    --property=Type=exec --collect --quiet "$SELF" apply \
+    || die "systemd-run failed to start $UNIT.service" 1
   log "started $UNIT.service (follow with: journalctl -u $UNIT.service -f)"
+}
+
+cmd_start() {
+  local rc=0
+  start_unit || rc=$?
+  [ "$rc" -ne 3 ] || die "an upgrade is already running; check: $PROGRAM status" 3
+  [ "$rc" -eq 0 ] || exit "$rc"
   printf 'started %s.service\nfollow: journalctl -u %s.service -f\nresult: %s status\n' "$UNIT" "$UNIT" "$PROGRAM"
+}
+
+last_status() { cat "$STATE" 2>/dev/null || true; }
+
+# Failure report for `start --wait`: reason, last status line, journal tail.
+wait_fail() {
+  local reason="$1" since="$2" last
+  last="$(last_status)"
+  log "$reason"
+  {
+    printf 'last: %s\n' "${last:-none}"
+    printf -- '--- journalctl -u %s.service (last %s lines) ---\n' "$UNIT" "$WAIT_JOURNAL_LINES"
+    journalctl -u "$UNIT.service" --since "@$since" -n "$WAIT_JOURNAL_LINES" --no-pager -o cat 2>&1 || true
+  } >&2
+  exit 1
+}
+
+# Start, then block until the unit finishes. Success is a fresh status line
+# (written by this run's apply) with exit=0; an unchanged line means apply
+# never recorded a result, which is a failure.
+cmd_start_wait() {
+  local rc=0 before after started deadline
+  before="$(last_status)"
+  started="$(date +%s)"
+  start_unit || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    log "an upgrade is already running; check: $PROGRAM status"
+    exit 75
+  fi
+  [ "$rc" -eq 0 ] || exit "$rc"
+  printf 'started %s.service; waiting up to %s minutes\n' "$UNIT" "$((10#$WAIT_MINUTES))"
+  deadline=$((started + 10#$WAIT_MINUTES * 60))
+  while systemctl is-active --quiet "$UNIT.service"; do
+    [ "$(date +%s)" -lt "$deadline" ] \
+      || wait_fail "timed out after $((10#$WAIT_MINUTES)) minutes; $UNIT.service is still running" "$started"
+    sleep "$WAIT_POLL_SECONDS"
+  done
+  after="$(last_status)"
+  if [ -n "$after" ] && [ "$after" != "$before" ] && [[ "$after" == *" exit=0 "* ]]; then
+    printf 'succeeded\nlast: %s\n' "$after"
+    return 0
+  fi
+  if [ "$after" = "$before" ]; then
+    wait_fail "upgrade ended without recording a result" "$started"
+  fi
+  wait_fail "upgrade failed" "$started"
 }
 
 cmd_status() {
@@ -388,7 +458,7 @@ restart_bridges() {
 }
 
 # Runs only inside the transient unit, never from the caller's sudo (the grant
-# allows start and status only; the cgroup check is defense in depth).
+# allows start, start --wait and status only; the cgroup check is defense in depth).
 cmd_apply() {
   [ "$(id -u)" -eq 0 ] || die "apply must run as root" 2
   grep -q "/$UNIT.service\$" /proc/self/cgroup 2>/dev/null || die "apply runs only inside $UNIT.service; use start" 2
@@ -419,11 +489,16 @@ cmd_apply() {
 
 main() {
   case "${1:-}" in
-    start) [ $# -eq 1 ] || die "start takes no arguments" 2; cmd_start ;;
+    start)
+      if [ $# -eq 1 ]; then cmd_start
+      elif [ $# -eq 2 ] && [ "$2" = --wait ]; then cmd_start_wait
+      else die "start takes no arguments other than --wait" 2
+      fi
+      ;;
     status) [ $# -eq 1 ] || die "status takes no arguments" 2; cmd_status ;;
     apply) [ $# -eq 1 ] || die "apply takes no arguments" 2; cmd_apply ;;
     host-config-parse) [ $# -eq 1 ] || die "host-config-parse takes no arguments" 2; cmd_host_config_parse ;;
-    *) die "usage: $PROGRAM start|status" 2 ;;
+    *) die "usage: $PROGRAM start [--wait]|status" 2 ;;
   esac
 }
 

@@ -2,7 +2,8 @@
 # lib/self-upgrade.sh — let the agent account upgrade its own install.
 #
 # Installs scripts/wp-coding-agents-upgrade as a root-owned command, its config,
-# and a sudoers grant for the service user limited to `start` and `status`.
+# and a sudoers grant for the service user (and every SELF_UPGRADE_USERS
+# account) limited to `start`, `start --wait` and `status`.
 # See the script header for the trust model: only code merged to the trust ref
 # of the root-owned checkout this upgrade runs from can ever run.
 #
@@ -54,7 +55,10 @@ self_upgrade_host_config_ref() {
 
 self_upgrade_config_content() {
   printf 'CHECKOUT=%s\nSITE_PATH=%s\nTRUST_REF=%s\n' "$SCRIPT_DIR" "$SITE_PATH" "$SELF_UPGRADE_TRUST_REF"
-  local repo path ref
+  local repo path ref wait
+  # An operator-set `start --wait` bound survives re-renders.
+  wait="$(self_upgrade_existing_config_value WAIT_MINUTES)"
+  [ -z "$wait" ] || printf 'WAIT_MINUTES=%s\n' "$wait"
   repo="$(self_upgrade_host_config_repo)"
   path="$(self_upgrade_host_config_path)"
   ref="$(self_upgrade_host_config_ref)"
@@ -73,10 +77,11 @@ self_upgrade_grant_content() {
   for user in "${accounts[@]}"; do
     grant_local_account_valid "$user" || { warn "Invalid self-upgrade local account: $user"; return 1; }
   done
-  grant_render_line "$SERVICE_USER" root "$SELF_UPGRADE_BIN start, $SELF_UPGRADE_BIN status"
+  local scope="$SELF_UPGRADE_BIN start, $SELF_UPGRADE_BIN start --wait, $SELF_UPGRADE_BIN status"
+  grant_render_line "$SERVICE_USER" root "$scope"
   for user in "${accounts[@]}"; do
     [[ "$seen" != *" $user "* ]] || continue
-    grant_render_line "$user" root "$SELF_UPGRADE_BIN start, $SELF_UPGRADE_BIN status"
+    grant_render_line "$user" root "$scope"
     seen+="$user "
   done
 }
