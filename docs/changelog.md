@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.30.20] - 2026-12-11
+
+### Changed
+- wp-control: let the warm worker boot through its own transport
+
 ## [3.30.19] - 2026-12-11
 
 ### Changed
