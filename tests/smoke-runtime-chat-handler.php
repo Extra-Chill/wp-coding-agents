@@ -165,7 +165,7 @@ $store->fail_create = false;
 
 $result = call_user_func( $handler, $turn );
 $assert( 'a configured turn enqueues exactly one event', is_array( $result ) && 1 === count( $wpdb->rows ) );
-$assert( 'the turn returns a pending run', is_array( $result ) && false === $result['completed'] && '' === $result['reply'] && is_string( $result['session_id'] ) && '' !== $result['session_id'] && true === $result['metadata']['wp_coding_agents']['pending'] && false === $result['metadata']['wp_coding_agents']['duplicate'] );
+$assert( 'the turn returns a pending run', is_array( $result ) && 'pending' === ( $result['status'] ?? null ) && false === $result['completed'] && '' === $result['reply'] && is_string( $result['session_id'] ) && '' !== $result['session_id'] && true === $result['metadata']['wp_coding_agents']['pending'] && false === $result['metadata']['wp_coding_agents']['duplicate'] );
 $session_id = is_array( $result ) ? $result['session_id'] : '';
 $context = WP_Agent_Chat_Run_Control::context_from_input( $turn );
 $started = WP_Agent_Chat_Run_Control::start_run( $turn['run_id'], $session_id, array(), $context['workspace'], $context['owner'], $context['conversation_store'] );

@@ -384,6 +384,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				'session_id' => $session_id,
 				'reply' => '',
 				'completed' => false,
+				'status' => 'pending',
 				'metadata' => array( 'wp_coding_agents' => array( 'pending' => true, 'runtime_id' => $runtime_id, 'event_id' => $queued['id'], 'duplicate' => ! $queued['new'], 'runtime_conversation_id' => $mapping['runtime_conversation_id'] ) ),
 			);
 		}
