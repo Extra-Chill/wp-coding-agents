@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.31.0] - 2026-12-11
+
+### Added
+- start --wait blocks and returns the upgrade's result
+
 ## [3.30.21] - 2026-12-11
 
 ### Changed
