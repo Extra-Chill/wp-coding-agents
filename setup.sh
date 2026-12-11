@@ -605,6 +605,9 @@ ENVIRONMENT VARIABLES:
                      Explicit WP-CLI argv JSON (e.g., '["studio","wp"]')
   WP_CMD             Legacy command-string input; parsed once into argv
   WP_CONTROL_TRANSPORT_JSON  JSON argv array used by --external-wordpress
+  WP_CONTROL_WORKER_TRANSPORT_JSON
+                             Optional JSON argv array the warm WP-CLI worker
+                             boots through (default: WP_CONTROL_TRANSPORT_JSON)
   SITE_EXEC_TRANSPORT_JSON   Optional JSON argv array that runs a command on the
                              WordPress host, for --external-wordpress
   HOMEBOY_EXTENSIONS_SOURCE  Homeboy extensions git URL/path
