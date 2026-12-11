@@ -407,7 +407,11 @@ after a command dies by a signal or its client disconnects, and after
 `WP_CONTROL_WORKER_MAX_AGE` seconds (default 600). A command that makes such a
 change (`option update`, `plugin activate`) restarts the worker as soon as it
 finishes, so the next call waits for the new worker instead of running cold. The daemon exits after
-`WP_CONTROL_WORKER_IDLE` seconds without calls (default 600). A site whose boot
+`WP_CONTROL_WORKER_IDLE` seconds without calls (default 600). The worker boots
+through `WP_CONTROL_WORKER_TRANSPORT_JSON` when it is set, else through the
+control transport: a transport that limits how long each command runs can give
+the worker, which outlives the calls it serves, one without that limit. The
+worker exits when its stdin closes and stops a call its client cancels. A site whose boot
 prints anything, a host without `pcntl`/`posix`, or a persistent object cache
 without `flush_runtime` is always served cold. Known limits: state a plugin
 reads at boot from somewhere other than code or autoloaded options can be up to

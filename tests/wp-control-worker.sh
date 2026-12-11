@@ -344,4 +344,24 @@ for n in 3 4; do
 done
 step 'a site whose boot prints output always runs cold, without rebooting the worker'
 
+# WP_CONTROL_WORKER_TRANSPORT_JSON boots the worker through its own transport; cold calls keep the
+# control transport.
+cat > "$TMP/bin/php-worker" <<SH
+#!/bin/bash
+echo worker >> "$TMP/worker-boots"
+exec "$TMP/bin/php" "\$@"
+SH
+chmod +x "$TMP/bin/php-worker"
+rm -f "$SITE/wp-content/mu-plugins/noise.php"
+: > "$TMP/worker-boots"
+export WP_CONTROL_WORKER_TRANSPORT_JSON="[\"$TMP/bin/php-worker\",\"$WP_CLI_PHAR\"]"
+before=$(boots)
+warm option get blogname
+wait_boots $((before + 2))
+[ "$(wc -l < "$TMP/worker-boots")" = 1 ] || fail "the worker did not boot through its own transport ($(wc -l < "$TMP/worker-boots") boots)"
+warm_read option get blogname
+[ "$(wc -l < "$TMP/worker-boots")" = 1 ] || fail 'a warm call booted through the worker transport'
+unset WP_CONTROL_WORKER_TRANSPORT_JSON
+step 'WP_CONTROL_WORKER_TRANSPORT_JSON boots the worker; the first, cold call keeps the control transport'
+
 echo 'PASS: wp-control serves plain calls from a warm WordPress worker'

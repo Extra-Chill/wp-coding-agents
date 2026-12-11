@@ -308,7 +308,7 @@ def write_stderr(data: bytes) -> None:
     sys.stderr.buffer.flush()
 
 
-def run_batch(command: list) -> int:
+def run_batch(command: list, worker_command: list) -> int:
     commands = read_batch_commands()
     if not commands:
         return 0
@@ -316,7 +316,7 @@ def run_batch(command: list) -> int:
     payload = json.dumps({"nonce": nonce, "commands": commands}).encode("utf-8")
     output = BatchOutput(nonce)
     # The warm worker runs the batch program in one forked child, with the payload on its fd 0.
-    result = worker_call(command, ["eval", BATCH_PROGRAM], payload, lambda kind, data: output.feed(data) if kind == b"o" else write_stderr(data))
+    result = worker_call(worker_command, ["eval", BATCH_PROGRAM], payload, lambda kind, data: output.feed(data) if kind == b"o" else write_stderr(data))
     if result is not None:
         output.close()
         if result["result"] == "signal":
@@ -839,13 +839,21 @@ if batch and sys.argv[2:] in (["--help"], ["-h"]):
 if batch and sys.argv[2:]:
     fail("--batch takes no other arguments; write the commands on stdin, one per line")
 
-try:
-    transport = json.loads(os.environ.get("WP_CONTROL_TRANSPORT_JSON", ""))
-except json.JSONDecodeError:
-    fail("WP_CONTROL_TRANSPORT_JSON is not valid JSON")
+def transport_from_env(name: str) -> list:
+    try:
+        value = json.loads(os.environ.get(name, ""))
+    except json.JSONDecodeError:
+        fail(f"{name} is not valid JSON")
+    if not isinstance(value, list) or not value or any(not isinstance(item, str) or not item for item in value):
+        fail(f"{name} must be a non-empty argv array")
+    return value
 
-if not isinstance(transport, list) or not transport or any(not isinstance(value, str) or not value for value in transport):
-    fail("WP_CONTROL_TRANSPORT_JSON must be a non-empty argv array")
+
+transport = transport_from_env("WP_CONTROL_TRANSPORT_JSON")
+# The warm worker outlives the calls it serves, so a transport that limits how long each command
+# runs can name another for the worker. The worker exits when its stdin closes and stops a call the
+# daemon cancels, so it needs no limit of its own.
+worker_transport = transport_from_env("WP_CONTROL_WORKER_TRANSPORT_JSON") if os.environ.get("WP_CONTROL_WORKER_TRANSPORT_JSON") else transport
 
 profile_path = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "wordpress.json")
 try:
@@ -864,13 +872,13 @@ if wordpress_user:
     global_args.append(f"--user={wordpress_user}")
 global_args.append(f"--path={wordpress_path}")
 if batch:
-    raise SystemExit(run_batch([*transport, *global_args]))
+    raise SystemExit(run_batch([*transport, *global_args], [*worker_transport, *global_args]))
 # Leading boot flags (`--user=…`, `--url=…`, …) select a worker booted with them; anywhere else, or any
 # other global flag, the worker sees a runtime argument and the call runs cold.
 argv = sys.argv[1:]
 boot_flags = []
 while argv and argv[0].startswith("--") and argv[0][2:].split("=", 1)[0] in WARM_GLOBAL_FLAGS:
     boot_flags.append(argv.pop(0))
-call_worker([*transport, *global_args, *boot_flags], argv)
+call_worker([*worker_transport, *global_args, *boot_flags], argv)
 command = [*transport, *global_args, *sys.argv[1:]]
 os.execvpe(command[0], command, os.environ)
