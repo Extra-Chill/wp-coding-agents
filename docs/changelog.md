@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.30.14] - 2026-12-11
+
+### Fixed
+- mark accepted runtime chat turns as pending
+
 ## [3.30.13] - 2026-12-11
 
 ### Changed
