@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.30.2] - 2026-12-11
+
+### Changed
+- retire the runtime model mu-plugin; Data Machine reports the model
+
 ## [3.30.1] - 2026-12-11
 
 ### Changed
