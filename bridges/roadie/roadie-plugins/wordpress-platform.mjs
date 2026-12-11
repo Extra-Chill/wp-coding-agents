@@ -294,7 +294,7 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
   const thread = {
     platform: PLATFORM_ID,
     interactions,
-    capabilities: { rename: true, typing: false },
+    capabilities: { rename: true, typing: false, footers: false },
     id: threadIdFor(contextKey, conversationId),
     get name() { return name },
     parentId: channelIdFor(contextKey),
