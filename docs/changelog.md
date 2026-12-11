@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.30.12] - 2026-12-11
+
+### Fixed
+- map pre-created A2A sessions on the first runtime turn
+
 ## [3.30.11] - 2026-12-11
 
 ### Changed
