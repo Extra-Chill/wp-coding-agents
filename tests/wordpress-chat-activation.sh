@@ -12,8 +12,8 @@
 #      second (upgrade) pass — including a pass that does not repeat the flag,
 #      because the env file is the durable opt-in record.
 #   3. The runtime-chat adapter config mu-plugin maps agent slug -> runtime ID
-#      through the adapter_config filter (and the mapping actually resolves
-#      when PHP is available).
+#      through the adapter_config filter and marks the mapped agent as
+#      human-facing (both exercised when PHP is available).
 #   4. channels.yaml gains a wordpress:<context> entry: created when missing,
 #      inserted text-preservingly into an existing operator file (block and
 #      flow style), idempotent, and keyed by the wordpress-context.json
@@ -157,20 +157,39 @@ ok "launchd env XML inlines the shared secret only when enabled"
 wordpress_chat_write_adapter_config
 adapter_file="$SITE_PATH/wp-content/mu-plugins/wp-coding-agents-runtime-chat-config.php"
 [ -f "$adapter_file" ] || fail "adapter config mu-plugin not written"
-grep -qF "\$agents['intelligence'] = 'roadie';" "$adapter_file" || fail "adapter config lacks the slug -> runtime mapping"
+grep -qF "'intelligence' => 'roadie'" "$adapter_file" || fail "adapter config lacks the slug -> runtime mapping"
 grep -qF "wp_coding_agents_inbound_event_adapter_config" "$adapter_file" || fail "adapter config does not use the adapter-config filter"
 if command -v php >/dev/null 2>&1; then
   php -l "$adapter_file" >/dev/null || fail "adapter config is not valid PHP"
   resolved="$(php -r '
     define( "ABSPATH", "/tmp/" );
     $filters = array();
-    function add_filter( $hook, $callback ) { global $filters; $filters[ $hook ][] = $callback; }
+    function add_filter( $hook, $callback, $priority = 10, $accepted_args = 1 ) {
+      global $filters;
+      $filters[ $hook ][] = static function ( ...$args ) use ( $callback, $accepted_args ) {
+        return $callback( ...array_slice( $args, 0, $accepted_args ) );
+      };
+    }
+    class WP_Agent {
+      private $slug;
+      public function __construct( $slug ) { $this->slug = $slug; }
+      public function get_slug(): string { return $this->slug; }
+    }
     require $argv[1];
     $config = array( "runtime-chat" => array( "existing" => true ) );
     foreach ( $filters["wp_coding_agents_inbound_event_adapter_config"] as $callback ) { $config = $callback( $config ); }
     echo $config["runtime-chat"]["agents"]["intelligence"] . "|" . var_export( $config["runtime-chat"]["existing"], true );
+
+    $human_facing = $filters["wp_agent_is_human_facing"][0] ?? null;
+    $internal = new WP_Agent( "internal" );
+    if ( ! $human_facing || true !== $human_facing( false, new WP_Agent( "intelligence" ) )
+      || false !== $human_facing( false, $internal ) || true !== $human_facing( true, $internal ) ) {
+      fwrite( STDERR, "FAIL: human-facing filter should enable the mapped agent and leave unmapped agents unchanged\n" );
+      exit( 1 );
+    }
   ' "$adapter_file")"
   [ "$resolved" = "roadie|true" ] || fail "adapter config filter resolved '$resolved', expected 'roadie|true'"
+  ok "mapped chat agent becomes human-facing and unmapped agents stay unchanged"
 fi
 ok "runtime-chat adapter config maps intelligence -> roadie through adapter_config()"
 
