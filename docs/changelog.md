@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.30.10] - 2026-12-11
+
+### Changed
+- Update homeboy to 0.544.7
+
+### Fixed
+- mark agents with a chat runtime as human-facing
+
 ## [3.30.9] - 2026-12-11
 
 ### Changed
