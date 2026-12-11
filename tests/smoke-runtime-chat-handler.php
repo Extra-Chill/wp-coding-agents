@@ -25,6 +25,7 @@ namespace AgentsAPI\Core\Database\Chat {
 
 	interface WP_Agent_Conversation_Store {
 		public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '' ): string;
+		public function get_session( string $session_id ): ?array;
 	}
 
 	interface WP_Agent_Principal_Conversation_Store extends WP_Agent_Conversation_Store {
@@ -42,8 +43,12 @@ namespace AgentsAPI\Core\Database\Chat {
 		public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '' ): string {
 			if ( $this->fail_create ) { return ''; }
 			$id = 'canonical-' . ( count( $this->sessions ) + 1 );
-			$this->sessions[ $id ] = compact( 'workspace', 'owner', 'agent_slug' );
+			$this->sessions[ $id ] = compact( 'workspace', 'owner', 'agent_slug' ) + array( 'messages' => array() );
 			return $id;
+		}
+
+		public function get_session( string $session_id ): ?array {
+			return $this->sessions[ $session_id ] ?? null;
 		}
 	}
 }
@@ -246,6 +251,43 @@ $principal_result = call_user_func( $handler, $principal_turn );
 $context = WP_Agent_Chat_Run_Control::context_from_input( $principal_turn );
 $started = WP_Agent_Chat_Run_Control::start_run( $principal_turn['run_id'], is_array( $principal_result ) ? $principal_result['session_id'] : '', array(), $context['workspace'], $context['owner'], $context['conversation_store'] );
 $assert( 'session creation uses the resolved workspace and principal, not the acting WP user', is_array( $started ) && 'running' === $started['status'] );
+
+// A2A prepares an owned named session before the first runtime turn.
+$history = array( array( 'role' => 'user', 'content' => 'Earlier turn' ) );
+$prepared_turns = array(
+	'first turn maps a pre-created empty session' => array( 'ctx-client-chosen', array(), 'create' ),
+	'second turn reuses the same mapping' => array( 'ctx-client-chosen', $history, 'reuse' ),
+	'an unmapped session with messages still fails closed' => array( 'ctx-with-history', $history, 'reject' ),
+);
+foreach ( $prepared_turns as $label => $case ) {
+	list( $context_id, $messages, $expected ) = $case;
+	$store->sessions[ $context_id ] = array(
+		'workspace' => WP_Agent_Workspace_Scope::from_parts( 'site', '42' ),
+		'owner' => array( 'type' => 'user', 'key' => '7' ),
+		'agent_slug' => 'site-agent',
+		'messages' => $messages,
+	);
+	$before = WpCodingAgents_Runtime_Chat::conversation_mapping( $context_id );
+	$event_count = count( $wpdb->rows );
+	$prepared = call_user_func( $handler, array_merge( $turn, array( 'session_id' => $context_id, 'run_id' => 'run_a2a_' . $expected, '_a2a_turn' => true ) ) );
+	$after = WpCodingAgents_Runtime_Chat::conversation_mapping( $context_id );
+	if ( 'reject' === $expected ) {
+		$assert(
+			$label,
+			is_wp_error( $prepared ) && 'wp_coding_agents_runtime_chat_unmapped' === $prepared->get_error_code()
+				&& 409 === $prepared->data['status'] && null === $after && $event_count === count( $wpdb->rows )
+		);
+		continue;
+	}
+	$assert(
+		$label,
+		is_array( $prepared ) && $context_id === $prepared['session_id'] && false === $prepared['completed']
+			&& true === $prepared['metadata']['wp_coding_agents']['pending'] && $event_count + 1 === count( $wpdb->rows )
+			&& is_array( $after ) && 'runtime-chat-1' === $after['runtime_id']
+			&& $after['runtime_conversation_id'] === $prepared['metadata']['wp_coding_agents']['runtime_conversation_id']
+			&& ( 'create' === $expected ? null === $before : $before === $after )
+	);
+}
 
 exit( $failures ? 1 : 0 );
 }

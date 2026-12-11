@@ -356,7 +356,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			} elseif ( strlen( $session_id ) > 191 ) {
 				return new WP_Error( 'wp_coding_agents_runtime_chat_invalid_turn', 'Runtime-backed chat requires a bounded session_id.', array( 'status' => 400 ) );
 			}
-			$mapping = self::ensure_conversation_mapping( $session_id, $runtime_id, $new_session );
+			$mapping = self::ensure_conversation_mapping( $session_id, $runtime_id, $new_session, $input );
 			if ( is_wp_error( $mapping ) ) { return $mapping; }
 			$attachments = array();
 			foreach ( is_array( $input['attachments'] ?? null ) ? $input['attachments'] : array() as $attachment ) {
@@ -504,10 +504,21 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			return array( 'runtime_id' => $row['runtime_id'], 'runtime_conversation_id' => $row['runtime_conversation_id'] );
 		}
 
-		/** First turn creates the durable mapping; a continuing session without one, or owned by another runtime, fails closed. @return array{runtime_id:string,runtime_conversation_id:string}|WP_Error */
-		private static function ensure_conversation_mapping( string $session_id, string $runtime_id, bool $new_session ) {
+		/**
+		 * Map the first turn, including sessions prepared before dispatch by A2A.
+		 *
+		 * @param array<mixed> $input Canonical chat input used to resolve the conversation store.
+		 * @return array{runtime_id:string,runtime_conversation_id:string}|WP_Error
+		 */
+		private static function ensure_conversation_mapping( string $session_id, string $runtime_id, bool $new_session, array $input ) {
 			global $wpdb;
 			$existing = self::conversation_mapping( $session_id );
+			if ( null === $existing && ! $new_session && class_exists( WP_Agent_Chat_Run_Control::class ) ) {
+				$context = WP_Agent_Chat_Run_Control::context_from_input( $input );
+				$store = is_wp_error( $context ) ? null : $context['conversation_store'];
+				$session = $store instanceof WP_Agent_Conversation_Store ? $store->get_session( $session_id ) : null;
+				$new_session = array() === ( $session['messages'] ?? null );
+			}
 			if ( null === $existing && $new_session ) {
 				$now = current_time( 'mysql', true );
 				$created = $wpdb->query( $wpdb->prepare( 'INSERT IGNORE INTO ' . WpCodingAgents_Inbound_Events::conversations_table() . ' (session_id, runtime_id, runtime_conversation_id, created_at, updated_at) VALUES (%s, %s, %s, %s, %s)', $session_id, $runtime_id, 'rc-' . wp_generate_uuid4(), $now, $now ) );
