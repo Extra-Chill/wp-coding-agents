@@ -215,15 +215,20 @@ wordpress_chat_write_adapter_config() {
 
 defined( 'ABSPATH' ) || exit;
 
-add_filter( 'wp_coding_agents_inbound_event_adapter_config', static function ( \$config ) {
+\$chat_agents = array( '$slug' => '$runtime_id' );
+
+add_filter( 'wp_coding_agents_inbound_event_adapter_config', static function ( \$config ) use ( \$chat_agents ) {
 	\$config = is_array( \$config ) ? \$config : array();
 	\$entry = isset( \$config['runtime-chat'] ) && is_array( \$config['runtime-chat'] ) ? \$config['runtime-chat'] : array();
 	\$agents = isset( \$entry['agents'] ) && is_array( \$entry['agents'] ) ? \$entry['agents'] : array();
-	\$agents['$slug'] = '$runtime_id';
-	\$entry['agents'] = \$agents;
+	\$entry['agents'] = array_replace( \$agents, \$chat_agents );
 	\$config['runtime-chat'] = \$entry;
 	return \$config;
-} );"
+} );
+
+add_filter( 'wp_agent_is_human_facing', static function ( bool \$human_facing, WP_Agent \$agent ) use ( \$chat_agents ): bool {
+	return isset( \$chat_agents[ \$agent->get_slug() ] ) || \$human_facing;
+}, 10, 2 );"
   if [ "${DRY_RUN:-false}" = true ]; then
     echo -e "${BLUE}[dry-run]${NC} Would write runtime-chat adapter config: $file ($slug -> $runtime_id)"
     return 0
