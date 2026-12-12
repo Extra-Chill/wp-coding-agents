@@ -353,6 +353,7 @@ jobs:
           - roadie-fork-workspace
           - roadie-wordpress-context
           - roadie-wordpress-platform
+          - roadie-wordpress-recorder
           - roadie-kimaki-migration
           - roadie-multi-instance
           - roadie-provision

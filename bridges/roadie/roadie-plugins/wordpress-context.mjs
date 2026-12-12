@@ -11,7 +11,19 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { execFile } from 'node:child_process'
+import {
+  DEFAULT_LOOKUP_TIMEOUT_MS,
+  abilityPhp,
+  describeLookupFailure,
+  lookupTimeoutMs,
+  parseResolverStdout,
+  runAbility as runSiteAbility,
+  stripPhpDiagnostics,
+} from './wordpress-ability.mjs'
+
+// The WP-CLI helpers moved to wordpress-ability.mjs; re-exported for callers
+// that import them from here.
+export { abilityPhp, describeLookupFailure, lookupTimeoutMs, parseResolverStdout, stripPhpDiagnostics }
 
 export const ABILITY = 'datamachine/resolve-chat-person'
 export const LINK_ABILITY = 'datamachine/link-chat-identity'
@@ -107,8 +119,6 @@ export function seatFor(role, capabilities = CAPABILITY_ORDER) {
   if (role === 'admin') return { capabilities: new Set(capabilities), permissions: [] }
   return { capabilities: new Set(capabilities.filter((value) => value === 'sessions')), permissions: [...TEAM_SEAT_PERMISSIONS] }
 }
-
-const DEFAULT_LOOKUP_TIMEOUT_MS = 12000
 
 // Turn guidance for a team seat (#789). The shared instructions (AGENTS.md)
 // route work through shell commands, which the seat's rules deny, so the
@@ -217,39 +227,6 @@ export async function fetchUserId(userinfoUrl, access, { timeoutMs = DEFAULT_LOO
   return id
 }
 
-// wp-cli shares stdout with PHP's error reporter, so the host's PHP build can
-// emit diagnostics before the resolver's JSON. This mirrors the capture
-// contract lib/common.sh wp_cli_strip_php_diagnostics() established for
-// scalar shell captures (#494, #563): drop recognized leading diagnostic
-// lines, then require the remainder to be the whole payload. Unrecognized
-// output still fails loudly rather than being searched for something JSON-ish.
-const PHP_DIAGNOSTIC = /^(?:PHP )?(?:Deprecated|Warning|Notice|Fatal error|Parse error):\s/
-
-export function stripPhpDiagnostics(stdout) {
-  const lines = String(stdout ?? '').split('\n')
-  while (lines.length && !lines[0].trim()) lines.shift()
-  while (lines.length && PHP_DIAGNOSTIC.test(lines[0].trimStart())) {
-    lines.shift()
-    while (lines.length && !lines[0].trim()) lines.shift()
-  }
-  return lines.join('\n').trim()
-}
-
-export function parseResolverStdout(stdout) {
-  const text = stripPhpDiagnostics(stdout)
-  if (!text) throw new Error('WordPress context returned no output')
-  let value
-  try {
-    value = JSON.parse(text)
-  } catch (cause) {
-    throw new Error('WordPress context returned invalid JSON', { cause })
-  }
-  if (!value || typeof value !== 'object') {
-    throw new Error('WordPress context returned invalid JSON')
-  }
-  return value
-}
-
 // the session directory and each of its ancestors. A section WordPress marks
 // with a convention_path is skipped when the runtime will find that file on
 // disk, so the model doesn't get the same text twice (#733). Without a copy on
@@ -272,24 +249,6 @@ export function deliverableSections(sections, directory) {
 }
 
 
-// Local sites (for example a desktop WordPress app's WP-CLI) can boot slower
-// than a server; a context may raise the bound with `lookupTimeoutMs`.
-export function lookupTimeoutMs(binding) {
-  const value = Number(binding?.lookupTimeoutMs)
-  return Number.isFinite(value) && value >= 1000 && value <= 120000 ? Math.floor(value) : DEFAULT_LOOKUP_TIMEOUT_MS
-}
-
-// Roadie logs this message when the person filter throws. Name the actual
-// failure (missing binary, timeout, exit status, PHP error) so an operator can
-// fix it, without echoing stdout, which can carry memory content.
-export function describeLookupFailure(error, stderr, timeout) {
-  if (error?.code === 'ENOENT') return `command not found (${error.path ?? 'transport'}); check the context transport and the service PATH`
-  if (error?.killed || error?.signal === 'SIGTERM') return `timed out after ${timeout}ms; raise lookupTimeoutMs on the context if the site is slow to boot`
-  const detail = String(stderr ?? '').replace(/\s+/g, ' ').trim().slice(-300)
-  const status = typeof error?.code === 'number' ? `exit ${error.code}` : (error?.signal ? `signal ${error.signal}` : 'failed')
-  return detail ? `${status}: ${detail}` : status
-}
-
 // Ability sections are {name, layer, priority, content, convention_path?};
 // Roadie sections are {id, title?, content}. Ids keep the shape the bridge has
 // always used so pinned context stays stable across the switch.
@@ -304,39 +263,10 @@ export function roadieSections(sections) {
   })
 }
 
-// The ability runs inside WordPress through the configured transport. There is
-// no generic ability CLI on every host, so this evaluates one public Abilities
-// API call: no Data Machine class is touched from here. `withSections: false`
-// drops memory from the output when only the admission decision is needed.
-// `errorsAsJson` prints a WP_Error as {"error":{"code","message"}} (exit 0) so
-// the caller can tell an expected refusal from a transport failure.
-const ABILITY_NAME = /^[a-z0-9-]+\/[a-z0-9-]+$/
-
-export function abilityPhp(ability, input, { withSections = true, errorsAsJson = false } = {}) {
-  if (!ABILITY_NAME.test(ability)) throw new Error(`Invalid ability name: ${ability}`)
-  const encoded = Buffer.from(JSON.stringify(input)).toString('base64')
-  return [
-    `$ability = function_exists( 'wp_get_ability' ) ? wp_get_ability( '${ability}' ) : null;`,
-    `if ( ! $ability ) { fwrite( STDERR, 'The ${ability} ability is not registered.' . PHP_EOL ); exit( 1 ); }`,
-    `$result = $ability->execute( json_decode( base64_decode( '${encoded}', true ), true ) );`,
-    errorsAsJson
-      ? `if ( is_wp_error( $result ) ) { echo wp_json_encode( array( 'error' => array( 'code' => $result->get_error_code(), 'message' => $result->get_error_message() ) ) ); return; }`
-      : `if ( is_wp_error( $result ) ) { fwrite( STDERR, $result->get_error_code() . ': ' . $result->get_error_message() . PHP_EOL ); exit( 1 ); }`,
-    ...(withSections ? [] : [`if ( is_array( $result ) ) { $result['sections'] = array(); }`]),
-    `echo wp_json_encode( $result, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );`,
-  ].join(' ')
-}
-
-function runAbility(binding, ability, input, options) {
-  const [command, ...prefix] = binding.transport
-  return new Promise((resolve, reject) => {
-    const timeout = lookupTimeoutMs(binding)
-    execFile(command, [...prefix, `--path=${binding.sitePath}`, 'eval', abilityPhp(ability, input, options), '--allow-root'], { timeout, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error) { reject(new Error(`WordPress context lookup failed: ${describeLookupFailure(error, stderr, timeout)}`, { cause: error })); return }
-      try { resolve(parseResolverStdout(stdout)) } catch (cause) { reject(new Error(cause instanceof Error ? cause.message : 'WordPress context returned invalid JSON', { cause })) }
-    })
-  })
-}
+// The ability runs inside WordPress through the configured transport
+// (wordpress-ability.mjs abilityPhp): one public Abilities API call, no Data
+// Machine class touched from here.
+const runAbility = (binding, ability, input, options) => runSiteAbility(binding, ability, input, options, { label: 'WordPress context lookup failed', invalidJson: 'WordPress context returned invalid JSON' })
 
 const resolvePerson = (binding, input, options) => runAbility(binding, ABILITY, input, options)
 
