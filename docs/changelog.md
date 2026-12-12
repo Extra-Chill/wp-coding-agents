@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.32.7] - 2026-12-12
+
+### Changed
+- Update homeboy to 0.554.3
+  - acknowledge feedback continuation intents
+
 ## [3.32.6] - 2026-12-12
 
 ### Changed
