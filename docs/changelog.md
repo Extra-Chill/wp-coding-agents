@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.32.6] - 2026-12-12
+
+### Changed
+- batch conversation recording over WordPress REST
+
 ## [3.32.5] - 2026-12-12
 
 ### Changed
