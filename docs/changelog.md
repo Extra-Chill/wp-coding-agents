@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.32.4] - 2026-12-12
+
+### Changed
+- Update homeboy to 0.554.1
+  - give repairs check evidence, key them per failure, and block on a dead continuation
+
 ## [3.32.3] - 2026-12-12
 
 ### Changed
