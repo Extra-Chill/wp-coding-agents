@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.32.5] - 2026-12-12
+
+### Changed
+- Update homeboy to 0.554.2
+  - show dependency setup commands and working directories in preview
+  - repair legacy target-move blockers on the live tip
+  - name the failing gate command and first error line in notifications
+
 ## [3.32.4] - 2026-12-12
 
 ### Changed
