@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.32.0] - 2026-12-12
+
+### Added
+- record Roadie thread conversations in the Agents API conversation store
+
 ## [3.31.9] - 2026-12-12
 
 ### Changed
