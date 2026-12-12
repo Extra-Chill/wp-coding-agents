@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.32.9] - 2026-12-12
+
+### Changed
+- Update homeboy to 0.554.5
+  - rebuild missing published continuation workspaces
+
 ## [3.32.8] - 2026-12-12
 
 ### Changed
