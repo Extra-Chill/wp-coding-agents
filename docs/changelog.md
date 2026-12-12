@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.32.3] - 2026-12-12
+
+### Changed
+- Update homeboy to 0.554.0
+  - include upstream changes in dependency refresh notes
+  - Follow replacement Lab gate jobs without re-enqueueing
+
 ## [3.32.2] - 2026-12-12
 
 ### Changed
