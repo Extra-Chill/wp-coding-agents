@@ -860,7 +860,11 @@ roadie_plugins_dir() {
 }
 
 roadie_plugins_value() {
-  printf '%s/host-upgrade.mjs,%s/wordpress-context.mjs,%s/wordpress-platform.mjs,%s/fork-workspace.mjs\n' "$(roadie_plugins_dir)" "$(roadie_plugins_dir)" "$(roadie_plugins_dir)" "$(roadie_plugins_dir)"
+  # wordpress-ability.mjs is a shared helper module the WordPress plugins
+  # import; it is synced with them but registers nothing, so it is not listed.
+  local dir
+  dir="$(roadie_plugins_dir)"
+  printf '%s/host-upgrade.mjs,%s/wordpress-context.mjs,%s/wordpress-platform.mjs,%s/wordpress-recorder.mjs,%s/fork-workspace.mjs\n' "$dir" "$dir" "$dir" "$dir" "$dir"
 }
 
 # ROADIE_PLUGINS is installer-owned: its value is the managed plugin set this

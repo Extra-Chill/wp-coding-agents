@@ -28,15 +28,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import http from 'node:http'
 import crypto from 'node:crypto'
-import { execFile } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import {
-  abilityPhp,
-  describeLookupFailure,
-  lookupTimeoutMs,
-  parseResolverStdout,
-  resolveBinding,
-} from './wordpress-context.mjs'
+import { resolveBinding } from './wordpress-context.mjs'
+import { runAbility as runSiteAbility } from './wordpress-ability.mjs'
 
 export const PLATFORM_ID = 'wordpress'
 export const EVENT_SOURCE = 'agents-chat'
@@ -147,16 +141,7 @@ export function validateEvent(event) {
 // run claim, executed inside WordPress through the context's transport.
 // ---------------------------------------------------------------------------
 
-function runAbility(binding, ability, input) {
-  const [command, ...prefix] = binding.transport
-  return new Promise((resolve, reject) => {
-    const timeout = lookupTimeoutMs(binding)
-    execFile(command, [...prefix, `--path=${binding.sitePath}`, 'eval', abilityPhp(ability, input, { errorsAsJson: true }), '--allow-root'], { timeout, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error) { reject(new Error(`WordPress chat run write failed: ${describeLookupFailure(error, stderr, timeout)}`, { cause: error })); return }
-      try { resolve(parseResolverStdout(stdout)) } catch (cause) { reject(new Error(cause instanceof Error ? cause.message : 'WordPress chat run write returned invalid JSON', { cause })) }
-    })
-  })
-}
+const runAbility = (binding, ability, input) => runSiteAbility(binding, ability, input, { errorsAsJson: true }, { label: 'WordPress chat run write failed', invalidJson: 'WordPress chat run write returned invalid JSON' })
 
 export function createRunWriter(binding) {
   const call = async (ability, run, extra = {}) => {
