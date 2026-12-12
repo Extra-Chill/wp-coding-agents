@@ -1,22 +1,13 @@
 # Roadie conversation recorder
 
-The managed `wordpress-recorder.mjs` Roadie plugin records each Roadie
-thread's visible conversation in the site's Agents API conversation store.
-That is the same store [runtime sessions](runtime-sessions.md) use. Runtime
-sessions keep the runtime's raw session file. The recorder keeps what people
-saw in chat: each person's message and each Roadie reply.
+Roadie's opt-in `wordpress-recorder.mjs` plugin records the original visible
+messages in each thread in the site's Agents API conversation store. It does
+not record tool output, thinking, status footers, or messages from Roadie's
+`wordpress` platform (WordPress is already their store).
 
-It subscribes to Roadie's core thread and message actions (roadie#547):
-`thread_created`, `message_received`, `message_sent`, `message_edited` and
-`message_deleted`.
+## Enable recording
 
-## Turning it on
-
-The recorder is off by default. Turn it on for a host with either:
-
-- `WP_CODING_AGENTS_ROADIE_RECORDER=1` in the Roadie service environment, or
-- `"recorder": true` in `roadie-config/wordpress-context.json`, either at the
-  top level for every context or on one context.
+Set `recorder` on the context in `roadie-config/wordpress-context.json`:
 
 ```json
 {
@@ -26,96 +17,75 @@ The recorder is off by default. Turn it on for a host with either:
     "site-agent": {
       "sitePath": "/srv/site",
       "agentSlug": "site-agent",
-      "transport": ["wp"],
-      "recorder": { "user": "agent" }
+      "recorder": { "url": "https://example.com", "user": "agent" }
     }
   }
 }
 ```
 
-A channel's events go to the context that `channelContexts` binds it to, or to
-`defaultContext`, just as the [current-speaker context](roadie-user-context.md)
-binds them. Threads on the `wordpress` platform are not recorded, because
-WordPress is already their store.
+On managed local WordPress installs, setup and upgrade provision an application
+password named `roadie-recorder` for the WordPress login in `recorder.user`.
+If `url` is omitted, they use the WordPress `home` URL. They store the password
+in the service's private (`0600`) `wordpress-recorder.env` file and add its
+variable name as `recorder.passwordEnv`. Leave `passwordEnv` unset to let the
+installer choose it; if you supply a custom name, supply its value yourself.
+Subsequent runs reuse the managed credential. If the env file is lost, restore
+it from a secure backup or revoke the application password before rerunning
+setup or upgrade; WordPress cannot show the password again.
 
-## Owner and workspace
+For an external WordPress site or a hand-managed service, provide all three
+fields and set the named variable in Roadie's environment to the application
+password. Use HTTPS outside of local development. Do not put the password itself
+in JSON or in a service template. Restart Roadie after changing its environment.
 
-Like runtime sessions, recorded sessions belong to the current WordPress user,
-in the `site` workspace of the current blog. The recorder runs WP-CLI through
-the context's `transport` as that user. If the transport already passes
-`--user`, that user is the owner. Otherwise the recorder adds `--user=<user>`
-from `recorder.user` on the context, `recorder.user` at the top level, or
-`WP_CODING_AGENTS_ROADIE_RECORDER_USER`. A flush without a user fails with
-`roadie_recorder_no_user`, and the recorder keeps the queue.
+A channel uses the context in `channelContexts`, falling back to
+`defaultContext`. Top-level `recorder` settings can supply defaults; a context
+with `recorder: false` opts out. Legacy opt-ins (`recorder: true` or
+`WP_CODING_AGENTS_ROADIE_RECORDER=1`) still require REST credentials. For
+provisioning, `WP_CODING_AGENTS_ROADIE_RECORDER_USER` can supply a missing login.
+The context's CLI `transport` is not used for recording.
 
-## What is stored
+Use WordPress with the core Abilities REST API and an Agents API release that
+includes [idempotent conversation appends](https://github.com/Automattic/agents-api/pull/625).
+The WordPress user must be authorized to use the conversation abilities. Each
+request posts `{ "input": { ... } }` to
+`{url}/wp-json/wp-abilities/v1/abilities/{ability}/run` using HTTP Basic auth.
 
-- **One session per thread.** A thread's session key is
-  `<platform>:<threadId>`. The session is created with
-  `agents/create-conversation-session`, with `context` `chat` and `scope`
-  `<platform>:<channelId>`. Its metadata holds `platform`, `channel_id`,
-  `thread_id`, `title` and `roadie_session_key`. A thread created with a
-  `parentThreadId` (a fork) gets `parent_session_id` set to the parent
-  thread's session when the recorder knows that session. Its metadata also
-  holds `parent_thread_id`. The spool remembers which session ID belongs to
-  which key. If the spool is lost, the recorder looks for a session whose
-  `metadata.roadie_session_key` matches, using
-  `agents/list-conversation-sessions`, before it creates a new one.
-- **One item per visible message**, appended with
-  `agents/append-conversation-session`, as
-  `{ id: "<platform>:<messageId>", role, content, metadata }`.
-  `message_received` gives role `user`, with `author_id`,
-  `author_display_name`, `created_at` and `attachments` (`url`, `name`,
-  `content_type`). `message_sent` gives role `assistant`, with `created_at`,
-  `attachments` and `roadie_session_id`. Footers (`footer: true`) are not
-  recorded.
-- **Edits and deletes** are markers in session metadata, keyed by item ID:
-  `edited[<id>] = { edited_at, text }` and `deleted[<id>] = { deleted_at }`.
-  The recorded message itself is left unchanged. The recorder writes the
-  markers through the store's `get_session` and `update_session`. On a store
-  without those methods, the markers are skipped rather than blocking later
-  messages.
+## What is recorded
 
-## Batching and the spool
+- **One session per thread.** `agents/create-conversation-session` uses the
+  authenticated user's site workspace and the context's `agentSlug`. The
+  conversation has `context: "chat"`, scope `<platform>:<channelId>` and
+  metadata `roadie_session_key: "<platform>:<threadId>"`. A fork supplies
+  `parent_session_id` if the parent can be resolved. On a cache miss for an
+  existing thread, the recorder pages through `agents/list-conversation-sessions`
+  in the same scope and matches the metadata key before creating a session.
+- **One item per visible message.** `agents/append-conversation-session`
+  receives `id: "<platform>:<messageId>"`, `role` (`user` or `assistant`),
+  `content` and metadata such as the author, timestamp and attachment links.
+  The store skips item IDs already present in the session.
+- **Edits and deletes are not recorded.** The REST abilities do not expose
+  the former direct store metadata update. Original messages and any markers
+  already stored are left unchanged.
 
-Roadie's replies never wait on WordPress. Each action is first written to a
-durable spool at `$ROADIE_DATA_DIR/wordpress-recorder/spool.json` (by default
-`~/.roadie/wordpress-recorder/spool.json`).
-`WP_CODING_AGENTS_ROADIE_RECORDER_SPOOL` overrides the path. The queue
-survives a restart.
+## Batching and recovery
 
-The queue is flushed in the background, at most every 5 seconds, or as soon
-as 50 events are waiting. A flush is one `wp --path=<site> eval` that runs
-every queued create and append in order. For each step it completes, it
-prints a `ROADIE-RECORDER {json}` line. The recorder commits only the steps
-that report success. A failed or interrupted flush keeps everything after
-the last completed step. It retries with backoff, doubling from 5 seconds up
-to 5 minutes. One flush carries at most about 64 KiB of events so that it
-fits in one command-line argument, and any remaining events follow in the
-next `wp eval`.
+Actions append a small journal entry to
+`$ROADIE_DATA_DIR/wordpress-recorder/spool.json` (default
+`~/.roadie/wordpress-recorder/spool.json`). Set
+`WP_CODING_AGENTS_ROADIE_RECORDER_SPOOL` to override the path. The recorder
+checkpoints the journal after each flush, and can read pending events from the
+previous spool format.
 
-The store does not reject duplicates, so idempotency comes from the spool. It
-keeps the last 1000 appended item IDs of each session, and an event whose
-item ID is already recorded or already queued is dropped. Re-sending the same
-`messageId` after a retry or a restart therefore adds nothing. If the spool
-itself is lost, the session is found again, but a replayed message can be
-appended twice.
+A flush starts after 5 seconds or when 50 events are queued. It groups queued
+messages by session, preserving their order within each session, and sends up
+to 100 messages per append request. A failed request stops the flush: completed
+requests are checkpointed, and the failed group and unattempted work stay queued.
+Background retries double the delay from 5 seconds to a maximum of 5 minutes.
 
-The WordPress plugins share their WP-CLI plumbing through
-`wordpress-ability.mjs`, which builds the ability-call PHP, runs
-`wp eval` and parses its output. That module registers nothing, and it is
-not listed in `ROADIE_PLUGINS`.
-
-## Test
-
-`tests/roadie-wordpress-recorder.mjs` drives the plugin with a fake Roadie
-action bus and a fake `wp` that records the PHP it receives and plays the
-conversation store. It checks these cases:
-
-- three messages become one create and three appends in a single flush;
-- footers are skipped;
-- a replayed message after a restart adds nothing;
-- a fork sets the parent session;
-- a failing `wp` keeps the spool, and a later flush succeeds.
-
-When `php` is installed, it also runs the batch PHP against stub abilities.
+The thread-to-session cache keeps the 2,000 most recently used entries. The
+fast replay filter keeps up to 200 recent item IDs per thread, expires threads
+inactive for 14 days, and discards older entries sooner to keep the combined
+cache under about 1 MB. The undelivered queue is separate from that budget and
+can grow during a long outage; it is not pruned. Once IDs fall out of the local
+cache, duplicate prevention relies on the WordPress store.

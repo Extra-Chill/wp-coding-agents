@@ -1,5 +1,5 @@
 // Shared WP-CLI plumbing for the WordPress Roadie plugins
-// (wordpress-context.mjs, wordpress-platform.mjs, wordpress-recorder.mjs).
+// (wordpress-context.mjs and wordpress-platform.mjs).
 // Every call runs `<transport> --path=<sitePath> eval '<php>' --allow-root`
 // through the context binding, so remote control transports work unchanged.
 // This module registers nothing; it is copied with the plugins but is not

@@ -727,6 +727,8 @@ _roadie_secrets_dir() {
   fi
 }
 
+_roadie_recorder_env_file() { printf '%s/wordpress-recorder.env\n' "$(_roadie_secrets_dir)"; }
+
 _roadie_bot_token_file()  { printf '%s/bot-token\n' "$(_roadie_secrets_dir)"; }
 _roadie_send_token_file() { printf '%s/send-token\n' "$(_roadie_secrets_dir)"; }
 _roadie_pool_key_file()   { printf '%s/pool-key\n' "$(_roadie_secrets_dir)"; }
@@ -1009,6 +1011,125 @@ PY
   done <<< "$commands"
   PENDING_ITEMS+=("Roadie: link legacy wordpress-context.json people with wp datamachine chat-identity link (see upgrade log)")
 }
+
+# Provision credentials for opted-in contexts on this install. Generated
+# variable names are stable across runs of setup and upgrade.
+_roadie_provision_recorder() (
+  # Do not trace the one-time password or its persisted value.
+  set +x
+  set -o pipefail
+  local config env_file plan key url user var password owner group contents
+  config="${WP_CODING_AGENTS_ROADIE_CONTEXT_CONFIG:-$(_roadie_wordpress_context_file)}"
+  [ -f "$config" ] || return 0
+  [ "${DRY_RUN:-false}" != true ] || return 0
+  [ "${EXTERNAL_WORDPRESS:-false}" != true ] || return 0
+  env_file="$(_roadie_recorder_env_file)"
+  plan="$(python3 - "$config" "${SITE_PATH:-}" "${WP_CODING_AGENTS_ROADIE_RECORDER:-}" "${WP_CODING_AGENTS_ROADIE_RECORDER_USER:-}" <<'PY'
+import json, os, sys
+file, site, enabled, old_user = sys.argv[1:]
+try:
+    with open(file) as source:
+        config = json.load(source)
+except (OSError, ValueError):
+    sys.exit(0)
+if not isinstance(config, dict) or config.get('version') != 1 or not site:
+    sys.exit(0)
+contexts = config.get('contexts')
+if not isinstance(contexts, dict):
+    sys.exit(0)
+for key, binding in contexts.items():
+    if not isinstance(binding, dict) or not isinstance(binding.get('sitePath'), str) or os.path.realpath(binding['sitePath']) != os.path.realpath(site):
+        continue
+    shared, local = config.get('recorder'), binding.get('recorder')
+    if local is False or not (enabled == '1' or local is True or shared is True or isinstance(local, dict) or isinstance(shared, dict)):
+        continue
+    settings = {**(shared if isinstance(shared, dict) else {}), **(local if isinstance(local, dict) else {})}
+    values = [key, settings.get('url') or '-', str(settings.get('user') or old_user or '-'), settings.get('passwordEnv') or '-']
+    if all(isinstance(v, str) and v and not any(c in v for c in '\r\n\t') for v in values):
+        print(*values, sep='\t')
+PY
+)" || return 0
+  [ -n "$plan" ] || return 0
+  owner="${SERVICE_USER:-$(id -un)}"
+  group="$(id -gn "$owner" 2>/dev/null || printf '%s' "$owner")"
+  while IFS=$'\t' read -r key url user var; do
+    if [ "$user" = - ]; then
+      warn '  WordPress recorder: configure recorder.user with the WordPress login'
+      continue
+    fi
+    if [ "$url" = - ]; then
+      url="$(wp_cmd option get home 2>/dev/null | wp_cli_strip_php_diagnostics)" || url=''
+    fi
+    case "$url" in
+      http://*|https://*) ;;
+      *) warn '  WordPress recorder: configure recorder.url with the site URL'; continue ;;
+    esac
+    if [ "$var" = - ]; then
+      var="WP_CODING_AGENTS_ROADIE_RECORDER_PASSWORD_$(python3 - "$url" "$user" <<'PY'
+import hashlib, sys
+print(hashlib.sha256('\0'.join(sys.argv[1:]).encode()).hexdigest()[:16].upper())
+PY
+)"
+    fi
+    if ! [[ "$var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      warn '  WordPress recorder: passwordEnv must name an environment variable'
+      continue
+    fi
+    if [ -z "${!var:-}" ] && ! grep -q "^${var}=." "$env_file" 2>/dev/null; then
+      if ! [[ "$var" =~ ^WP_CODING_AGENTS_ROADIE_RECORDER_PASSWORD_[A-Z0-9_]+$ ]]; then
+        # Do not write arbitrary environment keys into a managed service.
+        warn '  WordPress recorder: supply the custom passwordEnv variable in the Roadie environment'
+        continue
+      fi
+      if ! [ -w "$(dirname "$env_file")" ] || { [ -e "$env_file" ] && ! [ -r "$env_file" ]; }; then
+        warn '  WordPress recorder: root repair required to update the Roadie secrets directory'
+        continue
+      fi
+      local existing
+      if ! existing="$(wp_cmd user application-password list "$user" --fields=name --format=csv --url="$url" 2>/dev/null | wp_cli_strip_php_diagnostics)"; then
+        warn '  WordPress recorder: could not check existing application passwords'
+        continue
+      fi
+      if grep -qx 'roadie-recorder' <<< "$existing"; then
+        warn '  WordPress recorder: application password already exists; restore its env value or revoke it before provisioning'
+        continue
+      fi
+      if ! password="$(wp_cmd user application-password create "$user" roadie-recorder --porcelain --url="$url" 2>/dev/null | wp_cli_strip_php_diagnostics)" || [[ ! "$password" =~ ^[[:alnum:]]{24}$ ]]; then
+        warn '  WordPress recorder: failed to provision an application password'
+        continue
+      fi
+      contents=''
+      [ ! -f "$env_file" ] || contents="$(<"$env_file")"$'\n'
+      _roadie_write_secret "$env_file" "${contents}${var}=${password}" "$owner" "$group" 0600 || return 1
+    fi
+    python3 - "$config" "$key" "$url" "$user" "$var" <<'PY' || return 1
+import json, os, stat, sys, tempfile
+file, key, url, user, var = sys.argv[1:]
+file = os.path.realpath(file)
+with open(file) as source:
+    config = json.load(source)
+binding = config['contexts'][key]
+settings = dict(binding['recorder']) if isinstance(binding.get('recorder'), dict) else {}
+settings.update(url=url, user=user, passwordEnv=var)
+if settings == binding.get('recorder'):
+    sys.exit(0)
+binding['recorder'] = settings
+info = os.stat(file)
+with tempfile.NamedTemporaryFile(mode='w', dir=os.path.dirname(file), delete=False) as target:
+    try:
+        if os.geteuid() == 0:
+            os.fchown(target.fileno(), info.st_uid, info.st_gid)
+        os.fchmod(target.fileno(), stat.S_IMODE(info.st_mode))
+        json.dump(config, target, indent=2)
+        target.write('\n')
+        target.close()
+        os.replace(target.name, file)
+    finally:
+        if os.path.exists(target.name):
+            os.unlink(target.name)
+PY
+  done <<< "$plan"
+)
 
 # Gate for the Roadie WordPress identity plugins. No wordpress-context.json
 # means the plugins are inert, so there is nothing to verify. Returns non-zero
@@ -1716,6 +1837,7 @@ bridge_install() {
   _roadie_remote_pool_ready >/dev/null || true
   roadie_migrate_from_kimaki
   _roadie_install_secrets
+  _roadie_provision_recorder || return $?
   _roadie_sync_assets
 
   # Fresh-install Node gate (#692): the same preflight the migration runs,
@@ -1750,6 +1872,9 @@ bridge_install() {
 _roadie_manual_command() {
   local pi_model
   pi_model="$(_roadie_pi_model_value)"
+  if [ -s "$(_roadie_recorder_env_file)" ]; then
+    printf '(set -a; . %s && set +a && ' "$(_roadie_shell_quote "$(_roadie_recorder_env_file)")"
+  fi
   printf 'ROADIE_MANAGED=1'
   [ -z "${ROADIE_PI_BIN:-}" ] || printf ' ROADIE_PI_BIN=%s' "$(_roadie_shell_quote "$ROADIE_PI_BIN")"
   [ -z "$pi_model" ] || printf ' ROADIE_PI_MODEL=%s' "$(_roadie_shell_quote "$pi_model")"
@@ -1764,6 +1889,7 @@ _roadie_manual_command() {
     "$(_roadie_shell_quote "$(roadie_prompt_config_file)")" \
     "$(_roadie_shell_quote "$(_roadie_send_token_file)")" \
     "$(_roadie_shell_quote "$ROADIE_DATA_DIR")"
+  if [ -s "$(_roadie_recorder_env_file)" ]; then printf ')'; fi
 }
 
 # Lock port the web-user `roadie send` must use to reach the running bot.
@@ -1934,6 +2060,12 @@ $codebox_db_env_line"
     grep -qF "$wordpress_chat_env_line" <<< "$env_block" || env_block="$env_block
 $wordpress_chat_env_line"
   fi
+  if [ -s "$(_roadie_recorder_env_file)" ]; then
+    local recorder_env_line
+    recorder_env_line="EnvironmentFile=-$(_roadie_recorder_env_file)"
+    grep -qxF "$recorder_env_line" <<< "$env_block" || env_block="$env_block
+$recorder_env_line"
+  fi
   printf '%s\n' "$env_block"
 }
 
@@ -2012,6 +2144,7 @@ bridge_sync_config() {
   # Report a missing pool key here: the renderers run in subshells.
   _roadie_remote_pool_ready >/dev/null || true
   _roadie_install_secrets
+  _roadie_provision_recorder || return $?
   _roadie_sync_assets
   _roadie_reconcile_existing_project_paths
   [ "${EXTERNAL_WORDPRESS:-false}" != true ] && _roadie_register_cli_channel
@@ -2284,7 +2417,7 @@ EOF
 bridge_render_launchd() {
   local label="$1"
   [ "$label" = "com.wp.roadie" ] || { echo "roadie has no label '$label'" >&2; return 1; }
-  local roadie_bin_dir node_bin_dir path_value datamachine_wp_transport_json channels_config pi_model
+  local roadie_bin_dir node_bin_dir path_value datamachine_wp_transport_json channels_config pi_model recorder_args=''
   channels_config="$(roadie_channels_config_file)"
   pi_model="$(_roadie_pi_model_value)"
   roadie_bin_dir="$(dirname "$ROADIE_BIN")"
@@ -2295,12 +2428,17 @@ bridge_render_launchd() {
   path_value="$(_compose_path_value "$(_roadie_launchd_homeboy_dir)" "$HOME/.local/bin" "$roadie_bin_dir" "$node_bin_dir"  "$HOME/.bun/bin" /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin)"
   datamachine_wp_transport_json=$(xml_escape "$(_roadie_datamachine_wp_transport_json)")
   shell_env_json=$(xml_escape "$(_roadie_shell_env_value)")
+  if [ -s "$(_roadie_recorder_env_file)" ]; then
+    recorder_args="$(printf '        <string>/bin/sh</string>\n        <string>-c</string>\n        <string>%s</string>\n        <string>roadie</string>\n        <string>%s</string>' \
+      "$(xml_escape 'set -a; . "$1" || exit; set +a; shift; exec "$@"')" \
+      "$(xml_escape "$(_roadie_recorder_env_file)")")"$'\n'
+  fi
   plist_document <<EOF
     <key>Label</key>
     <string>$(xml_escape "$label")</string>
     <key>ProgramArguments</key>
     <array>
-        <string>$(xml_escape "$ROADIE_BIN")</string>
+${recorder_args}        <string>$(xml_escape "$ROADIE_BIN")</string>
         <string>--data-dir</string>
         <string>$(xml_escape "$ROADIE_DATA_DIR")</string>
         <string>--auto-restart</string>
