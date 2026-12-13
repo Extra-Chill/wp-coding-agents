@@ -468,6 +468,9 @@ roadie_report_set_option() {
       roadie_report_permissions_valid "$2" || error "Invalid $1 (expected inherit or comma-separated tool[:pattern]:allow|deny|ask rules using safe characters)"
       ROADIE_REPORT_PERMISSIONS="$2" ROADIE_REPORT_PERMISSIONS_EXPLICIT=true
       ;;
+    --no-roadie-report-permissions)
+      ROADIE_REPORT_PERMISSIONS= ROADIE_REPORT_PERMISSIONS_EXPLICIT=true
+      ;;
     --no-roadie-report)
       ROADIE_REPORT_CHANNEL_ID= ROADIE_REPORT_CHANNEL_ID_EXPLICIT=true
       ROADIE_REPORT_PERMISSIONS= ROADIE_REPORT_PERMISSIONS_EXPLICIT=true

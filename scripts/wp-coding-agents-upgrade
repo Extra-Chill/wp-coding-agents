@@ -343,6 +343,8 @@ host_config_parse() {
     HOST_CONFIG_FLAGS+=(--roadie-report-channel "$report_channel")
     if [ -n "$report_permissions" ]; then
       HOST_CONFIG_FLAGS+=(--roadie-report-permissions "$report_permissions")
+    else
+      HOST_CONFIG_FLAGS+=(--no-roadie-report-permissions)
     fi
   elif [ -n "$report_permissions" ]; then
     log "host config: ROADIE_REPORT_PERMISSIONS requires ROADIE_REPORT_CHANNEL_ID"

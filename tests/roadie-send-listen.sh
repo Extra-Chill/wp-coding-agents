@@ -190,6 +190,14 @@ _roadie_resolve_instance
 bridge_update_systemd >/dev/null 2>&1
 [ "$(count "ROADIE_REPORT_CHANNEL_ID=$CHANNEL")" -eq 1 ] && [ "$(count 'ROADIE_REPORT_PERMISSIONS=inherit')" -eq 1 ] \
   && [ "$(grep -c '^Environment=ROADIE_REPORT_PERMISSIONS=' "$UNIT")" -eq 1 ]; check $? "explicit policy replaces the old one while the channel carries"
+fresh_overrides
+roadie_report_set_option --no-roadie-report-permissions
+_roadie_resolve_instance
+bridge_update_systemd >/dev/null 2>&1; check $? "updates the unit with permissions explicitly cleared"
+[ "$(count "ROADIE_REPORT_CHANNEL_ID=$CHANNEL")" -eq 1 ] \
+  && ! grep -q '^Environment=ROADIE_REPORT_PERMISSIONS=' "$UNIT"; check $? "permissions-only clear removes the unit line while the channel carries"
+cp "$TMP/report-unit" "$UNIT"
+fresh_overrides
 roadie_report_set_option --no-roadie-report
 _roadie_resolve_instance
 bridge_update_systemd >/dev/null 2>&1
@@ -227,8 +235,9 @@ for script in setup.sh upgrade.sh; do
       && grep -qF 'Invalid --roadie-report-permissions' "$TMP/cli.log"; check $? "$script rejects permissions '$bad'"
   done
   bash "$SCRIPT_DIR/$script" --roadie-report-channel "$CHANNEL" --roadie-report-permissions "$PERMISSIONS" \
-    --no-roadie-report --help > "$TMP/cli.log" 2>&1 \
-    && grep -qF -- '--no-roadie-report' "$TMP/cli.log"; check $? "$script accepts and documents the report flags"
+    --no-roadie-report --no-roadie-report-permissions --help > "$TMP/cli.log" 2>&1 \
+    && grep -qE -- '--no-roadie-report([[:space:]]|$)' "$TMP/cli.log" \
+    && grep -qE -- '--no-roadie-report-permissions([[:space:]]|$)' "$TMP/cli.log"; check $? "$script accepts and documents the report flags"
 done
 
 fresh_overrides

@@ -369,7 +369,7 @@ while [[ $# -gt 0 ]]; do
       roadie_report_set_option "$1" "${2:-}"
       shift 2
       ;;
-    --no-roadie-report)
+    --no-roadie-report-permissions|--no-roadie-report)
       roadie_report_set_option "$1"
       shift
       ;;
@@ -485,6 +485,8 @@ OPTIONS:
                       Enable Roadie issue reporting to a Discord channel (digits only)
   --roadie-report-permissions <value>
                       Report-session policy: inherit or comma-separated tool[:pattern]:action rules
+  --no-roadie-report-permissions
+                      Clear the permissions override (default: *:deny), keeping the report channel
   --no-roadie-report  Clear both persisted Roadie issue reporting settings
   --roadie-send-listen <host>:<port>
                      Serve a send-only listener (POST /roadie/send, GET

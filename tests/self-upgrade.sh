@@ -323,7 +323,7 @@ for bad in 'ROADIE_REPORT_CHANNEL_ID=' 'ROADIE_REPORT_CHANNEL_ID=abc' 'ROADIE_RE
   refused; check $? "host config rejects invalid or orphaned reporting settings: ${bad//$'\n'/, }"
 done
 push_content 'ROADIE_REPORT_CHANNEL_ID=123456789012345678'
-[ "$(collect_fetched)" = "$(printf -- '--no-wordpress-chat\n--roadie-report-channel\n123456789012345678\n--self-upgrade-users\n\n--no-datamachine-worker')" ]; check $? "channel alone maps to a channel flag without overriding permissions"
+[ "$(collect_fetched)" = "$(printf -- '--no-wordpress-chat\n--roadie-report-channel\n123456789012345678\n--no-roadie-report-permissions\n--self-upgrade-users\n\n--no-datamachine-worker')" ]; check $? "channel alone sets the channel and explicitly clears the permissions override"
 push_content $'ROADIE_REPORT_CHANNEL_ID=123456789012345678\nROADIE_REPORT_PERMISSIONS=inherit'
 collect_fetched | grep -A1 '^--roadie-report-permissions$' | grep -qxF inherit; check $? "inherit maps to the permissions flag"
 push_content $'ROADIE_REPORT_CHANNEL_ID=123456789012345678\nROADIE_REPORT_PERMISSIONS=*:deny,read:docs/*:allow,grep:ask'
