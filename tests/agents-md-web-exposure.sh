@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 source "$SCRIPT_DIR/lib/infrastructure.sh"
 source "$SCRIPT_DIR/lib/agents-md-guidance.sh"
 
-log() { :; }
+log() { printf '%s\n' "$*"; }
 warn() { printf 'WARN: %s\n' "$*"; }
 run_cmd() { :; }
 write_file() { :; }
@@ -14,10 +14,9 @@ SITE_DOMAIN=example.com SITE_PATH=/var/www/example
 for topology in subdomain subdirectory single; do
   MULTISITE=true MULTISITE_TYPE="$topology"
   [ "$topology" != single ] || MULTISITE=false
-  setup_nginx
-  [[ "$NGINX_CONFIG" == *'location ~ ^/[^/]+\.md$ {
-        return 404;
-    }'* ]]
+  output=$(setup_nginx)
+  [[ "$output" == *'[dry-run] Would install the managed nginx Markdown deny'* ]]
+  grep -Fxq 'location ~ ^/[^/]+\.md$ {' "$SCRIPT_DIR/templates/wp-coding-agents-deny-agent-md.conf"
 done
 
 # Override the HTTP hook, including transport failure independently of status.
@@ -66,6 +65,9 @@ done
 SITE_DOMAIN=example.com DRY_RUN=true
 [ -z "$(warn_if_agents_md_public 2>&1)" ]
 [ ! -s "$TRACE" ]
-# Check once per entrypoint, never from compose helpers (definition excluded).
-[ "$(grep -h -v '^warn_if_agents_md_public()' "$SCRIPT_DIR/setup.sh" "$SCRIPT_DIR/upgrade.sh" "$SCRIPT_DIR"/lib/*.sh | grep -c 'warn_if_agents_md_public$')" -eq 2 ]
+# Each entrypoint uses the shared protection/probe, not the compose helpers.
+for entrypoint in setup.sh upgrade.sh; do
+  grep -Eq '^  protect_agents_md_web_access$' "$SCRIPT_DIR/$entrypoint"
+done
+[ "$(grep -c '^  warn_if_agents_md_public$' "$SCRIPT_DIR/lib/agents-md-guidance.sh")" -eq 1 ]
 printf 'PASS: agent Markdown web exposure\n'

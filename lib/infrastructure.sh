@@ -65,7 +65,10 @@ setup_nginx() {
   if [ "$MODE" = "fresh" ]; then
     log "Phase 5: Configuring nginx..."
 
-    if [ -n "$PHP_VERSION" ]; then
+    local fastcgi_include="${NGINX_FASTCGI_INCLUDE:-snippets/fastcgi-php.conf}"
+    if [ -n "${NGINX_PHP_FPM_SOCKET:-}" ]; then
+      PHP_FPM_SOCK="$NGINX_PHP_FPM_SOCKET"
+    elif [ -n "$PHP_VERSION" ]; then
       PHP_FPM_SOCK="/var/run/php/php${PHP_VERSION}-fpm.sock"
     else
       if [ "$DRY_RUN" = false ]; then
@@ -86,16 +89,12 @@ setup_nginx() {
     }
 
     location ~ \\.php\$ {
-        include snippets/fastcgi-php.conf;
+        include $fastcgi_include;
         fastcgi_pass unix:$PHP_FPM_SOCK;
     }
 
     location ~ /\\.ht {
         deny all;
-    }
-
-    location ~ ^/[^/]+\\.md\$ {
-        return 404;
     }
 
     location ~ ^/files/(.*)$ {
@@ -123,16 +122,12 @@ setup_nginx() {
     }
 
     location ~ \\.php\$ {
-        include snippets/fastcgi-php.conf;
+        include $fastcgi_include;
         fastcgi_pass unix:$PHP_FPM_SOCK;
     }
 
     location ~ /\\.ht {
         deny all;
-    }
-
-    location ~ ^/[^/]+\\.md\$ {
-        return 404;
     }
 
     location ~ ^/[_0-9a-zA-Z-]+/files/(.*)$ {
@@ -154,29 +149,30 @@ setup_nginx() {
     }
 
     location ~ \\.php\$ {
-        include snippets/fastcgi-php.conf;
+        include $fastcgi_include;
         fastcgi_pass unix:$PHP_FPM_SOCK;
     }
 
     location ~ /\\.ht {
         deny all;
     }
-
-    location ~ ^/[^/]+\\.md\$ {
-        return 404;
-    }
 }"
     fi
 
-    write_file "/etc/nginx/sites-available/$SITE_DOMAIN" "$NGINX_CONFIG"
-    run_cmd ln -sf "/etc/nginx/sites-available/$SITE_DOMAIN" /etc/nginx/sites-enabled/
+    local nginx_dir="${NGINX_DIR:-/etc/nginx}"
+    local site_config="${NGINX_SITES_AVAILABLE_DIR:-$nginx_dir/sites-available}/$SITE_DOMAIN"
+    write_file "$site_config" "$NGINX_CONFIG"
+    run_cmd ln -sf "$site_config" "${NGINX_SITES_ENABLED_DIR:-$nginx_dir/sites-enabled}/"
 
-    if [ "$DRY_RUN" = false ]; then
-      nginx -t && systemctl reload nginx
+    if [ "$DRY_RUN" = true ]; then
+      log "[dry-run] Would install the managed nginx Markdown deny and include it in $site_config, test, reload and re-probe"
+    else
+      # Apply and validate the same deny as upgrade before Certbot reads this vhost.
+      converge_agents_md_nginx_deny || true
     fi
-    run_cmd systemctl enable nginx
+    run_cmd "${SYSTEMCTL_BIN:-systemctl}" enable "${NGINX_SERVICE:-nginx}"
     if [ -n "$PHP_VERSION" ]; then
-      run_cmd systemctl enable "php${PHP_VERSION}-fpm"
+      run_cmd "${SYSTEMCTL_BIN:-systemctl}" enable "php${PHP_VERSION}-fpm"
     fi
   else
     log "Phase 5: Using existing nginx configuration"
