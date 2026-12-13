@@ -54,6 +54,9 @@ namespace {
  } else { echo "SKIP: node not found; PHP/JS team-seat rule parity unchecked\n"; }
  check(in_array('123',$sent[0],true) && in_array('--user',$sent[0],true),'adds actor');
  $prompt=$sent[0][array_search('--prompt',$sent[0])+1]; check(str_contains($prompt,'<@123>') && str_contains($prompt,'/connect'),'mention and Connect');
+ check(str_contains($prompt,'Present tool access as the result of connecting.'),'access follows Connect');
+ check(str_contains($prompt,"Use the speaker's own account for all actions."),'speaker account scope');
+ check(str_ends_with($prompt,'End by asking what they want to try.'),'question comes last');
  work(); grant_event(); link_event(); work(); check(count($sent)===1,'regrant and relink dedup');
  reset_intro(); $grant=false; link_event(); work(); check(!$sent,'no grant'); $grant=true; link_event(); work(); check(count($sent)===1,'link when granted');
  reset_intro(); $role='admin'; $capable=true; work(); check(!in_array('bash:deny',$sent[0],true),'admin'); check(in_array('--welcome-person',$sent[0],true),'capability enabled');

@@ -20,6 +20,6 @@ WordPress Abilities are the universal tool surface. Plugins expose abilities thr
 
 **Default routing**
 - Use abilities exposed by the active runtime when they match the task.
-- Inspect the active runtime tool listings and plugin-specific `--help` before assuming a capability or argument is available.
+- Confirm available capabilities and arguments in the active runtime tool listings and plugin-specific `--help` before using them.
 MD
 }

@@ -137,7 +137,7 @@ export function teamSeatGuidance(binding) {
   const lines = [
     '## Tools on this turn',
     '',
-    "The current speaker holds a team seat. Shell commands, file edits and Roadie CLI commands are unavailable on this turn, so the shell commands in the shared instructions (`wp …`, `datamachine …`, `intelligence …`, `roadie …`) will not run for this speaker. Roadie's own chat tools stay available, and the read-only `grep`, `find` and `ls` tools work inside `wp-content` (plugins, themes, mu-plugins) for code research.",
+    "The current speaker holds a team seat. Follow this turn's tool guidance when shared instructions give shell, file-edit, or Roadie CLI steps. Use Roadie's chat tools to coordinate in chat. For code research, use the read-only `read`, `grep`, `find` and `ls` tools on permitted paths inside `wp-content` (plugins, themes, mu-plugins).",
     '',
   ]
   if (!servers.length) {
@@ -152,11 +152,11 @@ export function teamSeatGuidance(binding) {
     '1. Search the abilities first with the ability search tool, describing the task in a few words (for example "events calendar", "posts" or "wiki").',
     '2. Call the ability you picked by its exact name with the ability call tool, passing the input it describes.',
     '',
-    'Use these tools for site content, events and calendar lookups, people and site data, and Intelligence knowledge and wiki retrieval (the `intelligence/*` abilities), in place of the matching shell commands.',
+    'Use these tools for site content, events and calendar lookups, people and site data, and Intelligence knowledge and wiki retrieval (the `intelligence/*` abilities).',
     "To read a public web page: search abilities for 'web fetch', then pass the page URL to the matching ability.",
-    'When the ability search tool is available, search abilities before saying you cannot do something.',
+    'When the ability search tool is available, search abilities first, then explain any remaining limitations.',
     '',
-    `If none of the ${names} tools are in your tool list, or a call is refused because the account is not connected, the speaker has not connected their account yet. Ask them to run \`/connect\` in this chat and then send their request again.`,
+    `If your tool list is missing all of the ${names} tools or a call requires an account connection, ask the speaker to run \`/connect\` in this chat and then send their request again.`,
   )
   return { id: TEAM_SEAT_SECTION_ID, content: lines.join('\n') }
 }
