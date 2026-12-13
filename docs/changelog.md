@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.33.3] - 2026-12-13
+
+### Changed
+- Update homeboy to 0.554.7
+  - align staged workspace root and dispatch cwd for nested components
+
 ## [3.33.2] - 2026-12-13
 
 ### Changed
