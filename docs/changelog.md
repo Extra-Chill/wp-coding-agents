@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.33.0] - 2026-12-13
+
+### Added
+- persist Roadie issue reporting settings
+
 ## [3.32.11] - 2026-12-13
 
 ### Changed
