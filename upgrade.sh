@@ -188,6 +188,8 @@ while [[ $# -gt 0 ]]; do
     --roadie-lock-port) ROADIE_LOCK_PORT="$2"; ROADIE_LOCK_PORT_EXPLICIT=true; shift 2 ;;
     --roadie-pool-url) ROADIE_POOL_URL="$2"; ROADIE_POOL_URL_EXPLICIT=true; shift 2 ;;
     --roadie-send-listen) ROADIE_SEND_LISTEN="$2"; ROADIE_SEND_LISTEN_EXPLICIT=true; shift 2 ;;
+    --roadie-report-channel|--roadie-report-permissions) roadie_report_set_option "$1" "${2:-}"; shift 2 ;;
+    --no-roadie-report-permissions|--no-roadie-report) roadie_report_set_option "$1"; shift ;;
     --local)         LOCAL_MODE=true; RUN_AS_ROOT=false; shift ;;
     --root)          RUN_AS_ROOT=true;  SERVICE_USER_FORCED=true; shift ;;
     --non-root)      RUN_AS_ROOT=false; SERVICE_USER_FORCED=true; shift ;;
@@ -278,6 +280,14 @@ USAGE:
                                  Credential pool host role only: re-provision
                                  roadie credentials serve to the pinned Roadie
                                  and restart it (see --roadie-pool-host --help)
+  ./upgrade.sh --roadie-report-channel <id>
+                  Enable Roadie issue reporting to a Discord channel (digits only).
+  ./upgrade.sh --roadie-report-permissions <value>
+                  Report-session policy: inherit or comma-separated tool[:pattern]:action rules.
+  ./upgrade.sh --no-roadie-report-permissions
+                  Clear the permissions override (default: *:deny), keeping the report channel.
+  ./upgrade.sh --no-roadie-report
+                  Clear both persisted Roadie issue reporting settings.
   ./upgrade.sh --roadie-send-listen <host>:<port>
                                  Serve Roadie's send-only listener for remote
                                  runners ([addr]:port for IPv6); kept from the

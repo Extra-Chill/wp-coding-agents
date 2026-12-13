@@ -255,7 +255,9 @@ host_config_account_valid() {
 # upgrade.sh must not run. Sets HOST_CONFIG_FLAGS.
 host_config_parse() {
   local content="$1" line key value chat_agent= users= user worker=
-  local high='' max='' flag
+  local high='' max='' flag report_channel= report_permissions=
+  # Standalone wrapper: mirror lib/common.sh's report validators.
+  local LC_ALL=C rule='[a-zA-Z0-9_.*?-]+(:[a-zA-Z0-9_.*?/-]+)?:(allow|deny|ask)'
   local -a accounts=() budget_pins=()
   HOST_CONFIG_FLAGS=()
   while IFS= read -r line; do
@@ -284,6 +286,16 @@ host_config_parse() {
           enabled|disabled) worker="$value" ;;
           *) log "host config: invalid DATAMACHINE_WORKER value (expected enabled|disabled)"; return 1 ;;
         esac
+        ;;
+      ROADIE_REPORT_CHANNEL_ID)
+        [[ "$value" =~ ^[0-9]+$ ]] \
+          || { log "host config: invalid ROADIE_REPORT_CHANNEL_ID (expected digits only)"; return 1; }
+        report_channel="$value"
+        ;;
+      ROADIE_REPORT_PERMISSIONS)
+        [[ "$value" = inherit || "$value" =~ ^${rule}(,${rule})*$ ]] \
+          || { log "host config: invalid ROADIE_REPORT_PERMISSIONS (expected inherit or comma-separated tool[:pattern]:allow|deny|ask rules using safe characters)"; return 1; }
+        report_permissions="$value"
         ;;
       AGENT_MEMORY_HIGH_PERCENT|AGENT_MEMORY_MAX_PERCENT)
         # Same contract as the slice policy: integers from 1 to 99.
@@ -326,6 +338,19 @@ host_config_parse() {
     # Removing a key from the reviewed repo must remove its effect: the
     # opt-in otherwise persists through its durable env file.
     HOST_CONFIG_FLAGS+=(--no-wordpress-chat)
+  fi
+  if [ -n "$report_channel" ]; then
+    HOST_CONFIG_FLAGS+=(--roadie-report-channel "$report_channel")
+    if [ -n "$report_permissions" ]; then
+      HOST_CONFIG_FLAGS+=(--roadie-report-permissions "$report_permissions")
+    else
+      HOST_CONFIG_FLAGS+=(--no-roadie-report-permissions)
+    fi
+  elif [ -n "$report_permissions" ]; then
+    log "host config: ROADIE_REPORT_PERMISSIONS requires ROADIE_REPORT_CHANNEL_ID"
+    return 1
+  else
+    HOST_CONFIG_FLAGS+=(--no-roadie-report)
   fi
   # Always pass the desired list, including empty on removal. No durable copy.
   HOST_CONFIG_FLAGS+=(--self-upgrade-users "$users")

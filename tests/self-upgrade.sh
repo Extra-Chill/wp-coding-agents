@@ -287,7 +287,7 @@ push_content 'WORDPRESS_CHAT_AGENT=$(reboot)'
 refused; check $? "a command substitution in the value fails closed"
 
 push_content 'SELF_UPGRADE_USERS=root, root'
-[ "$(collect)" = "$(printf -- '--no-wordpress-chat\n--self-upgrade-users\nroot, root\n--no-datamachine-worker')" ]; check $? "reviewed local account list becomes one upgrade flag argument"
+[ "$(collect)" = "$(printf -- '--no-wordpress-chat\n--no-roadie-report\n--self-upgrade-users\nroot, root\n--no-datamachine-worker')" ]; check $? "reviewed local account list becomes one upgrade flag argument"
 for bad in no_such_wca_user_871 'root;id' '%root' 'ROOT' 'root ALL'; do
   push_content "SELF_UPGRADE_USERS=$bad"
   refused; check $? "host config rejects account '$bad' before upgrade"
@@ -314,9 +314,24 @@ for bad in AGENT_MEMORY_MAX_PERCENT=100 AGENT_MEMORY_HIGH_PERCENT=0 'AGENT_MEMOR
   refused; check $? "host config rejects '$bad' before upgrade"
 done
 
+# Issue reporting is managed by reviewed host config, including removal.
+for bad in 'ROADIE_REPORT_CHANNEL_ID=' 'ROADIE_REPORT_CHANNEL_ID=abc' 'ROADIE_REPORT_CHANNEL_ID=123;id' \
+  'ROADIE_REPORT_PERMISSIONS=inherit' $'ROADIE_REPORT_CHANNEL_ID=42\nROADIE_REPORT_PERMISSIONS=' \
+  $'ROADIE_REPORT_CHANNEL_ID=42\nROADIE_REPORT_PERMISSIONS=read:execute' \
+  $'ROADIE_REPORT_CHANNEL_ID=42\nROADIE_REPORT_PERMISSIONS=read:$(id):allow'; do
+  push_content "$bad"
+  refused; check $? "host config rejects invalid or orphaned reporting settings: ${bad//$'\n'/, }"
+done
+push_content 'ROADIE_REPORT_CHANNEL_ID=123456789012345678'
+[ "$(collect_fetched)" = "$(printf -- '--no-wordpress-chat\n--roadie-report-channel\n123456789012345678\n--no-roadie-report-permissions\n--self-upgrade-users\n\n--no-datamachine-worker')" ]; check $? "channel alone sets the channel and explicitly clears the permissions override"
+push_content $'ROADIE_REPORT_CHANNEL_ID=123456789012345678\nROADIE_REPORT_PERMISSIONS=inherit'
+collect_fetched | grep -A1 '^--roadie-report-permissions$' | grep -qxF inherit; check $? "inherit maps to the permissions flag"
+push_content $'ROADIE_REPORT_CHANNEL_ID=123456789012345678\nROADIE_REPORT_PERMISSIONS=*:deny,read:docs/*:allow,grep:ask'
+[ "$(collect_fetched)" = "$(printf -- '--no-wordpress-chat\n--roadie-report-channel\n123456789012345678\n--roadie-report-permissions\n*:deny,read:docs/*:allow,grep:ask\n--self-upgrade-users\n\n--no-datamachine-worker')" ]; check $? "channel and permissions rules map to separate flag arguments"
+
 # Removing keys must remove their effects, including an explicit empty list.
-push_content '# opt-in removed'
-[ "$(collect)" = "$(printf -- '--no-wordpress-chat\n--self-upgrade-users\n\n--no-datamachine-worker')" ]; check $? "absent keys disable chat, clear extra upgrade users, and restore the default-disabled worker"
+push_content '# opt-ins removed'
+[ "$(collect)" = "$(printf -- '--no-wordpress-chat\n--no-roadie-report\n--self-upgrade-users\n\n--no-datamachine-worker')" ]; check $? "absent keys disable chat and reporting, clear extra upgrade users, and restore the default-disabled worker"
 
 # Missing file, ref, or repo are hard failures recorded through record.
 hard_fail() { rm -f "$TMP/record"; ( host_config_collect_flags ) >/dev/null 2>&1 && return 1; grep -qx "$1" "$TMP/record"; }
