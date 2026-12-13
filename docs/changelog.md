@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.33.4] - 2026-12-13
+
+### Changed
+- Update homeboy to 0.554.8
+  - route scoped review and review batch to Lab
+
 ## [3.33.3] - 2026-12-13
 
 ### Changed
