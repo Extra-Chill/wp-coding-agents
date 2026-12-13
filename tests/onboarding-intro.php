@@ -23,6 +23,10 @@ namespace {
  function update_user_meta($user,$key,$value) { $GLOBALS['meta'][$key]=$value; }
  function add_option($key,$value,...$rest) { if(isset($GLOBALS['claims'][$key])) return false; $GLOBALS['claims'][$key]=$value; return true; }
  class WP_Error {}
+ class WpCodingAgents_Site_Agent_Setup {
+  static function is_pending($id) { return $id === 9 && !empty($GLOBALS['setup_pending']); }
+  static function opener() { return 'Open the site agent setup conversation.'; }
+ }
  function is_wp_error($v) { return $v instanceof WP_Error; }
  class WpCodingAgents_Cli_Channel_Registry { static function lookup($channel) { return ['command'=>'roadie','args'=>[]]; } }
  class WpCodingAgents_Cli_Channel_Transport {
@@ -59,5 +63,9 @@ namespace {
  reset_intro(); $role='admin'; $capable=true; work(); check(!in_array('bash:deny',$sent[0],true),'admin'); check(in_array('--welcome-person',$sent[0],true),'capability enabled');
  reset_intro(); $role='operator'; $capable=false; $fail=true; work(); work(); check(count($sent)===1 && !$meta,'ambiguous failure retains claim');
  reset_intro(); $fail=false; $role='unknown'; work(); check(in_array('bash:deny',$sent[0],true),'unknown role fails closed'); check(!in_array('--welcome-person',$sent[0],true),'old release fallback');
+ reset_intro(); $setup_pending=true; work();
+ $prompt=$sent[0][array_search('--prompt',$sent[0])+1];
+ check(str_contains($prompt,'Open the site agent setup conversation.') && str_contains($prompt,'<@123>') && str_contains($prompt,'/connect'),'pending setup replaces the generic welcome and keeps Connect');
+ check(in_array('bash:deny',$sent[0],true),'setup welcome keeps the seat restrictions');
  echo "onboarding intro: PASS\n";
 }

@@ -72,6 +72,13 @@ else
   echo "  ok   onboarding mu-plugin installed"
 fi
 
+if ! cmp -s "$SCRIPT_DIR/templates/wp-coding-agents-site-agent-setup.php" "${MU_FILE%/*}/wp-coding-agents-site-agent-setup.php"; then
+  echo "  FAIL site agent setup mu-plugin does not match template"
+  FAILED=$((FAILED + 1))
+else
+  echo "  ok   site agent setup mu-plugin installed"
+fi
+
 assert_mode_0664
 assert_group
 

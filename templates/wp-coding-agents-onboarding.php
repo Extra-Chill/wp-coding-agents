@@ -120,6 +120,13 @@ add_filter( 'wp_coding_agents_onboarding_cli_config', function ( $existing, $con
 	}
 	$mention = '<@' . $link['actor_id'] . '>';
 	$prompt = "Welcome {$mention} personally. Write a short, friendly, plain-language intro: who you are, that they can just talk to you here, and a few concrete things you can do under their own account. Tell them to run /connect: one sign-in connects their tools. End by asking what they want to try. Do not claim their tools are connected or use the operator's account.";
+	if ( class_exists( 'WpCodingAgents_Site_Agent_Setup' ) ) {
+		$agent = ( new \DataMachine\Core\Database\Agents\Agents() )->get_by_slug( $slug );
+		if ( $agent && WpCodingAgents_Site_Agent_Setup::is_pending( (int) $agent['agent_id'] ) ) {
+			$prompt = "Welcome {$mention} personally. " . WpCodingAgents_Site_Agent_Setup::opener()
+				. "\nBriefly mention /connect: one sign-in connects their tools. Describe what they can do under their own account once connected, without claiming they're connected or using the operator's account. End by asking what job they want you to do.";
+		}
+	}
 	$prompt = apply_filters( 'wp_coding_agents_onboarding_prompt', $prompt, $slug, $user_id, $link );
 	// Capability probe is bounded and runs only in the async worker. Older
 	// Roadie releases keep the /connect prompt without an unsupported flag.
