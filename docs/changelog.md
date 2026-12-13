@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.32.11] - 2026-12-13
+
+### Changed
+- Update intelligence to 1.1.0
+  - make agent conversation history searchable and readable
+
 ## [3.32.10] - 2026-12-13
 
 ### Changed
