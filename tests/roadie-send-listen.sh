@@ -2,7 +2,8 @@
 # tests/roadie-send-listen.sh — --roadie-send-listen renders ROADIE_SEND_LISTEN
 # (Roadie's send-only listener, roadie v0.91.0) into the systemd unit and the
 # launchd plist, survives re-renders without the flag, renders nothing when
-# unset, and refuses malformed values naming the option (#942).
+# unset, and refuses malformed values naming the option (#942). Also covers
+# the Roadie issue-report env options using the same service fixtures (#1042).
 # shellcheck disable=SC2034,SC2319 # fixture globals; check() reads the test status
 set -u
 
@@ -38,7 +39,7 @@ SYSTEMD_UNIT_DIR="$TMP/systemd"
 mkdir -p "$SYSTEMD_UNIT_DIR" "$TMP/site" "$TMP/home/Library/LaunchAgents"
 
 unset ROADIE_UNIT ROADIE_DATA_DIR ROADIE_LOCK_PORT AGENT_SLUG ROADIE_POOL_URL ROADIE_SEND_LISTEN \
-  ROADIE_PI_MODEL ROADIE_PI_TITLE_MODEL ROADIE_CHANNELS_CONFIG HOMEBOY_DATA_DIR AGENT_TMPDIR
+  ROADIE_REPORT_CHANNEL_ID ROADIE_REPORT_PERMISSIONS ROADIE_PI_MODEL ROADIE_PI_TITLE_MODEL ROADIE_CHANNELS_CONFIG HOMEBOY_DATA_DIR AGENT_TMPDIR
 initialize_roadie_overrides
 ROADIE_UNIT=roadie.service
 SITE_PATH="$TMP/site"
@@ -78,7 +79,7 @@ EOF
 }
 count() { grep -cFx "Environment=$1" "$UNIT"; }
 fresh_overrides() {
-  unset ROADIE_SEND_LISTEN
+  unset ROADIE_SEND_LISTEN ROADIE_REPORT_CHANNEL_ID ROADIE_REPORT_PERMISSIONS
   initialize_roadie_overrides
   ROADIE_UNIT=roadie.service
   ROADIE_DATA_DIR="$TMP/home/.roadie" ROADIE_DATA_DIR_EXPLICIT=true
@@ -162,6 +163,77 @@ write_unit ""
 ROADIE_SEND_LISTEN="host:99999" ROADIE_SEND_LISTEN_EXPLICIT=true
 ( _roadie_resolve_instance ) >/dev/null 2>&1
 grep -qF -- "--roadie-send-listen" "$TMP/error.log"; check $? "instance resolution refuses an invalid value"
+
+echo "==> issue reporting: systemd render, carry, override, clear"
+fresh_overrides
+write_unit ""
+ROADIE_DATA_DIR_EXPLICIT=false
+CHANNEL=123456789012345678
+PERMISSIONS='*:deny,read:docs/*:allow,grep:ask'
+roadie_report_set_option --roadie-report-channel "$CHANNEL"
+roadie_report_set_option --roadie-report-permissions "$PERMISSIONS"
+_roadie_resolve_instance
+fresh_render="$(_roadie_template_env /usr/bin)"
+grep -qxF "Environment=ROADIE_REPORT_CHANNEL_ID=$CHANNEL" <<< "$fresh_render"; check $? "fresh env has the report channel"
+grep -qxF "Environment=ROADIE_REPORT_PERMISSIONS=$PERMISSIONS" <<< "$fresh_render"; check $? "fresh env has the report permissions"
+bridge_update_systemd >/dev/null 2>&1; check $? "writes the report settings"
+fresh_overrides
+_roadie_resolve_instance
+[ "$ROADIE_REPORT_CHANNEL_ID" = "$CHANNEL" ] && [ "$ROADIE_REPORT_PERMISSIONS" = "$PERMISSIONS" ]; check $? "adopts both report settings from the unit"
+cp "$UNIT" "$TMP/report-unit"
+ROADIE_DATA_DIR_EXPLICIT=false
+bridge_update_systemd >/dev/null 2>&1
+cmp -s "$TMP/report-unit" "$UNIT"; check $? "carried settings leave the unit unchanged"
+fresh_overrides
+roadie_report_set_option --roadie-report-permissions inherit
+_roadie_resolve_instance
+bridge_update_systemd >/dev/null 2>&1
+[ "$(count "ROADIE_REPORT_CHANNEL_ID=$CHANNEL")" -eq 1 ] && [ "$(count 'ROADIE_REPORT_PERMISSIONS=inherit')" -eq 1 ] \
+  && [ "$(grep -c '^Environment=ROADIE_REPORT_PERMISSIONS=' "$UNIT")" -eq 1 ]; check $? "explicit policy replaces the old one while the channel carries"
+roadie_report_set_option --no-roadie-report
+_roadie_resolve_instance
+bridge_update_systemd >/dev/null 2>&1
+! grep -q '^Environment=ROADIE_REPORT_' "$UNIT"; check $? "clear removes both installer-owned unit lines"
+! grep -q 'ROADIE_REPORT_' <<< "$(_roadie_template_env /usr/bin)"; check $? "unset report options render nothing"
+
+fresh_overrides
+roadie_report_set_option --roadie-report-channel "$CHANNEL"
+bridge_render_launchd com.wp.roadie > "$PLIST"
+! grep -q 'ROADIE_REPORT_PERMISSIONS' "$PLIST"; check $? "a channel alone leaves Roadie's default policy in effect"
+roadie_report_set_option --roadie-report-permissions "$PERMISSIONS"
+bridge_render_launchd com.wp.roadie > "$PLIST"
+grep -A1 '<key>ROADIE_REPORT_CHANNEL_ID</key>' "$PLIST" | grep -qF "<string>$CHANNEL</string>"; check $? "plist has the report channel"
+grep -A1 '<key>ROADIE_REPORT_PERMISSIONS</key>' "$PLIST" | grep -qF "<string>$PERMISSIONS</string>"; check $? "plist has the report permissions"
+fresh_overrides
+HOME="$TMP/home" bridge_update_launchd >/dev/null 2>&1; check $? "updates plist with carried settings"
+[ "$ROADIE_REPORT_CHANNEL_ID" = "$CHANNEL" ] && [ "$ROADIE_REPORT_PERMISSIONS" = "$PERMISSIONS" ]; check $? "adopts both report settings from the plist"
+fresh_overrides
+roadie_report_set_option --roadie-report-channel 42
+HOME="$TMP/home" bridge_update_launchd >/dev/null 2>&1
+grep -A1 '<key>ROADIE_REPORT_CHANNEL_ID</key>' "$PLIST" | grep -qF '<string>42</string>'; check $? "explicit channel replaces the old plist channel"
+[ "$ROADIE_REPORT_PERMISSIONS" = "$PERMISSIONS" ]; check $? "permissions still carry when only the channel changes"
+roadie_report_set_option --no-roadie-report
+HOME="$TMP/home" bridge_update_launchd >/dev/null 2>&1
+! grep -q 'ROADIE_REPORT_' "$PLIST"; check $? "clear removes both keys from the plist"
+
+for script in setup.sh upgrade.sh; do
+  for bad in '' '+42' '42 43' '42x'; do
+    ! bash "$SCRIPT_DIR/$script" --roadie-report-channel "$bad" --help > "$TMP/cli.log" 2>&1 \
+      && grep -qF 'Invalid --roadie-report-channel' "$TMP/cli.log"; check $? "$script rejects channel '$bad'"
+  done
+  for bad in '' 'read:execute' 'read::ask' 'read:ask,' '*:deny, read:allow' 'read:$HOME:ask' \
+    'read:`id`:ask' 'read:foo;bar:ask' 'read:foo\bar:ask' 'read:"foo":ask' "read:'foo':ask"; do
+    ! bash "$SCRIPT_DIR/$script" --roadie-report-permissions "$bad" --help > "$TMP/cli.log" 2>&1 \
+      && grep -qF 'Invalid --roadie-report-permissions' "$TMP/cli.log"; check $? "$script rejects permissions '$bad'"
+  done
+  bash "$SCRIPT_DIR/$script" --roadie-report-channel "$CHANNEL" --roadie-report-permissions "$PERMISSIONS" \
+    --no-roadie-report --help > "$TMP/cli.log" 2>&1 \
+    && grep -qF -- '--no-roadie-report' "$TMP/cli.log"; check $? "$script accepts and documents the report flags"
+done
+
+fresh_overrides
+write_unit 'Environment=ROADIE_REPORT_CHANNEL_ID=not-digits'
+! ( _roadie_resolve_instance ); check $? "refuses malformed report settings carried from a unit"
 
 echo
 if [ "$FAIL" -ne 0 ]; then

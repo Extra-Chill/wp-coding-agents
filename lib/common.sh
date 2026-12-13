@@ -446,12 +446,43 @@ git_clone_with_retry() {
   warn "Clone of $url failed after $max_attempts attempts."
   return 1
 }
+# Keep these checks in sync with the standalone self-upgrade wrapper's
+# host_config_parse. The rule alphabet is safe in systemd Environment= lines.
+roadie_report_channel_valid() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[0-9]+$ ]]
+}
+
+roadie_report_permissions_valid() {
+  local LC_ALL=C rule='[a-zA-Z0-9_.*?-]+(:[a-zA-Z0-9_.*?/-]+)?:(allow|deny|ask)'
+  [[ "$1" = inherit || "$1" =~ ^${rule}(,${rule})*$ ]]
+}
+
+roadie_report_set_option() {
+  case "$1" in
+    --roadie-report-channel)
+      roadie_report_channel_valid "$2" || error "Invalid $1 (expected a Discord channel ID containing only digits)"
+      ROADIE_REPORT_CHANNEL_ID="$2" ROADIE_REPORT_CHANNEL_ID_EXPLICIT=true
+      ;;
+    --roadie-report-permissions)
+      roadie_report_permissions_valid "$2" || error "Invalid $1 (expected inherit or comma-separated tool[:pattern]:allow|deny|ask rules using safe characters)"
+      ROADIE_REPORT_PERMISSIONS="$2" ROADIE_REPORT_PERMISSIONS_EXPLICIT=true
+      ;;
+    --no-roadie-report)
+      ROADIE_REPORT_CHANNEL_ID= ROADIE_REPORT_CHANNEL_ID_EXPLICIT=true
+      ROADIE_REPORT_PERMISSIONS= ROADIE_REPORT_PERMISSIONS_EXPLICIT=true
+      ;;
+  esac
+}
+
 initialize_roadie_overrides() {
   ROADIE_UNIT_EXPLICIT=false
   ROADIE_DATA_DIR_EXPLICIT=false
   ROADIE_LOCK_PORT_EXPLICIT=false
   ROADIE_POOL_URL_EXPLICIT=false
   ROADIE_SEND_LISTEN_EXPLICIT=false
+  ROADIE_REPORT_CHANNEL_ID_EXPLICIT=false
+  ROADIE_REPORT_PERMISSIONS_EXPLICIT=false
   ROADIE_PI_MODEL_EXPLICIT=false
   ROADIE_PI_TITLE_MODEL_EXPLICIT=false
   AGENT_SLUG_EXPLICIT=false
@@ -475,6 +506,14 @@ initialize_roadie_overrides() {
   ROADIE_SEND_LISTEN="${ROADIE_SEND_LISTEN:-}"
   if [ -n "$ROADIE_SEND_LISTEN" ]; then
     ROADIE_SEND_LISTEN_EXPLICIT=true
+  fi
+  ROADIE_REPORT_CHANNEL_ID="${ROADIE_REPORT_CHANNEL_ID:-}"
+  if [ -n "$ROADIE_REPORT_CHANNEL_ID" ]; then
+    ROADIE_REPORT_CHANNEL_ID_EXPLICIT=true
+  fi
+  ROADIE_REPORT_PERMISSIONS="${ROADIE_REPORT_PERMISSIONS:-}"
+  if [ -n "$ROADIE_REPORT_PERMISSIONS" ]; then
+    ROADIE_REPORT_PERMISSIONS_EXPLICIT=true
   fi
   ROADIE_PI_MODEL="${ROADIE_PI_MODEL:-}"
   if [ -n "$ROADIE_PI_MODEL" ]; then

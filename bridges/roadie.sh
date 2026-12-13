@@ -97,6 +97,39 @@ _roadie_validate_send_listen() {
   _roadie_validate_listen "${ROADIE_SEND_LISTEN:-}" --roadie-send-listen
 }
 
+# Validate nonempty values adopted from an existing service (or the env)
+# as well as inputs to the renderers. Empty values are intentionally omitted.
+_roadie_validate_report() {
+  if [ -n "${ROADIE_REPORT_CHANNEL_ID:-}" ] && ! roadie_report_channel_valid "$ROADIE_REPORT_CHANNEL_ID"; then
+    error "Invalid ROADIE_REPORT_CHANNEL_ID (expected digits only; see --roadie-report-channel)"
+    return 1
+  fi
+  if [ -n "${ROADIE_REPORT_PERMISSIONS:-}" ] && ! roadie_report_permissions_valid "$ROADIE_REPORT_PERMISSIONS"; then
+    error "Invalid ROADIE_REPORT_PERMISSIONS (expected inherit or comma-separated tool[:pattern]:allow|deny|ask rules; see --roadie-report-permissions)"
+    return 1
+  fi
+}
+
+_roadie_report_carry_from_plist() {
+  local plist="$1" key explicit
+  [ -f "$plist" ] || return 0
+  for key in ROADIE_REPORT_CHANNEL_ID ROADIE_REPORT_PERMISSIONS; do
+    explicit="${key}_EXPLICIT"
+    if [ "${!explicit:-false}" != true ]; then
+      printf -v "$key" '%s' "$(_plist_string_after_key "$plist" "$key" || true)"
+    fi
+  done
+}
+
+_roadie_report_plist_env() {
+  local key
+  for key in ROADIE_REPORT_CHANNEL_ID ROADIE_REPORT_PERMISSIONS; do
+    if [ -n "${!key:-}" ]; then
+      printf '\n        <key>%s</key>\n        <string>%s</string>' "$key" "$(xml_escape "${!key}")"
+    fi
+  done
+}
+
 # _roadie_validate_listen <value> <flag> — shared <host>:<port> validation for
 # the send listener and the credential pool host (--roadie-pool-listen).
 _roadie_validate_listen() {
@@ -209,11 +242,12 @@ _roadie_resolve_instance() {
   local unit_file="$unit_dir/$ROADIE_UNIT"
   if [ ! -f "$unit_file" ]; then
     _roadie_validate_lock_port
-    _roadie_validate_send_listen
+    _roadie_validate_send_listen || return $?
+    _roadie_validate_report || return $?
     return 0
   fi
 
-  local value unit_user unit_home
+  local value unit_user unit_home key explicit
   unit_user=$(_systemd_unit_user "$unit_file" || true)
   unit_home=$(_roadie_unit_env_value "$unit_file" HOME)
   if [ "${SERVICE_USER_FORCED:-false}" != true ] && [ -n "$unit_user" ]; then
@@ -240,6 +274,12 @@ _roadie_resolve_instance() {
   if [ "${ROADIE_SEND_LISTEN_EXPLICIT:-false}" != true ]; then
     ROADIE_SEND_LISTEN=$(_roadie_unit_env_value "$unit_file" ROADIE_SEND_LISTEN)
   fi
+  for key in ROADIE_REPORT_CHANNEL_ID ROADIE_REPORT_PERMISSIONS; do
+    explicit="${key}_EXPLICIT"
+    if [ "${!explicit:-false}" != true ]; then
+      printf -v "$key" '%s' "$(_roadie_unit_env_value "$unit_file" "$key")"
+    fi
+  done
   if [ "${ROADIE_PI_MODEL_EXPLICIT:-false}" != true ]; then
     ROADIE_PI_MODEL=$(_roadie_unit_env_value "$unit_file" ROADIE_PI_MODEL)
   fi
@@ -250,7 +290,8 @@ _roadie_resolve_instance() {
     AGENT_SLUG=$(_roadie_unit_env_value "$unit_file" DATAMACHINE_AGENT_SLUG)
   fi
   _roadie_validate_lock_port
-  _roadie_validate_send_listen
+  _roadie_validate_send_listen || return $?
+  _roadie_validate_report
 }
 
 _roadie_instance_suffix() {
@@ -2027,6 +2068,12 @@ EOF
   if [ -n "${ROADIE_SEND_LISTEN:-}" ]; then
     echo "Environment=ROADIE_SEND_LISTEN=$ROADIE_SEND_LISTEN"
   fi
+  if [ -n "${ROADIE_REPORT_CHANNEL_ID:-}" ]; then
+    printf 'Environment=ROADIE_REPORT_CHANNEL_ID=%s\n' "$ROADIE_REPORT_CHANNEL_ID"
+  fi
+  if [ -n "${ROADIE_REPORT_PERMISSIONS:-}" ]; then
+    printf 'Environment=ROADIE_REPORT_PERMISSIONS=%s\n' "$ROADIE_REPORT_PERMISSIONS"
+  fi
   if [ -n "${AGENT_SLUG:-}" ]; then
     echo "Environment=DATAMACHINE_AGENT_SLUG=$AGENT_SLUG"
   fi
@@ -2073,6 +2120,7 @@ _roadie_install_systemd() {
   local unit_dir env_block
   unit_dir="$(_roadie_unit_dir)"
   _roadie_validate_send_listen || return $?
+  _roadie_validate_report || return $?
   env_block="$(_roadie_append_env_files "$(_roadie_template_env "$(_roadie_path_value)")")"
   write_file "$unit_dir/$ROADIE_UNIT" "$(bridge_render_systemd "$ROADIE_UNIT" "$env_block")"
   run_cmd systemctl daemon-reload
@@ -2092,6 +2140,8 @@ _roadie_install_launchd() {
     ROADIE_SEND_LISTEN="$(_plist_string_after_key "$plist" ROADIE_SEND_LISTEN || true)"
   fi
   _roadie_validate_send_listen || return $?
+  _roadie_report_carry_from_plist "$plist"
+  _roadie_validate_report || return $?
   run_cmd mkdir -p "$ROADIE_DATA_DIR" "$plist_dir"
   write_file "$plist" "$(bridge_render_launchd "$label")"
   _roadie_install_upgrade_launchd "$plist_dir"
@@ -2246,6 +2296,7 @@ bridge_update_systemd() {
 
   ROADIE_BIN="$(roadie_bin)"
   _roadie_validate_send_listen || return $?
+  _roadie_validate_report || return $?
   _roadie_select_pi || return $?
   # Report a missing pool key here: the renderers run in subshells.
   _roadie_remote_pool_ready >/dev/null || true
@@ -2255,13 +2306,13 @@ bridge_update_systemd() {
   local key
   local installed_plugins
   installed_plugins=$(printf '%s\n' "$current_env" | sed -n 's/^Environment=ROADIE_PLUGINS=//p' | tail -n 1 | tr -d '"')
-  # Pi keys are installer-owned: ROADIE_PI_BIN is re-verified every run and
-  # ROADIE_PI_MODEL / ROADIE_PI_TITLE_MODEL / ROADIE_SEND_LISTEN were resolved
-  # from this unit (or the operator) already.
-  # ROADIE_BACKEND is no longer rendered (Pi is Roadie's only backend, and any
+  # ROADIE_PI_BIN is re-verified every run. The Pi models, send listener
+  # and reporting settings were already resolved from this unit (or the
+  # operator); stale copies must not win the merge. ROADIE_BACKEND is no
+  # longer rendered because Pi is Roadie's only backend.
   for key in DATAMACHINE_WP_CMD DATAMACHINE_WP_TRANSPORT_JSON ROADIE_BOT_TOKEN \
     ROADIE_BACKEND ROADIE_PI_BIN ROADIE_PI_MODEL ROADIE_PI_TITLE_MODEL ROADIE_POOL_URL ROADIE_POOL_KEY_FILE ROADIE_POOL_ADMIN_KEY_FILE \
-    ROADIE_SEND_LISTEN; do
+    ROADIE_SEND_LISTEN ROADIE_REPORT_CHANNEL_ID ROADIE_REPORT_PERMISSIONS; do
     current_env=$(_roadie_remove_systemd_env_key "$current_env" "$key")
   done
   # Installer-owned plugin list: managed set plus operator extras (#724),
@@ -2353,6 +2404,8 @@ bridge_update_launchd() {
     ROADIE_SEND_LISTEN="$(_plist_string_after_key "$plist" ROADIE_SEND_LISTEN || true)"
   fi
   _roadie_validate_send_listen || return $?
+  _roadie_report_carry_from_plist "$plist"
+  _roadie_validate_report || return $?
   local new_plist
   new_plist=$(bridge_render_launchd com.wp.roadie)
   if echo "$new_plist" | cmp -s - "$plist"; then
@@ -2415,6 +2468,7 @@ EOF
 }
 
 bridge_render_launchd() {
+  _roadie_validate_report || return $?
   local label="$1"
   [ "$label" = "com.wp.roadie" ] || { echo "roadie has no label '$label'" >&2; return 1; }
   local roadie_bin_dir node_bin_dir path_value datamachine_wp_transport_json channels_config pi_model recorder_args=''
@@ -2466,7 +2520,7 @@ ${recorder_args}        <string>$(xml_escape "$ROADIE_BIN")</string>
         <key>ROADIE_PLUGINS</key>
         <string>$(xml_escape "$(roadie_plugins_value)")</string>
         <key>ROADIE_SERVICE_TOKEN_FILE</key>
-        <string>$(xml_escape "$(_roadie_send_token_file)")</string>$(if [ -n "${ROADIE_SEND_LISTEN:-}" ]; then printf '\n        <key>ROADIE_SEND_LISTEN</key>\n        <string>%s</string>' "$(xml_escape "$ROADIE_SEND_LISTEN")"; fi)
+        <string>$(xml_escape "$(_roadie_send_token_file)")</string>$(if [ -n "${ROADIE_SEND_LISTEN:-}" ]; then printf '\n        <key>ROADIE_SEND_LISTEN</key>\n        <string>%s</string>' "$(xml_escape "$ROADIE_SEND_LISTEN")"; fi)$(_roadie_report_plist_env)
         <key>DATAMACHINE_SITE_PATH</key>
         <string>$(xml_escape "$SITE_PATH")</string>
         <key>DATAMACHINE_WP_TRANSPORT_JSON</key>

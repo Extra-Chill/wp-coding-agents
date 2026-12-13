@@ -365,6 +365,14 @@ while [[ $# -gt 0 ]]; do
       ROADIE_SEND_LISTEN_EXPLICIT=true
       shift 2
       ;;
+    --roadie-report-channel|--roadie-report-permissions)
+      roadie_report_set_option "$1" "${2:-}"
+      shift 2
+      ;;
+    --no-roadie-report)
+      roadie_report_set_option "$1"
+      shift
+      ;;
     --help|-h)
       SHOW_HELP=true
       shift
@@ -473,6 +481,11 @@ OPTIONS:
                      (roadie credentials serve at the pinned Roadie), with no
                      WordPress install. Adopts an existing roadie-pool unit.
                      See ./setup.sh --roadie-pool-host --help.
+  --roadie-report-channel <id>
+                      Enable Roadie issue reporting to a Discord channel (digits only)
+  --roadie-report-permissions <value>
+                      Report-session policy: inherit or comma-separated tool[:pattern]:action rules
+  --no-roadie-report  Clear both persisted Roadie issue reporting settings
   --roadie-send-listen <host>:<port>
                      Serve a send-only listener (POST /roadie/send, GET
                      /health; same send token) so a runner on another
@@ -502,7 +515,7 @@ OPTIONS:
                       Disable the worker and remove its managed service state.
   --with-wordpress-service
                       Run this local WordPress site with a managed macOS
-                      launchd service backed by `wp server`.
+                      launchd service backed by \`wp server\`.
   --no-wordpress-service
                       Disable and remove the managed local WordPress service.
   --wordpress-service-host <host>
