@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.33.2] - 2026-12-13
+
+### Changed
+- Update @extrachill/roadie to 0.105.0
+  - add roadie_report_issue tool for shell-free intake tickets
+  - prune attachment cache and cap carried compaction file lists
+
 ## [3.33.1] - 2026-12-13
 
 ### Changed
