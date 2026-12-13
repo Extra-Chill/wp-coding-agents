@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.33.1] - 2026-12-13
+
+### Changed
+- Update @extrachill/roadie to 0.104.0
+  - expose current Discord thread messages to agents
+  - carry user messages verbatim through compaction
+
 ## [3.33.0] - 2026-12-13
 
 ### Added
