@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.32.10] - 2026-12-13
+
+### Changed
+- Update homeboy to 0.554.6
+  - derive continuation deadlines from declared budgets
+
 ## [3.32.9] - 2026-12-12
 
 ### Changed
