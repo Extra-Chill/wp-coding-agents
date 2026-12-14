@@ -84,17 +84,31 @@ wp --user=agent coding-agents session pull conv-962 | cmp "$TMP/grown.jsonl" -
 [ "$(session_rows)" = 2 ] && [ "$(session_posts)" = 0 ] || { echo "FAIL: expected 2 table sessions and no posts, found $(session_rows) and $(session_posts)"; exit 1; }
 step 'second push updated the same session'
 
-# 4. agents/get-conversation-session shows the projected messages.
+# 4. List and get show the runtime conversation ID, not the raw file.
+# shellcheck disable=SC2016 # PHP variables are expanded by WordPress.
+wp --user=agent eval '
+$result = wp_get_ability( "agents/list-conversation-sessions" )->execute( array() );
+if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); }
+echo wp_json_encode( $result );
+' > "$TMP/sessions.json"
 cat > "$TMP/get-session.php" <<'PHP'
 <?php
 $result = wp_get_ability( "agents/get-conversation-session" )->execute( array( "session_id" => $args[0] ) );
-if ( is_wp_error( $result ) ) { fwrite( STDERR, $result->get_error_message() ); exit( 1 ); }
-echo wp_json_encode( $result["session"]["messages"] );
+if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); }
+echo wp_json_encode( $result );
 PHP
-wp --user=agent eval-file "$TMP/get-session.php" "$first" > "$TMP/messages.json"
-python3 - "$TMP/messages.json" <<'PY'
+wp --user=agent eval-file "$TMP/get-session.php" "$first" > "$TMP/session.json"
+python3 - "$TMP/sessions.json" "$TMP/session.json" "$first" <<'PY'
 import json, sys
-messages = json.load(open(sys.argv[1]))
+listed = json.load(open(sys.argv[1]))["sessions"]
+listed_session = next(session for session in listed if session["session_id"] == sys.argv[3])
+session = json.load(open(sys.argv[2]))["session"]
+for response in (listed_session, session):
+    assert response["metadata"]["runtime_conversation"] == "conv-962"
+for response in [*listed, session]:
+    assert "wp_coding_agents_runtime" not in response["metadata"], "Private runtime metadata leaked"
+
+messages = session["messages"]
 expected = [
     ("user", 'Can you list the draft posts on the site? Quote "titles" exactly.'),
     ("assistant", "Checking the drafts now."),
@@ -108,6 +122,7 @@ expected = [
 actual = [(m["role"], m["content"]) for m in messages]
 assert actual == expected, json.dumps(actual, ensure_ascii=False, indent=1)
 PY
+step 'Agents API list and get expose the runtime conversation ID but not the private blob'
 step 'agents/get-conversation-session shows the projected user/assistant text'
 
 # A large session (multi-MiB, poorly compressible tool output) survives too.
