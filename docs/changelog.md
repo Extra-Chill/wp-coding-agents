@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.3] - 2026-12-14
+
+### Changed
+- Update homeboy to 0.554.11
+  - deliver feedback after terminal attempts
+
 ## [3.35.2] - 2026-12-14
 
 ### Fixed
