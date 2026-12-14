@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.33.6] - 2026-12-14
+
+### Changed
+- Update homeboy to 0.554.9
+  - treat failing repro gates as candidate failures
+
 ## [3.33.5] - 2026-12-14
 
 ### Changed
