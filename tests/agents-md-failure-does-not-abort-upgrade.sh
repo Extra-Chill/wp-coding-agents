@@ -36,7 +36,7 @@ PHASES_AFTER=(
   reconcile_wordpress_service
   reconcile_datamachine_worker_service
   installation_profile_write
-  warn_if_agents_md_public
+  protect_agents_md_web_access
   print_summary
 )
 

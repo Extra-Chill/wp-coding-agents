@@ -102,7 +102,7 @@ Any terminal coding tool that reads `AGENTS.md` (Pi, Codex, Claude Code via the 
 
 ### Agent files in the web root
 
-Agent guidance belongs in the site root for coding tools, not anonymous visitors. Generated nginx configurations deny all root-level Markdown files (including stray prompts); nested Markdown paths are unaffected. For manually managed nginx, add:
+Agent guidance stays in the site root so coding tools can find it. Setup and upgrade add a managed nginx snippet to unambiguous `server` blocks in `sites-enabled` or `conf.d` that match the site name and document root. The snippet returns 404 for all root-level Markdown files, including `AGENTS.md` and `CLAUDE.md`, without affecting nested Markdown paths. For configurations that don't match, add the rule manually:
 
 ```nginx
 location ~ ^/[^/]+\.md$ {
@@ -118,7 +118,9 @@ For Apache, deny the agent guidance files:
 </FilesMatch>
 ```
 
-Setup and upgrade warn if an anonymous request to `AGENTS.md` returns HTTP 200; they do not modify existing web server configurations.
+Before changing nginx configuration, setup and upgrade keep backups under `/var/backups/wp-coding-agents/nginx`. They run `nginx -t`, restore the original files if validation or reload fails, and make an anonymous probe after the attempt. An HTTP 200 for `AGENTS.md` still triggers a warning, including on Apache or when no safe nginx match is found. Dry runs print the plan without editing or probing.
+
+For nonstandard nginx installations, override `NGINX_DIR`, `NGINX_SITES_ENABLED_DIR`, `NGINX_CONF_D_DIR`, `NGINX_AGENTS_MD_SNIPPET`, `NGINX_AGENTS_MD_BACKUP_DIR`, or `NGINX_CONFIG_FILE` (for `nginx -t`). `NGINX_BIN`, `SYSTEMCTL_BIN`, and `NGINX_SERVICE` select the commands and service. Fresh setup also accepts `NGINX_SITES_AVAILABLE_DIR`, `NGINX_FASTCGI_INCLUDE`, and `NGINX_PHP_FPM_SOCKET`.
 
 ### Chat-Connected Agent
 

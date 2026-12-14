@@ -13,7 +13,7 @@
 #        VPS:   /opt/roadie-config (plugins + prompt-config.yaml)
 #        Local: $ROADIE_DATA_DIR/roadie-config/
 #   4. Remove retired managed skills
-#   5. Regenerate AGENTS.md via Data Machine compose
+#   5. Regenerate AGENTS.md via Data Machine compose and converge its nginx web deny
 #   6. Smart systemd update (VPS only): roadie.service. Existing Environment=
 #      lines are preserved (host custom values) while structural lines are
 #      refreshed from the same template the install path uses
@@ -28,10 +28,10 @@
 #   ./upgrade.sh --plugins-only  # only update Data Machine plugins
 #   ./upgrade.sh --reconcile-services  # only sync provider, chat, and service state
 #   ./upgrade.sh --skills-only   # only remove retired managed skills
-#   ./upgrade.sh --agents-md-only  # only regenerate AGENTS.md
+#   ./upgrade.sh --agents-md-only  # regenerate AGENTS.md and check its web exposure
 #   ./upgrade.sh --local --wp-path <path>  # local install (auto on macOS)
 #
-# Safety: NEVER touches WordPress DB, nginx, SSL, ~/.roadie/ auth state,
+# Safety: NEVER touches WordPress DB, SSL, ~/.roadie/ auth state,
 #   configured repository checkouts, agent memory files, or the running
 #   chat-bridge service.
 #
@@ -235,7 +235,7 @@ USAGE:
                                  Only reconcile carried providers, Homeboy,
                                 chat-bridge configuration, and service templates
   ./upgrade.sh --skills-only    Only remove retired managed skills
-  ./upgrade.sh --agents-md-only Only regenerate AGENTS.md
+  ./upgrade.sh --agents-md-only Regenerate AGENTS.md and converge its nginx web deny
   ./upgrade.sh --skip-plugins   Skip Data Machine plugin updates during full run
   ./upgrade.sh --systems-capabilities managed-vps
                                  Provision or repair the opt-in managed VPS
@@ -420,13 +420,14 @@ ROADIE CONFIG TARGETS:
 
 NEVER TOUCHED:
   - CLAUDE.md runtime config
-  - WordPress database, nginx, SSL certs
+  - WordPress database, SSL certs
   - ~/.roadie/ auth state and OAuth tokens
    - Configured repository checkouts
   - Agent memory files (SOUL.md, MEMORY.md, USER.md, etc.)
   - Running chat-bridge service (never restarted automatically)
 
 DEFAULT TOUCHES:
+   - Matching nginx vhosts — add the managed Markdown deny with validation and rollback.
    - data-machine — installs stable GitHub release zips, migrating clean git
      checkouts. Directories managed elsewhere (not a git checkout and not a
      recorded release-zip install) are skipped. wp-codebox keeps its
@@ -1251,7 +1252,11 @@ reconcile_datamachine_worker_service
 if [ "$PLUGINS_ONLY" != true ]; then
   installation_profile_write
 fi
-warn_if_agents_md_public
+if _run_filter_active agents-md; then
+  protect_agents_md_web_access
+else
+  protect_agents_md_web_access warn-only
+fi
 print_summary
 if [ "$PLUGINS_ONLY" = true ]; then
   exit "$PLUGIN_ONLY_EXIT_STATUS"

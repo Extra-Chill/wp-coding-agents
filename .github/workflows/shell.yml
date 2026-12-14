@@ -314,6 +314,8 @@ jobs:
         run: bash tests/guidance-toolchain-agnostic.sh
       - name: Run tests/agents-md-web-exposure.sh
         run: bash tests/agents-md-web-exposure.sh
+      - name: Run tests/agents-md-nginx-deny.sh
+        run: bash tests/agents-md-nginx-deny.sh
       - name: Run tests/agents-md-composition-integration.sh
         run: bash tests/agents-md-composition-integration.sh
 

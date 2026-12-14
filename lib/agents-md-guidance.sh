@@ -622,6 +622,20 @@ warn_if_agents_md_public() {
   return 0
 }
 
+# Keep nginx convergence advisory: Apache, unmatched configs, and transaction
+# failures still get the same anonymous exposure check as before.
+converge_agents_md_nginx_deny() {
+  "${PYTHON3_BIN:-python3}" "$SCRIPT_DIR/scripts/agents-md-nginx-deny.py" \
+    "${SITE_DOMAIN:-}" "${SITE_PATH:-}" "${DRY_RUN:-false}"
+}
+
+protect_agents_md_web_access() {
+  if [ "${1:-}" != warn-only ] && [ "${EXTERNAL_WORDPRESS:-false}" != true ]; then
+    converge_agents_md_nginx_deny || true
+  fi
+  warn_if_agents_md_public
+}
+
 runtime_generate_instructions() {
   if [ "$DRY_RUN" = false ] && [ -f "$SITE_PATH/AGENTS.md" ]; then
     log "Phase 8: AGENTS.md already exists — skipping (delete to regenerate)"
