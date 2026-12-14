@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.35.4] - 2026-12-14
+
+### Fixed
+- hide raw session metadata and expose the conversation ID
+
 ## [3.35.3] - 2026-12-14
 
 ### Changed
