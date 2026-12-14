@@ -394,7 +394,7 @@ MD;
                 'producer_version' => '__WP_CODING_AGENTS_PRODUCER_VERSION__',
                 'producer_source'  => '__WP_CODING_AGENTS_PRODUCER_SOURCE__',
                 'freshness'   => 'live',
-                'conditions'  => 'Registered only while the homeboy binary is executable at AGENTS.md compose time.',
+                'conditions'  => 'Registration requires an executable homeboy binary at AGENTS.md compose time.',
             )
         );
 

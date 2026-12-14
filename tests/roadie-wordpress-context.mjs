@@ -187,12 +187,21 @@ try {
   assert.deepEqual(two, [...userSections(2), teamSeat])
   assert.equal(teamSeat.id, module.TEAM_SEAT_SECTION_ID)
   assert.equal(teamSeat.title, undefined)
-  for (const text of ['team seat', 'Shell commands, file edits and Roadie CLI commands are unavailable on this turn', '`wp …`', '`intelligence …`', '`roadie …`', '`site`, `local` MCP tools', '`_site__`, `_local__`', 'Search the abilities first', 'ability search tool', 'by its exact name with the ability call tool', '`intelligence/*` abilities', 'calendar', '`/connect`', 'not connected']) {
+  for (const text of [
+    'team seat',
+    "Follow this turn's tool guidance when shared instructions give shell, file-edit, or Roadie CLI steps",
+    "Use Roadie's chat tools",
+    'read-only `read`, `grep`, `find` and `ls` tools on permitted paths inside `wp-content`',
+    '`site`, `local` MCP tools', '`_site__`, `_local__`', 'Search the abilities first',
+    'ability search tool', 'by its exact name with the ability call tool', '`intelligence/*` abilities', 'calendar',
+    'If your tool list is missing all of the `site`, `local` tools or a call requires an account connection,',
+    'ask the speaker to run `/connect` in this chat and then send their request again.',
+  ]) {
     assert(teamSeat.content.includes(text), `team-seat guidance names: ${text}`)
   }
   // #933: discover public web fetch by task, without naming a plugin ability.
   assert.match(teamSeat.content, /read a public web page: search abilities for 'web fetch', then pass the page URL/)
-  assert.match(teamSeat.content, /search abilities before saying you cannot do something/)
+  assert.match(teamSeat.content, /search abilities first, then explain any remaining limitations/)
   assert(!teamSeat.content.includes('datamachine/web-fetch'), 'web fetch guidance is vendor-neutral')
   assert(!/\b(?:don't|do not|never)\b/i.test(teamSeat.content), 'guidance is phrased as positive instructions')
   assert(!teamSeat.content.includes('extrachill'), 'server names come from config, not the plugin')
@@ -203,7 +212,7 @@ try {
   assert.match(module.teamSeatGuidance({ mcpServers: [{ name: 'my-site', url: 'https://example.test/mcp' }] }).content, /`my-site` MCP tools \(tool names contain `_my_site__`\)/)
   // No MCP server on the context: shell is still out, and there is nothing to connect.
   const bare = module.teamSeatGuidance({})
-  assert.match(bare.content, /unavailable on this turn/)
+  assert.match(bare.content, /Follow this turn's tool guidance when shared instructions give shell, file-edit, or Roadie CLI steps/)
   assert.match(bare.content, /suggest asking a site admin/)
   assert.doesNotMatch(bare.content, /\/connect|ability call|web fetch|search abilities/, 'no tools to route to without servers')
   assert.deepEqual(await turn(alice.personId, { platform: 'discord', id: 'ALICE' }, 'OTHER'), userSections(1), 'platform-scoped: any server')

@@ -706,7 +706,7 @@ lines = []
 if mount:
     lines.append(f"The WordPress files at `{wordpress_path}` are mounted at `{mount}`. Edits there change the live site at once.")
 else:
-    lines.append("The WordPress filesystem is not mounted in this runtime.")
+    lines.append("Treat the installed WordPress filesystem as remote in this runtime.")
 if site_exec:
     lines.append(
         f"`{site_exec} <command> [args...]` runs a command on the WordPress host, where the site lives at "
@@ -716,8 +716,8 @@ if site_exec:
 lines.append("Use the control command for live WordPress state and abilities.")
 if not mount:
     lines.append(
-        "Make code changes only in the explicitly configured Git checkout roots; do not invent local "
-        "installed-source paths or repository authority."
+        "Confine code changes to the explicitly configured Git checkout roots. "
+        "Use the runtime configuration as the source of truth for local paths and repository authority."
     )
 with open(path, encoding="utf-8") as stream:
     content = stream.read().replace("{{WORDPRESS_SITE}}", "\n\n".join(lines))

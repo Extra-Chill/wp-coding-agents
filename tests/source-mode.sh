@@ -218,6 +218,8 @@ assert_eq "$(guidance_call wordpress-source id)" "wordpress-source" \
   "section id is stable across postures"
 assert_contains "$ENG_PROSE" "read-only" "workspace mode prose says read-only"
 assert_contains "$ENG_PROSE" "configured repository checkout" "workspace mode prose routes changes to the configured repository"
+assert_contains "$ENG_PROSE" 'those edits stay outside the configured repositories' \
+  "workspace mode prose states where direct edits to wp-config.php land"
 
 SOURCE_MODE=owned
 OWNED_SOURCES="wp-content/themes/acme
@@ -251,12 +253,12 @@ refute_contains "$MGD_PROSE" '`wp-content/plugins/` — **editable**' \
   "managed prose never presents a whole directory as editable"
 
 # A writable exception must NOT inherit the "your work is recorded" promise.
-assert_contains "$MGD_PROSE" 'nothing captures them' \
+assert_contains "$MGD_PROSE" 'These edits live on this install until a rebuild or migration' \
   "managed prose says declared writable paths are not captured"
 assert_contains "$MGD_PROSE" '- `wp-config.php`' \
   "managed prose names the writable exception"
 
-assert_contains "$MGD_PROSE" 'live the moment you save' \
+assert_contains "$MGD_PROSE" 'Saving publishes your edits directly to the public site' \
   "managed prose states that edits reach production immediately"
 refute_contains "$MGD_PROSE" "Make code changes in the configured managed workspace" \
   "managed prose never routes work to a workspace that does not exist"
@@ -271,7 +273,7 @@ done
 # Fail closed in prose too.
 OWNED_SOURCES=""; OWNED_WRITABLE=""
 NONE_PROSE="$(guidance_call wordpress-source render)"
-assert_contains "$NONE_PROSE" 'Nothing on this install is declared as editable' \
+assert_contains "$NONE_PROSE" 'Use the entire installed tree as read-only reference' \
   "managed prose with nothing declared says so explicitly"
 assert_contains "$NONE_PROSE" 'Read it to verify core APIs' \
   "managed prose keeps the reference material even with nothing editable"

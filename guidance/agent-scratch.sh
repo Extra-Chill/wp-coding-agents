@@ -3,7 +3,7 @@
 guidance_id() { printf 'agent-scratch'; }
 guidance_priority() { printf '25'; }
 guidance_label() { printf 'Agent scratch'; }
-guidance_description() { printf 'Keep temporary work off the system volume.'; }
+guidance_description() { printf 'Place temporary work on the configured scratch volume.'; }
 guidance_applies() { [ -n "${AGENT_TMPDIR:-}" ]; }
 guidance_render() {
   cat <<'MD'

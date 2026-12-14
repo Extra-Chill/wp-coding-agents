@@ -19,7 +19,7 @@ class ManagedBridgePromptTest(unittest.TestCase):
         instruction = (
             "**Parallel scoped work:** delegate it to your runtime's subagent tool. "
             "Subagents run as child sessions in this thread and return their results to you. "
-            "Use `roadie send` only to post to or start *other* threads."
+            "Reply directly in this thread. Reserve `roadie send` for posting to or starting *other* threads."
         )
         self.assertIn(instruction, managed[0]["content"])
         self.assertIn(instruction, context)
@@ -31,9 +31,8 @@ class ManagedBridgePromptTest(unittest.TestCase):
         self.assertIn("mentions", config["disable"])
         managed = next(section for section in config["append"] if section["id"] == "managed-bridge")
         rule = (
-            "**Mentions:** Discord pings only work as `<@USER_ID>`; a plain `@name` pings nobody. "
-            "Take IDs from the `user-id` attribute in `<discord-user ... />` metadata or from raw mentions. "
-            "Mention someone only when they need to act."
+            "**Mentions:** Reserve mentions for people who need to act. Use `<@USER_ID>` to ping them in Discord. "
+            "Take IDs from the `user-id` attribute in `<discord-user ... />` metadata or from raw mentions."
         )
         self.assertIn(rule, managed["content"])
         self.assertNotIn("mention users by Discord ID", managed["content"])
