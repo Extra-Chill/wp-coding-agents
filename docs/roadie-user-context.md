@@ -233,7 +233,7 @@ on the raw path, where `*` also spans `/`, which is why `..` is refused
 outright. The denies match the path argument only: a recursive `grep` or
 `find` over a `wp-content` directory still descends into files below it.
 
-The onboarding worker's proactive turn (`templates/wp-coding-agents-onboarding.php`)
+The onboarding worker's proactive turn (`WpCodingAgents\Integration\Onboarding` in the integration plugin)
 passes the same rules; `tests/onboarding-intro.php` checks the two lists match.
 
 The shared instructions route work through shell commands, so a team seat's

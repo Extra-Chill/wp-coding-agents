@@ -9,6 +9,12 @@ namespace DataMachine\Core\Agents {
   static function resolve_user_id($platform,$actor) { return 22; }
  }
 }
+namespace WpCodingAgents\Integration {
+ class SiteAgentSetup {
+  static function is_pending($id) { return $id === 9 && !empty($GLOBALS['setup_pending']); }
+  static function opener() { return 'Open the site agent setup conversation.'; }
+ }
+}
 namespace {
  define('ABSPATH', __DIR__);
  $filters=[]; $jobs=[]; $meta=[]; $claims=[]; $sent=[]; $targets=[];
@@ -31,17 +37,18 @@ namespace {
    $GLOBALS['sent'][]=$config['args']; return $GLOBALS['fail'] ? new WP_Error : ['sent'=>true];
   }
  }
- require __DIR__.'/../templates/wp-coding-agents-onboarding.php';
+ require __DIR__.'/../carried-plugins/wp-coding-agents-integration/src/Onboarding.php';
+ \WpCodingAgents\Integration\Onboarding::register();
  function check($condition,$message) { if(!$condition) throw new \Exception($message); }
  function reset_intro() { $GLOBALS['jobs']=[]; $GLOBALS['meta']=[]; $GLOBALS['claims']=[]; $GLOBALS['sent']=[]; }
  function grant_event() { foreach($GLOBALS['filters']['datamachine_agent_access_granted'] as $fn) $fn(9,'user',22,'viewer',null,[]); }
  function link_event() { foreach($GLOBALS['filters']['datamachine_chat_identity_linked'] as $fn) $fn(22,'discord','123',[]); }
- function work() { WpCodingAgents_Onboarding::run(22); }
+ function work() { \WpCodingAgents\Integration\Onboarding::run(22); }
  grant_event(); check(!$jobs,'no config must not queue'); work(); check(!$sent,'no config');
  $targets=['test'=>['discord'=>['cli_channel'=>'roadie','recipient'=>'456']]];
  $linked=false; grant_event(); check(count($jobs)===1 && !$sent,'async grant'); work(); check(!$sent,'no link');
  $linked=true; work(); check(count($sent)===1,'grant when linked');
- $rules=WpCodingAgents_Onboarding::team_seat_permissions();
+ $rules=\WpCodingAgents\Integration\Onboarding::team_seat_permissions();
  foreach(['bash:deny','edit:deny','external_directory:deny','read:deny','read:wp-content/*:allow','read:*wp-config.php:deny','read:*.env:deny','grep:*wp-config.php:deny'] as $rule) check(in_array($rule,$rules,true),$rule);
  $permissions=[]; foreach($sent[0] as $i=>$arg) if($arg==='--permission') $permissions[]=$sent[0][$i+1];
  check($permissions===$rules,'proactive turn passes every team-seat rule in order');
@@ -62,5 +69,9 @@ namespace {
  reset_intro(); $role='admin'; $capable=true; work(); check(!in_array('bash:deny',$sent[0],true),'admin'); check(in_array('--welcome-person',$sent[0],true),'capability enabled');
  reset_intro(); $role='operator'; $capable=false; $fail=true; work(); work(); check(count($sent)===1 && !$meta,'ambiguous failure retains claim');
  reset_intro(); $fail=false; $role='unknown'; work(); check(in_array('bash:deny',$sent[0],true),'unknown role fails closed'); check(!in_array('--welcome-person',$sent[0],true),'old release fallback');
+ reset_intro(); $setup_pending=true; work();
+ $prompt=$sent[0][array_search('--prompt',$sent[0])+1];
+ check(str_contains($prompt,'Open the site agent setup conversation.') && str_contains($prompt,'<@123>') && str_contains($prompt,'/connect'),'pending setup replaces the generic welcome and keeps Connect');
+ check(in_array('bash:deny',$sent[0],true),'setup welcome keeps the seat restrictions');
  echo "onboarding intro: PASS\n";
 }

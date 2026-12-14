@@ -46,6 +46,10 @@ assert_group() {
   fi
 }
 
+# An upgraded site still has the onboarding mu-plugin from before it moved into the integration plugin.
+mkdir -p "${MU_FILE%/*}"
+printf '<?php\n/**\n * Plugin Name: wp-coding-agents — personal onboarding\n */\n' > "${MU_FILE%/*}/wp-coding-agents-onboarding.php"
+
 (
   umask 077
   cli_transport_install
@@ -65,11 +69,11 @@ else
   echo "  ok   transport mu-plugin matches template"
 fi
 
-if ! cmp -s "$SCRIPT_DIR/templates/wp-coding-agents-onboarding.php" "${MU_FILE%/*}/wp-coding-agents-onboarding.php"; then
-  echo "  FAIL onboarding mu-plugin does not match template"
+if [ -e "${MU_FILE%/*}/wp-coding-agents-onboarding.php" ]; then
+  echo "  FAIL retired onboarding mu-plugin still installed"
   FAILED=$((FAILED + 1))
 else
-  echo "  ok   onboarding mu-plugin installed"
+  echo "  ok   retired onboarding mu-plugin removed"
 fi
 
 assert_mode_0664

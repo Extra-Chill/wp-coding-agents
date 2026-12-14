@@ -9,8 +9,22 @@ cli_transport_mu_plugin_path() {
 }
 
 cli_transport_install() {
-  _cli_transport_install_template wp-coding-agents-onboarding.php || return 1
+  cli_transport_retire_onboarding_mu_plugin
   _cli_transport_install_template wp-coding-agents-cli-transport.php
+}
+
+# Personal onboarding moved into the wp-coding-agents-integration plugin.
+cli_transport_retire_onboarding_mu_plugin() {
+  local file
+  file="$(cli_transport_mu_plugin_path)" || return 0
+  file="${file%/*}/wp-coding-agents-onboarding.php"
+  [ -f "$file" ] && grep -q 'Plugin Name: wp-coding-agents — personal onboarding' "$file" || return 0
+  if [ "${DRY_RUN:-false}" = true ]; then
+    echo -e "${BLUE:-}[dry-run]${NC:-} Would remove retired onboarding mu-plugin at $file"
+    return 0
+  fi
+  rm -f "$file"
+  log "  Removed retired onboarding mu-plugin: $file"
 }
 
 _cli_transport_install_template() {

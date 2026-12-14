@@ -1,9 +1,32 @@
 # Personal onboarding intros
 
-The managed CLI transport installer also installs `wp-coding-agents-onboarding.php`.
+The `wp-coding-agents-integration` plugin provides personal onboarding
+(`WpCodingAgents\Integration\Onboarding`). Upgrade removes the earlier
+`wp-coding-agents-onboarding.php` mu-plugin.
 Requires Data Machine's `datamachine_agent_access_granted` and
 `datamachine_chat_identity_linked` actions (data-machine#3646). Without those
-hooks or operator configuration it does nothing. No release versions changed.
+hooks or operator configuration it does nothing.
+
+## Site agent setup
+
+The `wp-coding-agents-integration` plugin provides site agent setup. A site
+agent with Data Machine's default SOUL.md gets setup guidance on personal chat
+turns. It explains what the agent can do, asks what its job should be, and guides
+it to save its identity and the person's goals before doing the first piece of
+work. The proactive Roadie welcome opens this conversation if setup is pending.
+Setup does not change the user's ability permissions or connect their tools.
+
+The guidance is a read-only `SETUP.md` in the interactive `user_profile`
+context, not a file pinned in shared chat context. External runtimes should
+consume `wp datamachine memory injectable-files --with-content`, or read the
+named file through the memory API: the virtual file has no on-disk copy. A
+custom SOUL.md hides the guidance immediately. The completion ability also
+records completion per agent, so restoring the scaffold does not restart setup.
+
+Packaged (bundle) agents are excluded, as are pipeline and system contexts.
+Data Machine's default site agent, registered in code, qualifies while its
+SOUL.md is the scaffold. To keep an agent that only runs flows out of setup, set
+`wp_coding_agents_site_agent_setup` to `false` in its Data Machine agent config.
 
 Configure the `wp_coding_agents_onboarding_targets` option (or same-named filter):
 

@@ -27,9 +27,11 @@ php -r '
 define("ABSPATH", __DIR__);
 $hooks = array();
 function add_filter($hook, $callback) { global $hooks; $hooks[$hook] = $callback; }
+function add_action($hook, $callback) { add_filter($hook, $callback); }
 require $argv[1];
 if (!isset($hooks["intelligence_host_has_shell"], $hooks["intelligence_host_has_writable_content_directory"])) exit(1);
-foreach (array_keys($hooks) as $hook) if (str_contains($hook, "datamachine")) exit(1);
+// Data Machine core actions (personal onboarding) are fine; Data Machine Code hooks are not.
+foreach (array_keys($hooks) as $hook) if (str_contains($hook, "datamachine_code")) exit(1);
 ' "$ROOT/carried-plugins/wp-coding-agents-integration/wp-coding-agents-integration.php" || fail "focused WordPress integration requires DMC"
 
 source "$ROOT/lib/common.sh"

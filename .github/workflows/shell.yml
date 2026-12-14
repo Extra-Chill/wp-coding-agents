@@ -122,6 +122,8 @@ jobs:
       - uses: actions/checkout@v6
       - name: Run tests/onboarding-intro.sh
         run: ./tests/onboarding-intro.sh
+      - name: Run tests/site-agent-setup.sh
+        run: ./tests/site-agent-setup.sh
       - name: Run tests/cli-transport-install.sh
         run: ./tests/cli-transport-install.sh
       - name: Run tests/wp-cli-transport-resolution.sh
