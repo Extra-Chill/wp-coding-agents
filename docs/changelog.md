@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.35.0] - 2026-12-14
+
+### Added
+- let hosts shape the site agent setup conversation
+
 ## [3.34.0] - 2026-12-14
 
 ### Added
