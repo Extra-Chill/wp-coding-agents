@@ -102,7 +102,7 @@ Any terminal coding tool that reads `AGENTS.md` (Pi, Codex, Claude Code via the 
 
 ### Agent files in the web root
 
-Agent guidance stays in the site root so coding tools can find it. Setup and upgrade add a managed nginx snippet to unambiguous `server` blocks in `sites-enabled` or `conf.d` that match the site name and document root. The snippet returns 404 for all root-level Markdown files, including `AGENTS.md` and `CLAUDE.md`, without affecting nested Markdown paths. For configurations that don't match, add the rule manually:
+Agent guidance stays in the site root so coding tools can find it. Setup and upgrade maintain a managed nginx snippet and add its include to unambiguous `server` blocks in `sites-enabled` or `conf.d` that match the site name and document root. Blocks that already have the managed include or the exact inline rule below are left unchanged. The snippet returns 404 for all root-level Markdown files, including `AGENTS.md` and `CLAUDE.md`, without affecting nested Markdown paths. For configurations that don't match, add the rule manually:
 
 ```nginx
 location ~ ^/[^/]+\.md$ {

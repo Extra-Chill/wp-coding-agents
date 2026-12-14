@@ -116,19 +116,11 @@ def config_changes(paths, domain, webroot, snippet, config_dir, rule):
                         and (config_dir / args[0]).resolve() == snippet.resolve()]
             if len(includes) > 1:
                 raise ValueError(f"duplicate managed include in {path}")
-            if includes:
+            # Preserve vhosts already protected by the exact inline deny rule.
+            if includes or any(d.words == rule.words and d.body is not None
+                               and [child.words for child in d.body] == [["return", "404"]]
+                               for d in server.body):
                 continue
-            # Migrate the exact inline rule shipped by previous setup releases.
-            # Don't remove custom locations, even if they use the same pattern.
-            for d in server.body:
-                if (d.words == rule.words and d.body is not None
-                        and [child.words for child in d.body] == [["return", "404"]]):
-                    start = text.rfind("\n", 0, d.start) + 1
-                    end = text.find("\n", d.end)
-                    if end != -1 and not text[start:d.start].strip() and not text[d.end:end].strip():
-                        edits.append((start, end + 1, ""))
-                    else:
-                        edits.append((d.start, d.end, ""))
             newline = "\r\n" if "\r\n" in text else "\n"
             insert = newline.join(("", "    " + INCLUDE_MARKER, f"    include {snippet};"))
             if not text[server.opening:].startswith(("\n", "\r\n")):
