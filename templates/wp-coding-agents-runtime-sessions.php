@@ -13,6 +13,8 @@
  * session metadata with its SHA-256. Plain user and assistant text from Pi
  * JSONL message entries is projected into the store's `messages` so other
  * clients can read the history.
+ * Agents API abilities omit the private `wp_coding_agents_runtime` metadata.
+ * Each push publishes the runtime conversation ID in `metadata.runtime_conversation`.
  */
 
 declare( strict_types = 1 );
@@ -35,6 +37,11 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 
 		public static function register(): void {
 			add_filter( 'agents_api_enable_default_conversation_store', array( self::class, 'enable_default_store' ) );
+			add_filter( 'agents_conversation_session_private_metadata_keys', static function ( $keys ): array {
+				$keys = is_array( $keys ) ? $keys : array();
+				$keys[] = self::META_KEY;
+				return $keys;
+			} );
 			if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				$conversation = array( 'type' => 'positional', 'name' => 'conversation', 'description' => 'Runtime conversation ID.' );
 				WP_CLI::add_command( 'coding-agents session push', array( self::class, 'cli_push' ), array(
@@ -99,6 +106,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 			[ $store, $scope, $user_id ] = $context;
 			$session = self::find( $store, $scope, $user_id, $conversation );
 			$metadata = is_array( $session['metadata'] ?? null ) ? $session['metadata'] : array();
+			$metadata['runtime_conversation'] = $conversation;
 			$metadata[ self::META_KEY ] = array(
 				'conversation' => $conversation,
 				'encoding'     => 'gzip+base64',
