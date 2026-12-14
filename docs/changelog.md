@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.34.0] - 2026-12-14
+
+### Added
+- guide new site agents through first-conversation setup
+
 ## [3.33.8] - 2026-12-14
 
 ### Changed
