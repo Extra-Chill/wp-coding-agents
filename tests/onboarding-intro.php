@@ -12,7 +12,7 @@ namespace DataMachine\Core\Agents {
 namespace WpCodingAgents\Integration {
  class SiteAgentSetup {
   static function is_pending($id) { return $id === 9 && !empty($GLOBALS['setup_pending']); }
-  static function opener() { return 'Open the site agent setup conversation.'; }
+  static function opener( int $agent_id ) { return 'Open the site agent setup conversation.'; }
  }
 }
 namespace {

@@ -192,7 +192,7 @@ final class SiteAgentSetup {
 
 	public static function guidance( int $agent_id ): string {
 		$ability = self::ABILITY;
-		$opener  = self::opener();
+		$opener  = self::opener( $agent_id );
 		return <<<MD
 # Set up your site agent
 
@@ -204,34 +204,63 @@ Finish by doing one authorized piece of the job now, such as creating a flow or 
 MD;
 	}
 
-	public static function opener(): string {
-		$groups = array(
-			'Runs your site'          => array(
-				'datamachine/upsert-post'       => 'draft a page',
-				'datamachine/get-wordpress-post' => 'review an existing page',
+	/**
+	 * The setup conversation's content for an agent. Hosts shape it with the
+	 * `wp_coding_agents_site_agent_setup_content` filter, given the agent ID:
+	 *
+	 * - `intro`: how the agent introduces itself.
+	 * - `groups`: the powers it shows, each mapping ability names to an example;
+	 *   the first registered ability's example is shown.
+	 * - `context`: what the host knows for certain, such as whether the site is
+	 *   new and what its owner signed up to do.
+	 *
+	 * @return array{intro:string, groups:array<string, array<string, string>>, context:string}
+	 */
+	public static function content( int $agent_id ): array {
+		$content = apply_filters(
+			'wp_coding_agents_site_agent_setup_content',
+			array(
+				'intro'   => 'Introduce yourself briefly as their own site agent, theirs to name and shape.',
+				'groups'  => array(
+					'Runs your site'           => array(
+						'datamachine/upsert-post'        => 'draft a page',
+						'datamachine/get-wordpress-post' => 'review an existing page',
+					),
+					'Watches your business'    => array(
+						'datamachine/get-jobs-summary' => 'spot failed site automations',
+						'datamachine/google-analytics' => 'check where visitors come from',
+					),
+					'Works while you\'re away' => array(
+						'datamachine/create-flow' => 'set up a flow to run a weekly report',
+					),
+					'Remembers you'            => array(
+						'datamachine/update-agent-memory' => 'remember your goals and preferences',
+					),
+				),
+				'context' => 'Use site state quietly: on a new site ask what to build or run; on an established site bring in what exists when it fits the job.',
 			),
-			'Watches your business'   => array(
-				'datamachine/get-jobs-summary' => 'spot failed site automations',
-				'datamachine/google-analytics' => 'check where visitors come from',
-			),
-			'Works while you\'re away' => array(
-				'datamachine/create-flow' => 'set up a flow to run a weekly report',
-			),
-			'Remembers you'           => array(
-				'datamachine/update-agent-memory' => 'remember your goals and preferences',
-			),
+			$agent_id
 		);
-		$prompt = "When opening the setup conversation, introduce yourself briefly as their own site agent, theirs to name and shape. Show these four powers before asking what your job should be. Give one short example per group based on registered abilities usable here. The suggestions below are grounded in this site's registry. If a suggestion is unavailable to this person, pick another usable example from the tools here, or say plainly that the group isn't available.\n";
-		foreach ( $groups as $name => $examples ) {
+		return array(
+			'intro'   => (string) ( $content['intro'] ?? '' ),
+			'groups'  => is_array( $content['groups'] ?? null ) ? $content['groups'] : array(),
+			'context' => (string) ( $content['context'] ?? '' ),
+		);
+	}
+
+	public static function opener( int $agent_id ): string {
+		$content = self::content( $agent_id );
+		$prompt  = "When opening the setup conversation: {$content['intro']} Show these powers before asking what your job should be. Give one short example per group based on registered abilities usable here. The suggestions below are grounded in this site's registry. If a suggestion is unavailable to this person, pick another usable example from the tools here, or say plainly that the group isn't available.\n";
+		foreach ( $content['groups'] as $name => $examples ) {
 			$prompt .= "\n- **{$name}**";
-			foreach ( $examples as $slug => $example ) {
-				if ( function_exists( 'wp_has_ability' ) && wp_has_ability( $slug ) ) {
+			foreach ( (array) $examples as $slug => $example ) {
+				if ( function_exists( 'wp_has_ability' ) && wp_has_ability( (string) $slug ) ) {
 					$prompt .= " — e.g. {$example} ({$slug})";
 					break;
 				}
 			}
 		}
 
-		return $prompt . "\n\nUse site state quietly: on a new site ask what to build or run; on an established site bring in what exists when it fits the job. Check the agent directory if available (such as datamachine/list-agents). Name other agents' known jobs when there are any and offer a job that complements them.";
+		return $prompt . "\n\n{$content['context']} Check the agent directory if available (such as datamachine/list-agents). Name other agents' known jobs when there are any and offer a job that complements them.";
 	}
 }

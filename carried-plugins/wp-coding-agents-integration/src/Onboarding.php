@@ -134,7 +134,7 @@ final class Onboarding {
 		if ( class_exists( SiteAgentSetup::class ) ) {
 			$agent = ( new \DataMachine\Core\Database\Agents\Agents() )->get_by_slug( $slug );
 			if ( $agent && SiteAgentSetup::is_pending( (int) $agent['agent_id'] ) ) {
-				$prompt = "Welcome {$mention} personally. " . SiteAgentSetup::opener()
+				$prompt = "Welcome {$mention} personally. " . SiteAgentSetup::opener( (int) $agent['agent_id'] )
 					. "\nBriefly mention /connect: one sign-in makes their tools available. Present tool access as the result of connecting, and use the speaker's own account for all actions. End by asking what job they want you to do.";
 			}
 		}

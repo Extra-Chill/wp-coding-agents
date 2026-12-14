@@ -28,6 +28,13 @@ Data Machine's default site agent, registered in code, qualifies while its
 SOUL.md is the scaffold. To keep an agent that only runs flows out of setup, set
 `wp_coding_agents_site_agent_setup` to `false` in its Data Machine agent config.
 
+Hosts shape the conversation with the `wp_coding_agents_site_agent_setup_content`
+filter. It receives `intro`, `groups` and `context` plus the agent ID. `groups`
+maps each power's name to ability names and examples; the first registered
+ability's example is shown. `context` is what the host knows for certain, such
+as a new site whose owner signed up to sell and runs it through the agent rather
+than wp-admin. Without the filter, the agent infers site state from SITE.md.
+
 Configure the `wp_coding_agents_onboarding_targets` option (or same-named filter):
 
 ```php

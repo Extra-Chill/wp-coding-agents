@@ -183,6 +183,20 @@ namespace {
 		check( str_contains( $setup, $text ), "Default identity should receive setup guidance containing {$text}." );
 	}
 	check( ! str_contains( $setup, 'datamachine/google-analytics' ), 'Do not suggest an unregistered analytics ability.' );
+	// A host that knows the site (here: brand new, run without wp-admin) reshapes the conversation.
+	add_filter(
+		'wp_coding_agents_site_agent_setup_content',
+		static function ( array $content, int $agent_id ): array {
+			$content['groups']  = array( 'Runs your store' => array( 'woocommerce/list-orders' => 'list orders', 'datamachine/get-wordpress-post' => 'edit a product page' ) );
+			$content['context'] = "Agent {$agent_id} runs a brand-new site whose owner signed up to sell.";
+			return $content;
+		},
+		10,
+		2
+	);
+	$hosted = injectable( 1, $chat )['SETUP.md'] ?? '';
+	check( str_contains( $hosted, 'Runs your store** — e.g. edit a product page' ) && str_contains( $hosted, 'Agent 1 runs a brand-new site whose owner signed up to sell.' ) && ! str_contains( $hosted, 'Remembers you' ), 'A host replaces the groups and supplies what it knows about the site.' );
+	unset( $GLOBALS['hooks']['wp_coding_agents_site_agent_setup_content'] );
 	check( array() === injectable( 1, $flows ), 'A pipeline run must not receive SETUP.md.' );
 	foreach ( array( 2, 3, 4, 5 ) as $id ) {
 		check( array() === injectable( $id, $chat ), "Agent {$id} should not receive setup guidance." );
