@@ -19,6 +19,15 @@ final class HostCapabilities {
 	 */
 	private static ?array $shell_diagnostic = null;
 
+	/**
+	 * Whether wp-coding-agents runs on this host, beside WordPress. Only such
+	 * installs get the CLI transport MU-plugin. A host whose runtime runs
+	 * elsewhere, such as WordPress.com, keeps its own capability answers.
+	 */
+	public static function runs_beside_wordpress(): bool {
+		return class_exists('WpCodingAgents_Cli_Channel_Transport', false);
+	}
+
 	public static function has_shell(): bool {
 		return true === self::shell_diagnostic()['ok'];
 	}

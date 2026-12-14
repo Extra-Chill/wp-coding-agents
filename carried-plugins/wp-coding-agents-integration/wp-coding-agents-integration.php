@@ -32,7 +32,9 @@ require_once __DIR__ . '/src/Onboarding.php';
  * Declare child-process support only after the installed host probe succeeds.
  */
 function provide_process_execution_capability(bool $available): bool {
-	unset($available);
+	if (!HostCapabilities::runs_beside_wordpress()) {
+		return $available;
+	}
 	return HostCapabilities::can_execute_processes();
 }
 
@@ -40,14 +42,14 @@ function provide_process_execution_capability(bool $available): bool {
  * Declare the local process workspace only when the installed host can write it.
  */
 function provide_writable_process_workspace_capability(bool $available): bool {
-	return $available || HostCapabilities::has_writable_content_directory();
+	return $available || (HostCapabilities::runs_beside_wordpress() && HostCapabilities::has_writable_content_directory());
 }
 
 /**
  * Supply shell availability through Intelligence's provider-neutral contract.
  */
 function provide_intelligence_shell_capability(bool $available): bool {
-	return $available || HostCapabilities::has_shell();
+	return $available || (HostCapabilities::runs_beside_wordpress() && HostCapabilities::has_shell());
 }
 
 /**
