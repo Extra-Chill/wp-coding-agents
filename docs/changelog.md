@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.33.5] - 2026-12-14
+
+### Changed
+- Converge the nginx Markdown deny on setup and upgrade
+
 ## [3.33.4] - 2026-12-13
 
 ### Changed
