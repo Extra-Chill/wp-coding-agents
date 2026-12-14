@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.35.2] - 2026-12-14
+
+### Fixed
+- preserve nginx vhosts with an inline Markdown deny
+
 ## [3.35.1] - 2026-12-14
 
 ### Fixed
