@@ -16,7 +16,8 @@ cat > "$NGINX_BIN" <<'STUB'
 [ "$*" = -t ] || exit 99
 printf 'test\n' >> "$TRACE"
 grep -Fq 'return 404;' "$NGINX_AGENTS_MD_SNIPPET" || exit 98
-grep -Fq "include $NGINX_AGENTS_MD_SNIPPET;" "$NGINX_VHOST" || exit 97
+grep -Fq "include $NGINX_AGENTS_MD_SNIPPET;" "$NGINX_VHOST" ||
+  grep -Fq 'location ~ ^/[^/]+\.md$ { return 404; }' "$NGINX_VHOST" || exit 97
 [ "$FAIL_TEST" = false ]
 STUB
 cat > "$SYSTEMCTL_BIN" <<'STUB'
@@ -114,12 +115,22 @@ fixture legacy-inline-deny-in-conf-d
 rm "$NGINX_SITES_ENABLED_DIR/example"
 NGINX_VHOST="$NGINX_CONF_D_DIR/example.conf"
 printf 'server { server_name example.com; root %s; location ~ ^/[^/]+\\.md$ { return 404; } }\n' "$SITE_PATH" > "$NGINX_VHOST"
+cp "$NGINX_VHOST" "$TMP/inline.orig"
+mkdir -p "$(dirname "$NGINX_AGENTS_MD_SNIPPET")"
+snippet_template="$SCRIPT_DIR/templates/wp-coding-agents-deny-agent-md.conf"
+cp "$snippet_template" "$NGINX_AGENTS_MD_SNIPPET"
 protect_agents_md_web_access
-include_count "$NGINX_VHOST" 1
-if grep -Fq 'location ~' "$NGINX_VHOST"; then
-  echo 'legacy inline deny was not migrated' >&2
-  exit 1
-fi
+cmp "$NGINX_VHOST" "$TMP/inline.orig"
+[ "$(cat "$TRACE")" = "$probe" ]
+[ ! -e "$NGINX_AGENTS_MD_BACKUP_DIR" ]
+
+scenario=legacy-inline-deny-with-stale-snippet
+printf '# stale snippet\n' > "$NGINX_AGENTS_MD_SNIPPET"
+: > "$TRACE"
+protect_agents_md_web_access
+cmp "$NGINX_VHOST" "$TMP/inline.orig"
+cmp "$NGINX_AGENTS_MD_SNIPPET" "$snippet_template"
+[ "$(cat "$TRACE")" = "$(printf 'test\nreload\n%s' "$probe")" ]
 
 for case_name in no-match wrong-root ambiguous inactive missing-nginx dry-run unsafe-backups; do
   fixture "$case_name"
