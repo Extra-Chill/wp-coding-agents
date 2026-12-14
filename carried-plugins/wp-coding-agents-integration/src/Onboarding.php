@@ -1,12 +1,25 @@
 <?php
 /**
- * Plugin Name: wp-coding-agents — personal onboarding
- * Description: Async, opt-in personal introductions. Managed by setup/upgrade.
+ * Personal onboarding: an async, opt-in welcome from an agent to a person given access.
+ *
+ * @package WpCodingAgents\Integration
  */
-defined( 'ABSPATH' ) || exit;
 
-class WpCodingAgents_Onboarding {
+namespace WpCodingAgents\Integration;
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+final class Onboarding {
 	const JOB = 'wp_coding_agents_onboarding_intro';
+
+	public static function register(): void {
+		add_action( 'datamachine_agent_access_granted', array( self::class, 'granted' ), 10, 6 );
+		add_action( 'datamachine_chat_identity_linked', array( self::class, 'queue' ), 10, 1 );
+		add_action( self::JOB, array( self::class, 'run' ) );
+		add_filter( 'wp_coding_agents_onboarding_cli_config', array( self::class, 'roadie_cli_config' ), 10, 7 );
+	}
 
 	/**
 	 * Team-seat session rules for the proactive Roadie turn. Mirrors
@@ -82,7 +95,7 @@ class WpCodingAgents_Onboarding {
 							continue;
 						}
 						$input = array( 'channel' => $target['cli_channel'], 'recipient' => (string) $target['recipient'] );
-						$config = WpCodingAgents_Cli_Channel_Registry::lookup( $input['channel'] );
+						$config = \WpCodingAgents_Cli_Channel_Registry::lookup( $input['channel'] );
 						// A bridge must explicitly implement safe personal-thread dispatch.
 						$config = apply_filters( 'wp_coding_agents_onboarding_cli_config', null, $config, $target, $link, $grant->role, $slug, $user_id );
 						if ( ! is_array( $config ) ) {
@@ -94,7 +107,7 @@ class WpCodingAgents_Onboarding {
 						if ( ! add_option( $claim, time(), '', false ) ) {
 							break 2;
 						}
-						$result = WpCodingAgents_Cli_Channel_Transport::execute_config( $config, $input );
+						$result = \WpCodingAgents_Cli_Channel_Transport::execute_config( $config, $input );
 						if ( is_wp_error( $result ) || empty( $result['sent'] ) ) {
 							error_log( 'wp-coding-agents onboarding: intro dispatch failed; inspect claim before retry' );
 						} else {
@@ -108,44 +121,43 @@ class WpCodingAgents_Onboarding {
 			error_log( 'wp-coding-agents onboarding: intro worker failed (' . get_class( $error ) . ')' );
 		}
 	}
-}
-add_action( 'datamachine_agent_access_granted', array( 'WpCodingAgents_Onboarding', 'granted' ), 10, 6 );
-add_action( 'datamachine_chat_identity_linked', array( 'WpCodingAgents_Onboarding', 'queue' ), 10, 1 );
-add_action( WpCodingAgents_Onboarding::JOB, array( 'WpCodingAgents_Onboarding', 'run' ) );
 
-// Roadie adapter: vendor arguments and mention syntax stay outside the generic worker.
-add_filter( 'wp_coding_agents_onboarding_cli_config', function ( $existing, $config, $target, $link, $role, $slug, $user_id ) {
-	if ( null !== $existing || ! in_array( $target['cli_channel'], array( 'roadie', 'roadie-notify' ), true ) || ! is_array( $config ) || 'discord' !== $link['platform'] ) {
-		return $existing;
-	}
-	$mention = '<@' . $link['actor_id'] . '>';
-	$prompt = "Welcome {$mention} personally. Write a short, friendly, plain-language intro: who you are, that they can just talk to you here, and a few concrete things you can do under their own account. Tell them to run /connect: one sign-in connects their tools. End by asking what they want to try. Do not claim their tools are connected or use the operator's account.";
-	if ( class_exists( '\\WpCodingAgents\\Integration\\SiteAgentSetup' ) ) {
-		$agent = ( new \DataMachine\Core\Database\Agents\Agents() )->get_by_slug( $slug );
-		if ( $agent && \WpCodingAgents\Integration\SiteAgentSetup::is_pending( (int) $agent['agent_id'] ) ) {
-			$prompt = "Welcome {$mention} personally. " . \WpCodingAgents\Integration\SiteAgentSetup::opener()
-				. "\nBriefly mention /connect: one sign-in connects their tools. Describe what they can do under their own account once connected, without claiming they're connected or using the operator's account. End by asking what job they want you to do.";
+	/**
+	 * Roadie adapter: vendor arguments and mention syntax stay outside the generic worker.
+	 */
+	public static function roadie_cli_config( $existing, $config, $target, $link, $role, $slug, $user_id ) {
+		if ( null !== $existing || ! in_array( $target['cli_channel'], array( 'roadie', 'roadie-notify' ), true ) || ! is_array( $config ) || 'discord' !== $link['platform'] ) {
+			return $existing;
 		}
-	}
-	$prompt = apply_filters( 'wp_coding_agents_onboarding_prompt', $prompt, $slug, $user_id, $link );
-	// Capability probe is bounded and runs only in the async worker. Older
-	// Roadie releases keep the /connect prompt without an unsupported flag.
-	$probe = $config;
-	$probe['args'] = array( 'send', '--help' );
-	$probe['timeout'] = 5;
-	$probe['capture_output'] = true;
-	$help = WpCodingAgents_Cli_Channel_Transport::execute_config( $probe, array( 'channel' => $target['cli_channel'] ) );
-	$welcome = ! is_wp_error( $help ) && preg_match( '/(?:^|\\s)--welcome-person(?:[\\s,]|$)/m', $help['metadata']['stdout'] ?? '' );
-	$config['args'] = array( 'send', '--channel', (string) $target['recipient'], '--user', $link['actor_id'], '--name', 'Welcome 👋', '--prompt', $prompt );
-	if ( $welcome ) {
-		$config['args'][] = '--welcome-person';
-	}
-	// Restrict the proactive CLI turn too: --user adds a member, not a seat.
-	if ( 'admin' !== $role ) {
-		foreach ( WpCodingAgents_Onboarding::team_seat_permissions() as $rule ) {
-			$config['args'][] = '--permission';
-			$config['args'][] = $rule;
+		$mention = '<@' . $link['actor_id'] . '>';
+		$prompt = "Welcome {$mention} personally. Write a short, friendly, plain-language intro: who you are, that they can just talk to you here, and a few concrete things you can do under their own account. Tell them to run /connect: one sign-in connects their tools. End by asking what they want to try. Do not claim their tools are connected or use the operator's account.";
+		if ( class_exists( SiteAgentSetup::class ) ) {
+			$agent = ( new \DataMachine\Core\Database\Agents\Agents() )->get_by_slug( $slug );
+			if ( $agent && SiteAgentSetup::is_pending( (int) $agent['agent_id'] ) ) {
+				$prompt = "Welcome {$mention} personally. " . SiteAgentSetup::opener()
+					. "\nBriefly mention /connect: one sign-in connects their tools. Describe what they can do under their own account once connected, without claiming they're connected or using the operator's account. End by asking what job they want you to do.";
+			}
 		}
+		$prompt = apply_filters( 'wp_coding_agents_onboarding_prompt', $prompt, $slug, $user_id, $link );
+		// Capability probe is bounded and runs only in the async worker. Older
+		// Roadie releases keep the /connect prompt without an unsupported flag.
+		$probe = $config;
+		$probe['args'] = array( 'send', '--help' );
+		$probe['timeout'] = 5;
+		$probe['capture_output'] = true;
+		$help = \WpCodingAgents_Cli_Channel_Transport::execute_config( $probe, array( 'channel' => $target['cli_channel'] ) );
+		$welcome = ! \is_wp_error( $help ) && preg_match( '/(?:^|\\s)--welcome-person(?:[\\s,]|$)/m', $help['metadata']['stdout'] ?? '' );
+		$config['args'] = array( 'send', '--channel', (string) $target['recipient'], '--user', $link['actor_id'], '--name', 'Welcome 👋', '--prompt', $prompt );
+		if ( $welcome ) {
+			$config['args'][] = '--welcome-person';
+		}
+		// Restrict the proactive CLI turn too: --user adds a member, not a seat.
+		if ( 'admin' !== $role ) {
+			foreach ( self::team_seat_permissions() as $rule ) {
+				$config['args'][] = '--permission';
+				$config['args'][] = $rule;
+			}
+		}
+		return $config;
 	}
-	return $config;
-}, 10, 8 );
+}

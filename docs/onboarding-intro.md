@@ -1,6 +1,8 @@
 # Personal onboarding intros
 
-The managed CLI transport installer also installs `wp-coding-agents-onboarding.php`.
+The `wp-coding-agents-integration` plugin provides personal onboarding
+(`WpCodingAgents\Integration\Onboarding`). Upgrade removes the earlier
+`wp-coding-agents-onboarding.php` mu-plugin.
 Requires Data Machine's `datamachine_agent_access_granted` and
 `datamachine_chat_identity_linked` actions (data-machine#3646). Without those
 hooks or operator configuration it does nothing.

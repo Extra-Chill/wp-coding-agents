@@ -37,17 +37,18 @@ namespace {
    $GLOBALS['sent'][]=$config['args']; return $GLOBALS['fail'] ? new WP_Error : ['sent'=>true];
   }
  }
- require __DIR__.'/../templates/wp-coding-agents-onboarding.php';
+ require __DIR__.'/../carried-plugins/wp-coding-agents-integration/src/Onboarding.php';
+ \WpCodingAgents\Integration\Onboarding::register();
  function check($condition,$message) { if(!$condition) throw new \Exception($message); }
  function reset_intro() { $GLOBALS['jobs']=[]; $GLOBALS['meta']=[]; $GLOBALS['claims']=[]; $GLOBALS['sent']=[]; }
  function grant_event() { foreach($GLOBALS['filters']['datamachine_agent_access_granted'] as $fn) $fn(9,'user',22,'viewer',null,[]); }
  function link_event() { foreach($GLOBALS['filters']['datamachine_chat_identity_linked'] as $fn) $fn(22,'discord','123',[]); }
- function work() { WpCodingAgents_Onboarding::run(22); }
+ function work() { \WpCodingAgents\Integration\Onboarding::run(22); }
  grant_event(); check(!$jobs,'no config must not queue'); work(); check(!$sent,'no config');
  $targets=['test'=>['discord'=>['cli_channel'=>'roadie','recipient'=>'456']]];
  $linked=false; grant_event(); check(count($jobs)===1 && !$sent,'async grant'); work(); check(!$sent,'no link');
  $linked=true; work(); check(count($sent)===1,'grant when linked');
- $rules=WpCodingAgents_Onboarding::team_seat_permissions();
+ $rules=\WpCodingAgents\Integration\Onboarding::team_seat_permissions();
  foreach(['bash:deny','edit:deny','external_directory:deny','read:deny','read:wp-content/*:allow','read:*wp-config.php:deny','read:*.env:deny','grep:*wp-config.php:deny'] as $rule) check(in_array($rule,$rules,true),$rule);
  $permissions=[]; foreach($sent[0] as $i=>$arg) if($arg==='--permission') $permissions[]=$sent[0][$i+1];
  check($permissions===$rules,'proactive turn passes every team-seat rule in order');
