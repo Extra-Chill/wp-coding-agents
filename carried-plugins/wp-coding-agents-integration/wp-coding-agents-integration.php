@@ -25,6 +25,7 @@ if (!defined('ABSPATH')) {
 
 require_once __DIR__ . '/src/HostCapabilities.php';
 require_once __DIR__ . '/src/PluginUpdates.php';
+require_once __DIR__ . '/src/SiteAgentSetup.php';
 
 /**
  * Declare child-process support only after the installed host probe succeeds.
@@ -61,3 +62,6 @@ add_filter('intelligence_host_has_shell', __NAMESPACE__ . '\\provide_intelligenc
 add_filter('intelligence_host_has_writable_content_directory', __NAMESPACE__ . '\\provide_intelligence_writable_content_capability');
 
 PluginUpdates::register();
+
+add_action('plugins_loaded', array(SiteAgentSetup::class, 'register_memory'), 30);
+add_action('wp_abilities_api_init', array(SiteAgentSetup::class, 'register_ability'));

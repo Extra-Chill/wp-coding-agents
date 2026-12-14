@@ -10,6 +10,10 @@ function add_filter(string $hook, callable $callback, int $priority = 10): void 
 	$GLOBALS['wp_coding_agents_test_filters'][$hook][$priority][] = $callback;
 }
 
+function add_action(string $hook, callable $callback, int $priority = 10): void {
+	add_filter($hook, $callback, $priority);
+}
+
 function apply_filters(string $hook, $value) {
 	$filters = $GLOBALS['wp_coding_agents_test_filters'][$hook] ?? array();
 	ksort($filters);
@@ -26,6 +30,7 @@ require_once dirname(__DIR__) . '/carried-plugins/wp-coding-agents-integration/w
 use WpCodingAgents\Integration\HostCapabilities;
 
 assert(class_exists(HostCapabilities::class));
+assert(array(WpCodingAgents\Integration\SiteAgentSetup::class, 'register_memory') === $GLOBALS['wp_coding_agents_test_filters']['plugins_loaded'][30][0]);
 assert(isset($GLOBALS['wp_coding_agents_test_filters']['wp_coding_agents_host_can_execute_processes']));
 assert(isset($GLOBALS['wp_coding_agents_test_filters']['wp_coding_agents_host_has_writable_process_workspace']));
 assert(isset($GLOBALS['wp_coding_agents_test_filters']['intelligence_host_has_shell']));

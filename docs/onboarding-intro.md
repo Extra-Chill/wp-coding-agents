@@ -7,7 +7,7 @@ hooks or operator configuration it does nothing.
 
 ## Site agent setup
 
-The same installer installs `wp-coding-agents-site-agent-setup.php`. A persisted
+The `wp-coding-agents-integration` plugin provides site agent setup. A site
 agent with Data Machine's default SOUL.md gets setup guidance on personal chat
 turns. It explains what the agent can do, asks what its job should be, and guides
 it to save its identity and the person's goals before doing the first piece of
@@ -21,11 +21,10 @@ named file through the memory API: the virtual file has no on-disk copy. A
 custom SOUL.md hides the guidance immediately. The completion ability also
 records completion per agent, so restoring the scaffold does not restart setup.
 
-Code and bundle agents are excluded, as are pipeline and system contexts. For a
-persisted agent designated as flow-only outside those contexts, set
+Packaged (bundle) agents are excluded, as are pipeline and system contexts.
+Data Machine's default site agent, registered in code, qualifies while its
+SOUL.md is the scaffold. To keep an agent that only runs flows out of setup, set
 `wp_coding_agents_site_agent_setup` to `false` in its Data Machine agent config.
-Data Machine does not expose a flow-only flag for otherwise ordinary persisted
-agents.
 
 Configure the `wp_coding_agents_onboarding_targets` option (or same-named filter):
 

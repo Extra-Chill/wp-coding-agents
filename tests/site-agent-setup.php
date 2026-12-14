@@ -1,6 +1,6 @@
 <?php
 /**
- * Exercise the MU plugin through the injectable-files and ability contracts.
+ * Exercise the integration plugin's site agent setup through the injectable-files and ability contracts.
  * This standalone harness substitutes WordPress and Data Machine, not a model.
  */
 
@@ -172,7 +172,9 @@ namespace {
 	$can_manage        = true;
 	$acting_agent      = 1;
 
-	require __DIR__ . '/../templates/wp-coding-agents-site-agent-setup.php';
+	require __DIR__ . '/../carried-plugins/wp-coding-agents-integration/src/SiteAgentSetup.php';
+	add_action( 'plugins_loaded', array( \WpCodingAgents\Integration\SiteAgentSetup::class, 'register_memory' ), 30 );
+	add_action( 'wp_abilities_api_init', array( \WpCodingAgents\Integration\SiteAgentSetup::class, 'register_ability' ) );
 	do_action( 'plugins_loaded' );
 	do_action( 'wp_abilities_api_init' );
 

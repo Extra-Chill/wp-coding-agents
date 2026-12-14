@@ -9,6 +9,12 @@ namespace DataMachine\Core\Agents {
   static function resolve_user_id($platform,$actor) { return 22; }
  }
 }
+namespace WpCodingAgents\Integration {
+ class SiteAgentSetup {
+  static function is_pending($id) { return $id === 9 && !empty($GLOBALS['setup_pending']); }
+  static function opener() { return 'Open the site agent setup conversation.'; }
+ }
+}
 namespace {
  define('ABSPATH', __DIR__);
  $filters=[]; $jobs=[]; $meta=[]; $claims=[]; $sent=[]; $targets=[];
@@ -23,10 +29,6 @@ namespace {
  function update_user_meta($user,$key,$value) { $GLOBALS['meta'][$key]=$value; }
  function add_option($key,$value,...$rest) { if(isset($GLOBALS['claims'][$key])) return false; $GLOBALS['claims'][$key]=$value; return true; }
  class WP_Error {}
- class WpCodingAgents_Site_Agent_Setup {
-  static function is_pending($id) { return $id === 9 && !empty($GLOBALS['setup_pending']); }
-  static function opener() { return 'Open the site agent setup conversation.'; }
- }
  function is_wp_error($v) { return $v instanceof WP_Error; }
  class WpCodingAgents_Cli_Channel_Registry { static function lookup($channel) { return ['command'=>'roadie','args'=>[]]; } }
  class WpCodingAgents_Cli_Channel_Transport {

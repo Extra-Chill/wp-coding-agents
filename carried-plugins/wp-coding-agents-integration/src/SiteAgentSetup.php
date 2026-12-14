@@ -1,8 +1,11 @@
 <?php
 /**
- * Plugin Name: wp-coding-agents — site agent setup
- * Description: Helps a new interactive site agent establish its identity and first job. Managed by setup/upgrade.
+ * Site agent setup: a new interactive site agent establishes its identity and first job.
+ *
+ * @package WpCodingAgents\Integration
  */
+
+namespace WpCodingAgents\Integration;
 
 use AgentsAPI\Core\FilesRepository\WP_Agent_Memory_Metadata;
 use AgentsAPI\Core\FilesRepository\WP_Agent_Memory_Read_Result;
@@ -14,9 +17,11 @@ use DataMachine\Core\FilesRepository\AgentMemory;
 use DataMachine\Core\FilesRepository\DiskAgentMemoryStore;
 use DataMachine\Engine\AI\MemoryFileRegistry;
 
-defined( 'ABSPATH' ) || exit;
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
 
-final class WpCodingAgents_Site_Agent_Setup {
+final class SiteAgentSetup {
 	const FILE    = 'SETUP.md';
 	const ABILITY = 'wp-coding-agents/complete-site-agent-setup';
 
@@ -60,7 +65,7 @@ final class WpCodingAgents_Site_Agent_Setup {
 
 		return new class() extends DiskAgentMemoryStore {
 			public function exists( WP_Agent_Memory_Scope $scope ): bool {
-				return WpCodingAgents_Site_Agent_Setup::is_pending( $scope->agent_id );
+				return SiteAgentSetup::is_pending( $scope->agent_id );
 			}
 
 			public function read( WP_Agent_Memory_Scope $scope, array $metadata_fields = WP_Agent_Memory_Metadata::FIELDS ): WP_Agent_Memory_Read_Result {
@@ -68,7 +73,7 @@ final class WpCodingAgents_Site_Agent_Setup {
 					return WP_Agent_Memory_Read_Result::not_found();
 				}
 
-				$content = WpCodingAgents_Site_Agent_Setup::guidance( $scope->agent_id );
+				$content = SiteAgentSetup::guidance( $scope->agent_id );
 				return new WP_Agent_Memory_Read_Result( true, $content, sha1( $content ), strlen( $content ), null );
 			}
 
@@ -167,16 +172,19 @@ final class WpCodingAgents_Site_Agent_Setup {
 			&& ( ( defined( 'WP_CLI' ) && WP_CLI ) || PermissionHelper::can_access_agent( $agent_id, 'admin' ) );
 	}
 
-	public static function complete( array $input ): array|WP_Error {
+	/**
+	 * @return array{success: bool}|\WP_Error
+	 */
+	public static function complete( array $input ) {
 		$agent_id = (int) ( $input['agent_id'] ?? 0 );
 		// Do not check is_pending(): SOUL.md should already have changed.
 		if ( ! self::eligible_agent( $agent_id ) ) {
-			return new WP_Error( 'site_agent_setup_ineligible', 'This agent is not eligible for site agent setup.', array( 'status' => 404 ) );
+			return new \WP_Error( 'site_agent_setup_ineligible', 'This agent is not eligible for site agent setup.', array( 'status' => 404 ) );
 		}
 
 		$key = self::completion_key( $agent_id );
 		if ( ! update_site_option( $key, true ) && ! get_site_option( $key ) ) {
-			return new WP_Error( 'site_agent_setup_not_saved', 'Could not save site agent setup completion.', array( 'status' => 500 ) );
+			return new \WP_Error( 'site_agent_setup_not_saved', 'Could not save site agent setup completion.', array( 'status' => 500 ) );
 		}
 
 		return array( 'success' => true );
@@ -227,6 +235,3 @@ MD;
 		return $prompt . "\n\nUse site state quietly: on a new site ask what to build or run; on an established site bring in what exists when it fits the job. Check the agent directory if available (such as datamachine/list-agents). Name other agents' known jobs when there are any and offer a job that complements them.";
 	}
 }
-
-add_action( 'plugins_loaded', array( WpCodingAgents_Site_Agent_Setup::class, 'register_memory' ), 30 );
-add_action( 'wp_abilities_api_init', array( WpCodingAgents_Site_Agent_Setup::class, 'register_ability' ) );

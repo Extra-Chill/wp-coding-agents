@@ -9,7 +9,6 @@ cli_transport_mu_plugin_path() {
 }
 
 cli_transport_install() {
-  _cli_transport_install_template wp-coding-agents-site-agent-setup.php || return 1
   _cli_transport_install_template wp-coding-agents-onboarding.php || return 1
   _cli_transport_install_template wp-coding-agents-cli-transport.php
 }
