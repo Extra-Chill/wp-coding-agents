@@ -77,13 +77,14 @@ INSTALL_CHAT=false CHAT_BRIDGE=roadie external_wordpress_prepare_transport
 INSTALL_CHAT=true CHAT_BRIDGE=roadie external_wordpress_prepare_transport
 INSTALL_CHAT=true CHAT_BRIDGE='' external_wordpress_prepare_transport
 [ ! -e "$roadie_launcher" ]
-# A runtime without site-exec gets no wrapper, and AGENTS.md says the site is not mounted.
+# The unmounted runtime describes remote source and confines edits to configured checkout roots.
 [ ! -e "$RUNTIME_PROJECT_ROOT/.wp-coding-agents/bin/site-exec" ]
 IS_STUDIO=false
 runtime_generate_instructions
-grep -Fx 'The WordPress filesystem is not mounted in this runtime.' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
-grep -F 'pipe them into `./.wp-coding-agents/bin/wp-control --batch`, one per line without the leading `wp`' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
-grep -F 'leave out commands that need a fresh process or read their own stdin' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
+grep -Fx 'Treat the installed WordPress filesystem as remote in this runtime.' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
+grep -F 'Confine code changes to the explicitly configured Git checkout roots. Use the runtime configuration as the source of truth for local paths and repository authority.' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
+grep -F 'pipe them into `./.wp-coding-agents/bin/wp-control --batch`, one per line starting with the subcommand or its global flags' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
+grep -F 'Run commands that need a fresh process or their own stdin in separate calls' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
 grep -F 'site-exec' "$RUNTIME_PROJECT_ROOT/AGENTS.md" && exit 1
 # A runtime that supplies a mount and site-exec gets the wrapper and both facts in AGENTS.md.
 export SITE_EXEC_TRANSPORT_JSON="[\"$TMP/bin/wp\",\"exec secret\"]"
@@ -96,7 +97,7 @@ rm "$RUNTIME_PROJECT_ROOT/AGENTS.md"
 runtime_generate_instructions
 grep -F 'The WordPress files at `/remote/site root` are mounted at `/workspace/site`.' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
 grep -F '`./.wp-coding-agents/bin/site-exec <command> [args...]` runs a command on the WordPress host' "$RUNTIME_PROJECT_ROOT/AGENTS.md"
-grep -F -e 'not mounted' -e '{{' -e 'exec secret' "$RUNTIME_PROJECT_ROOT/AGENTS.md" && exit 1
+grep -F -e 'as remote in this runtime' -e 'Confine code changes' -e '{{' -e 'exec secret' "$RUNTIME_PROJECT_ROOT/AGENTS.md" && exit 1
 grep -Fx '### Host' "$RUNTIME_PROJECT_ROOT/AGENTS.md" && exit 1
 # Host guidance renders verbatim as its own section; without it AGENTS.md is unchanged.
 cp "$RUNTIME_PROJECT_ROOT/AGENTS.md" "$TMP/agents-without-host.md"

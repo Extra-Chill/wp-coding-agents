@@ -622,6 +622,20 @@ warn_if_agents_md_public() {
   return 0
 }
 
+# Keep nginx convergence advisory: Apache, unmatched configs, and transaction
+# failures still get the same anonymous exposure check as before.
+converge_agents_md_nginx_deny() {
+  "${PYTHON3_BIN:-python3}" "$SCRIPT_DIR/scripts/agents-md-nginx-deny.py" \
+    "${SITE_DOMAIN:-}" "${SITE_PATH:-}" "${DRY_RUN:-false}"
+}
+
+protect_agents_md_web_access() {
+  if [ "${1:-}" != warn-only ] && [ "${EXTERNAL_WORDPRESS:-false}" != true ]; then
+    converge_agents_md_nginx_deny || true
+  fi
+  warn_if_agents_md_public
+}
+
 runtime_generate_instructions() {
   if [ "$DRY_RUN" = false ] && [ -f "$SITE_PATH/AGENTS.md" ]; then
     log "Phase 8: AGENTS.md already exists — skipping (delete to regenerate)"
@@ -692,7 +706,7 @@ lines = []
 if mount:
     lines.append(f"The WordPress files at `{wordpress_path}` are mounted at `{mount}`. Edits there change the live site at once.")
 else:
-    lines.append("The WordPress filesystem is not mounted in this runtime.")
+    lines.append("Treat the installed WordPress filesystem as remote in this runtime.")
 if site_exec:
     lines.append(
         f"`{site_exec} <command> [args...]` runs a command on the WordPress host, where the site lives at "
@@ -702,8 +716,8 @@ if site_exec:
 lines.append("Use the control command for live WordPress state and abilities.")
 if not mount:
     lines.append(
-        "Make code changes only in the explicitly configured Git checkout roots; do not invent local "
-        "installed-source paths or repository authority."
+        "Confine code changes to the explicitly configured Git checkout roots. "
+        "Use the runtime configuration as the source of truth for local paths and repository authority."
     )
 with open(path, encoding="utf-8") as stream:
     content = stream.read().replace("{{WORDPRESS_SITE}}", "\n\n".join(lines))

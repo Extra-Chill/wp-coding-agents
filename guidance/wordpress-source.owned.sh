@@ -43,7 +43,7 @@ guidance_render() {
 
   printf '%s\n' '## WordPress Source'
   printf '\n'
-  printf '%s\n' 'The WordPress running this site is on disk underneath you. Read it to verify core APIs, hooks, conventions, and runtime behavior instead of relying on assumptions:'
+  printf '%s\n' 'The WordPress running this site is on disk underneath you. Read it to verify core APIs, hooks, conventions, and runtime behavior. Base claims about this site on the installed source:'
   printf '\n'
   printf '%s\n' '- `wp-includes/` — core internals: the hook system, query, HTTP, database, and template APIs.'
   printf '%s\n' '- `wp-admin/` — the other half of core: admin screens, list tables, media and upgrade routines.'
@@ -53,7 +53,7 @@ guidance_render() {
   printf '\n'
 
   if [ -z "$owned" ] && [ -z "$writable" ]; then
-    printf '%s\n' 'Nothing on this install is declared as editable, so treat the tree as reference. Tell the operator that editable source still needs configuring.'
+    printf '%s\n' 'Use the entire installed tree as read-only reference. Tell the operator that editable source still needs configuring.'
     return 0
   fi
 
@@ -61,7 +61,7 @@ guidance_render() {
   printf '\n'
 
   if [ -n "$owned" ]; then
-    printf '%s\n' 'This site owns these, and they are the complete list. You edit them in place — there is no checkout, no workspace, and no pull request step:'
+    printf '%s\n' 'Edit the complete list of site-owned sources below directly in the live install. The workflow starts and ends on the site:'
     printf '\n'
     printf '%s\n' "$owned" | while IFS= read -r path; do
       [ -n "$path" ] || continue
@@ -71,7 +71,7 @@ guidance_render() {
   fi
 
   if [ -n "$writable" ]; then
-    printf '%s\n' 'You may also change these. **nothing captures them** — a rebuild or migration drops the change — so tell the operator after you save:'
+    printf '%s\n' 'You may also edit these paths directly. **These edits live on this install until a rebuild or migration.** They stay outside source capture, so tell the operator after you save:'
     printf '\n'
     printf '%s\n' "$writable" | while IFS= read -r path; do
       [ -n "$path" ] || continue
@@ -82,5 +82,5 @@ guidance_render() {
 
   printf '%s\n' 'Everything else is reference. Change owned behavior through a hook, filter, or template override in the source listed above.'
   printf '\n'
-  printf '%s\n' '**Your edits are live the moment you save them.** There is no staging environment and no review gate between you and the public site, so verify each change — load the affected page or run the relevant WP-CLI command — before you leave it in place.'
+  printf '%s\n' '**Saving publishes your edits directly to the public site.** Verify each change — load the affected page or run the relevant WP-CLI command — before you leave it in place.'
 }

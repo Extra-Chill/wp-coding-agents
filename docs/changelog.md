@@ -1,5 +1,29 @@
 # Changelog
 
+## [3.33.8] - 2026-12-14
+
+### Changed
+- Update homeboy to 0.554.10
+  - wait for rebound Cook attempts to publish
+- Update @extrachill/roadie to 0.105.1
+  - phrase agent-facing directives as positive actions
+
+## [3.33.7] - 2026-12-14
+
+### Changed
+- phrase shipped agent guidance as positive instructions
+
+## [3.33.6] - 2026-12-14
+
+### Changed
+- Update homeboy to 0.554.9
+  - treat failing repro gates as candidate failures
+
+## [3.33.5] - 2026-12-14
+
+### Changed
+- Converge the nginx Markdown deny on setup and upgrade
+
 ## [3.33.4] - 2026-12-13
 
 ### Changed

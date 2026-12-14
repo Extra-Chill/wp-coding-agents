@@ -20,7 +20,7 @@ guidance_render() {
   cat <<'MD'
 ## WordPress Source (Direct Reference, Read-Only)
 
-The WordPress running this site is on disk underneath you. Read it to verify core APIs, hooks, conventions, and runtime behavior instead of relying on assumptions:
+The WordPress running this site is on disk underneath you. Read it to verify core APIs, hooks, conventions, and runtime behavior. Base claims about this site on the installed source:
 
 - `wp-includes/` — core internals: the hook system, query, HTTP, database, and template APIs.
 - `wp-admin/` — the other half of core: admin screens, list tables, media and upgrade routines.
@@ -30,9 +30,9 @@ Grep and read these freely. They are the ground truth for how this site actually
 
 These paths are **read-only reference** for reading APIs and verifying behavior. Make code changes in the configured repository checkout.
 
-`wp-config.php` is also read-only by default. If the operator explicitly opted
-in with `--owned-writable wp-config.php`, it may be edited directly; those
-changes are not captured by the configured repositories.
+Use `wp-config.php` as read-only reference by default. Edit it directly when
+the operator has explicitly opted in with `--owned-writable wp-config.php`;
+those edits stay outside the configured repositories.
 MD
 
   local repository
