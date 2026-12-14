@@ -47,6 +47,15 @@ assert(
 	'WpCodingAgents\\Integration\\provide_intelligence_shell_capability'
 	=== $GLOBALS['wp_coding_agents_test_filters']['intelligence_host_has_shell'][10][0]
 );
+// A host whose runtime runs elsewhere (no CLI transport) keeps its own answers.
+assert(false === apply_filters('wp_coding_agents_host_can_execute_processes', false));
+assert(false === apply_filters('wp_coding_agents_host_has_writable_process_workspace', false));
+assert(false === apply_filters('intelligence_host_has_shell', false));
+assert(false === apply_filters('intelligence_host_has_writable_content_directory', false));
+assert(true === apply_filters('intelligence_host_has_shell', true));
+
+// wp-coding-agents installs the CLI transport beside WordPress; from then on the probes answer.
+if (!class_exists("WpCodingAgents_Cli_Channel_Transport", false)) { final class WpCodingAgents_Cli_Channel_Transport {} } // Conditional, so it is declared here rather than hoisted.
 assert(true === apply_filters('intelligence_host_has_shell', true));
 assert(true === apply_filters('intelligence_host_has_writable_content_directory', false));
 
