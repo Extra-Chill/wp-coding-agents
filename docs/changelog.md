@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.33.7] - 2026-12-14
+
+### Changed
+- phrase shipped agent guidance as positive instructions
+
 ## [3.33.6] - 2026-12-14
 
 ### Changed
