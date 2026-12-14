@@ -96,9 +96,10 @@ final class WpCodingAgents_Site_Agent_Setup {
 			return null;
 		}
 
+		// Packaged agents ship their own identity. Code-registered agents, such as Data Machine's
+		// default site agent, qualify while their SOUL.md is still the scaffold.
 		$definition = wp_get_agent( $agent['agent_slug'] );
-		$meta       = $definition ? $definition->get_meta() : array();
-		if ( $definition && ( 'persisted-agent' !== ( $meta['source_type'] ?? '' ) || ! empty( $meta['source_package'] ) ) ) {
+		if ( $definition && ! empty( $definition->get_meta()['source_package'] ) ) {
 			return null;
 		}
 

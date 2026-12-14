@@ -129,7 +129,8 @@ namespace {
 		return new class( $slug ) {
 			public function __construct( private string $slug ) {}
 			public function get_meta(): array {
-				return array( 'source_type' => 'code' === $this->slug ? 'registered-agent' : 'persisted-agent' );
+				// The default site agent is registered in code with no meta; a packaged agent names its package.
+				return 'package' === $this->slug ? array( 'source_package' => 'example' ) : array();
 			}
 		};
 	}
@@ -160,7 +161,7 @@ namespace {
 
 	$flows = array( 'agent_identity', 'agent_memory' );
 	$chat  = array_merge( $flows, array( 'user_profile' ) );
-	foreach ( array( 1 => 'site', 2 => 'custom', 3 => 'code', 4 => 'bundle', 5 => 'flow' ) as $id => $slug ) {
+	foreach ( array( 1 => 'site', 2 => 'custom', 3 => 'package', 4 => 'bundle', 5 => 'flow' ) as $id => $slug ) {
 		$agents[ $id ] = array( 'agent_slug' => $slug, 'agent_name' => $slug, 'owner_id' => 22 );
 		$files[ $id ]  = datamachine_get_scaffold_defaults( $slug );
 	}
