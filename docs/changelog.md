@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.35.1] - 2026-12-14
+
+### Fixed
+- claim host capabilities only where wp-coding-agents runs beside WordPress
+
 ## [3.35.0] - 2026-12-14
 
 ### Added
