@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.6] - 2026-12-15
+
+### Changed
+- Update homeboy to 0.554.13
+  - give gate setup its own timeout budget
+
 ## [3.35.5] - 2026-12-15
 
 ### Changed
