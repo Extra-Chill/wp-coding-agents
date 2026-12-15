@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.35.9] - 2026-12-15
+
+### Changed
+- Update homeboy to 0.554.17
+  - pin PR rework to the advertised merge-base
+  - retain failed step and Cook gate output
+
 ## [3.35.8] - 2026-12-15
 
 ### Changed
