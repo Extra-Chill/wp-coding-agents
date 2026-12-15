@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.8] - 2026-12-15
+
+### Changed
+- Update homeboy to 0.554.15
+  - show live Lab baseline gate preparation in status
+
 ## [3.35.7] - 2026-12-15
 
 ### Changed
