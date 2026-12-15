@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.35.7] - 2026-12-15
+
+### Changed
+- Update homeboy to 0.554.14
+  - estimate Lab Git transfer cost before placement
+  - cascade Cook cancellation to active attempts and report what stopped
+  - bind gate fixtures in provider sessions
+
 ## [3.35.6] - 2026-12-15
 
 ### Changed
