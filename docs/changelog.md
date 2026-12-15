@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.35.5] - 2026-12-15
+
+### Changed
+- Update homeboy to 0.554.12
+  - compact gate Git caches and pack only pinned history
+  - seed missing gate commits from origin on the runner
+  - reuse frozen provider evidence after concurrent publish
+
 ## [3.35.4] - 2026-12-14
 
 ### Fixed
