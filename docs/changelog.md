@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.15] - 2026-12-16
+
+### Changed
+- Update @extrachill/roadie to 0.105.2
+  - let host notices steer a busy turn instead of waiting it out
+
 ## [3.35.14] - 2026-12-16
 
 ### Changed
