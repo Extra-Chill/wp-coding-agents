@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.35.10] - 2026-12-16
+
+### Changed
+- Update intelligence to 1.1.2
+  - apply source and status read policy to public wiki results
+  - limit public knowledge-graph reads to published pages
+
 ## [3.35.9] - 2026-12-15
 
 ### Changed
