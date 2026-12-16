@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.35.14] - 2026-12-16
+
+### Changed
+- Update homeboy to 0.554.20
+  - reconnect and adopt terminal receipts for in-flight jobs
+  - retry transient Git transport failures during Cook admission
+- Update intelligence to 1.1.5
+  - gate command servers, restrict transports and agent access, enforce wiki read policy on core surfaces and confine wiki writes
+
 ## [3.35.13] - 2026-12-16
 
 ### Changed
