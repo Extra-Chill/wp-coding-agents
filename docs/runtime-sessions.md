@@ -3,8 +3,8 @@
 A runtime that drives Pi keeps its conversation in a session file on its own
 disk. When that disk is replaced (a rebuilt sandbox, a cleanup, a template
 upgrade), the history goes with it. The `wp-coding-agents-runtime-sessions.php`
-mu-plugin keeps a copy on the site, in the Agents API conversation store, so the
-runtime can put it back.
+mu-plugin keeps a copy in a dedicated table in the site's WordPress database,
+so the runtime can put it back. Agents API stores the projected conversation.
 
 Setup and upgrade install the mu-plugin on colocated sites. An
 `--external-wordpress` setup with `--wordpress-mount <path>` copies it into
@@ -28,15 +28,27 @@ wp --user=agent coding-agents session list
 - `push` reads the runtime's session file on stdin and upserts one
   conversation session owned by the current user. `<conversation>` is the
   runtime's conversation ID, 1–191 characters of letters, digits, `.`, `_`,
-  `:` or `-`. It is stored in session metadata, and later pushes for the same
-  user and conversation update that session instead of creating another.
+  `:` or `-`. Later pushes for the same user and conversation update that
+  session instead of creating another.
   `--porcelain` prints only the Agents API session ID.
 - `pull` writes the stored file to stdout byte for byte. Exit status `3` means
   no session is stored for that user and conversation. Any other failure exits
   `1`.
 - `list` prints the ID of each of the current user's conversations with a
   stored session, one per line. A runtime that lists them once when it starts
-  knows which conversations it never needs to pull.
+  knows which conversations it never needs to pull once migration is complete.
+
+## Migrating an existing site
+
+With the Agents API table store active, run `wp coding-agents session migrate
+--batch=50` once per batch, until it reports zero remaining. This command runs
+only through WP-CLI and covers all owners on the selected site (no `--user`
+needed). If the site still has Agents API session posts to import, finish that
+import first with `wp agents sessions migrate --from=posts --to=table`.
+
+Run the runtime session migration before relying on `list`: it only reports
+sessions in the new table. An unmigrated session can still be pulled, and a
+push to it moves the payload and updates the same Agents API session.
 
 ## Before and after each turn
 
@@ -59,15 +71,17 @@ The [turn contract](turn-contract.md) (`wca-turn/1`) uses `pull`, `push` and
 
 Sessions use the store `WP_Agent_Conversation_Sessions::get_store()` resolves,
 in the `site` workspace of the current blog. The mu-plugin turns on the Agents
-API default CPT store (`agents_api_enable_default_conversation_store`) unless
+API default table store (`agents_api_enable_default_conversation_store`) unless
 the host already registered a store through `wp_agent_conversation_store`. If
 Agents API is not loaded or no store resolves, the commands exit `1` and say
 so.
 
-- Session metadata `wp_coding_agents_runtime` holds the conversation ID, the
-  raw file gzip-compressed and base64-encoded, its byte length and its SHA-256.
-  Tool calls, compaction and branch entries survive because the whole file is
-  kept. `pull` checks the hash before writing anything.
+- The runtime table keys sessions by user and runtime conversation ID and stores
+  the raw file gzip-compressed and base64-encoded with its byte length and
+  SHA-256. Tool calls, compaction and branch entries survive because the whole
+  file is kept. `pull` checks the hash before writing anything.
+- Agents API metadata exposes `runtime_conversation` without the raw file.
+  The legacy `wp_coding_agents_runtime` key stays private until migration.
 - The session's `messages` hold a projection: the plain text of Pi `message`
   entries with role `user` or `assistant`, in file order, as
   `{ "role", "content" }`. Thinking, tool calls and tool results are left out.
@@ -80,7 +94,7 @@ capability rules. Another user's `pull` reports not found.
 ## Size limit
 
 `push` rejects a session whose compressed, encoded form exceeds 12 MiB
-(`WpCodingAgents_Runtime_Sessions::MAX_ENCODED_BYTES`), so the metadata write
+(`WpCodingAgents_Runtime_Sessions::MAX_ENCODED_BYTES`), so the database write
 stays under MariaDB's default 16 MiB `max_allowed_packet`. Pi session text
 usually compresses well, so the raw file can be several times larger. A MySQL
 server with a smaller `max_allowed_packet` lowers the effective limit.

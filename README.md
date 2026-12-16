@@ -458,10 +458,11 @@ To survive a replaced runtime disk, keep the runtime's session file on the
 site: before a turn, if the local file is missing, run
 `wp coding-agents session pull <conversation>` (exit `3` means none is stored);
 after a successful turn, pipe the file to
-`wp coding-agents session push <conversation>`. Both store it in the site's
-Agents API conversation store. See [runtime sessions](docs/runtime-sessions.md).
-The opt-in Roadie conversation recorder also records each Roadie thread's
-visible messages there; see [Roadie conversation recorder](docs/roadie-conversation-recorder.md).
+`wp coding-agents session push <conversation>`. The raw file lives in the site's
+WordPress database, and Agents API stores the visible messages. See
+[runtime sessions](docs/runtime-sessions.md) for setup and migration.
+The opt-in Roadie conversation recorder also uses Agents API to record each
+Roadie thread's visible messages; see [Roadie conversation recorder](docs/roadie-conversation-recorder.md).
 The agent's context from Data Machine (0.236.4 or later) also carries the
 agent's model, as `agent.model`, so the runtime can run the model the site chose.
 A long-running process that runs turns for callers serves the
