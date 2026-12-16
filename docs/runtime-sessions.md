@@ -35,8 +35,8 @@ wp --user=agent coding-agents session list
   no session is stored for that user and conversation. Any other failure exits
   `1`.
 - `list` prints the ID of each of the current user's conversations with a
-  stored session, one per line. A runtime that lists them once when it starts
-  knows which conversations it never needs to pull once migration is complete.
+  stored session, one per line, newest first. A runtime can use this list at
+  startup to decide which conversations need restoring, even during migration.
 
 ## Migrating an existing site
 
@@ -46,9 +46,11 @@ only through WP-CLI and covers all owners on the selected site (no `--user`
 needed). If the site still has Agents API session posts to import, finish that
 import first with `wp agents sessions migrate --from=posts --to=table`.
 
-Run the runtime session migration before relying on `list`: it only reports
-sessions in the new table. An unmigrated session can still be pulled, and a
-push to it moves the payload and updates the same Agents API session.
+Until migration completes, `list` includes both runtime-table conversations
+and legacy conversations in the Agents API table store without loading their
+session files. After migration it lists only runtime-table conversations.
+An unmigrated session can still be pulled, and a push to it moves the payload
+and updates the same Agents API session.
 
 ## Before and after each turn
 

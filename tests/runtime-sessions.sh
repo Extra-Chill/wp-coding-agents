@@ -89,6 +89,11 @@ $id = $store->create_session( $scope, get_current_user_id(), '', $metadata );
 if ( '' === $id || ! $store->update_session( $id, array( array( 'role' => 'user', 'content' => 'Keep this transcript.' ) ), $metadata ) ) {
     WP_CLI::error( 'Could not seed legacy session.' );
 }
+// Make ordering across the legacy and runtime sources independent of CLI timing.
+global $wpdb;
+if ( 1 !== $wpdb->update( $store->table_name(), array( 'updated_gmt' => $args[2] ), array( 'session_id' => $id ) ) ) {
+    WP_CLI::error( 'Could not set the legacy update time.' );
+}
 echo $id;
 PHP
 cat > "$TMP/check-storage.php" <<'PHP'
@@ -109,9 +114,9 @@ if ( isset( $args[3] ) ) {
     }
 }
 PHP
-legacy_migrate="$(wp --user=agent eval-file "$TMP/seed-legacy.php" "$FIXTURE" legacy-migrate)"
-legacy_push="$(wp --user=agent eval-file "$TMP/seed-legacy.php" "$FIXTURE" legacy-push)"
-legacy_other="$(wp --user=other eval-file "$TMP/seed-legacy.php" "$FIXTURE" legacy-migrate)"
+legacy_migrate="$(wp --user=agent eval-file "$TMP/seed-legacy.php" "$FIXTURE" legacy-migrate '2020-01-01 00:00:00')"
+legacy_push="$(wp --user=agent eval-file "$TMP/seed-legacy.php" "$FIXTURE" legacy-push '2020-01-02 00:00:00')"
+legacy_other="$(wp --user=other eval-file "$TMP/seed-legacy.php" "$FIXTURE" legacy-other '2020-01-03 00:00:00')"
 wp --user=agent coding-agents session pull legacy-push | cmp "$FIXTURE" -
 # shellcheck disable=SC2016 # PHP code, expanded by WordPress.
 wp --user=agent eval '
@@ -119,16 +124,40 @@ $result = wp_get_ability( "agents/list-conversation-sessions" )->execute( array(
 if ( is_wp_error( $result ) || 3 !== count( $result["sessions"] ) || str_contains( wp_json_encode( $result ), "wp_coding_agents_runtime" ) ) {
     WP_CLI::error( "Expected all three Agents API sessions without their private metadata." );
 }'
-[ "$(wp --user=agent coding-agents session list)" = conv-legacy ]
-step 'pull finds an unmigrated session; list reads only the runtime table'
+# shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+wp --user=agent eval '
+global $wpdb;
+if ( 1 !== $wpdb->update( $wpdb->prefix . "wp_coding_agents_runtime_sessions", array( "updated_at" => "2020-01-01 12:00:00" ), array( "user_id" => get_current_user_id() ) ) ) {
+    WP_CLI::error( "Could not set the runtime update time." );
+}'
+[ "$(wp --user=agent coding-agents session list)" = $'legacy-push\nconv-legacy\nlegacy-migrate' ]
+[ "$(wp --user=other coding-agents session list)" = legacy-other ]
+step 'list includes unmigrated sessions, newest first and scoped to their owner'
 
 [ "$(wp coding-agents session migrate --batch=1)" = 'Migrated: 1. Remaining: 2.' ]
+[ "$(wp --user=agent coding-agents session list)" = $'legacy-migrate\nlegacy-push\nconv-legacy' ]
+# Also exercise an ID present in both sources, as during an interrupted migration.
+legacy_duplicate="$(wp --user=agent eval-file "$TMP/seed-legacy.php" "$FIXTURE" legacy-migrate '2020-01-01 00:00:00')"
+[ "$(wp --user=agent coding-agents session list)" = $'legacy-migrate\nlegacy-push\nconv-legacy' ]
+cat > "$TMP/delete-session.php" <<'PHP'
+<?php
+if ( ! AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions::get_store()->delete_session( $args[0] ) ) {
+    WP_CLI::error( 'Could not delete the duplicate fixture.' );
+}
+PHP
+wp eval-file "$TMP/delete-session.php" "$legacy_duplicate"
+step 'after partial migration, migrated and unmigrated IDs each appear once'
 wp eval-file "$TMP/check-storage.php" "$legacy_migrate" legacy-migrate "$FIXTURE" check-transcript
 wp --user=agent coding-agents session pull legacy-migrate | cmp "$FIXTURE" -
 [ "$(wp --user=agent coding-agents session push legacy-push --porcelain < "$FIXTURE")" = "$legacy_push" ]
 wp eval-file "$TMP/check-storage.php" "$legacy_push" legacy-push "$FIXTURE"
 [ "$(wp coding-agents session migrate)" = 'Migrated: 1. Remaining: 0.' ]
-wp eval-file "$TMP/check-storage.php" "$legacy_other" legacy-migrate "$FIXTURE" check-transcript
+wp eval-file "$TMP/check-storage.php" "$legacy_other" legacy-other "$FIXTURE" check-transcript
+[ "$(wp option get wp_coding_agents_runtime_sessions_migrated)" = 'done' ]
+# A legacy-only row must not be listed once the site is marked done.
+legacy_ignored="$(wp --user=agent eval-file "$TMP/seed-legacy.php" "$FIXTURE" legacy-ignored '2020-01-04 00:00:00')"
+[ "$(wp --user=agent coding-agents session list)" = $'legacy-push\nlegacy-migrate\nconv-legacy' ]
+wp eval-file "$TMP/delete-session.php" "$legacy_ignored"
 [ "$(wp coding-agents session migrate)" = 'Migrated: 0. Remaining: 0.' ]
 step 'bounded migration and push move legacy blobs in place; repeat migration is safe'
 
@@ -206,7 +235,7 @@ step "large session round-trips byte-identical ($(wc -c < "$TMP/large.jsonl") by
 
 # List names each conversation with a stored session, for its owner only.
 [ "$(wp --user=agent coding-agents session list | sort | tr '\n' ' ')" = 'conv-962 conv-962-large conv-legacy legacy-migrate legacy-push ' ] || { echo "FAIL: list printed '$(wp --user=agent coding-agents session list | tr '\n' ' ')'"; exit 1; }
-[ "$(wp --user=other coding-agents session list)" = 'legacy-migrate' ] || { echo 'FAIL: another user listed the sessions'; exit 1; }
+[ "$(wp --user=other coding-agents session list)" = 'legacy-other' ] || { echo 'FAIL: another user listed the sessions'; exit 1; }
 step 'list names the stored conversations, for their owner only'
 
 # Sessions are private: another user neither sees nor reads it.

@@ -17,10 +17,10 @@
  *
  * On upgrade, the runtime should run `wp coding-agents session migrate --batch=50`
  * on the site (with the Agents API table store active), repeating until the
- * reported remaining count is zero before relying on `session list` at startup.
- * Finish any Agents API posts-to-table import first. Migration covers all
- * users on this site; no `--user` is needed. Pull can still restore an
- * unmigrated conversation, and push moves that conversation.
+ * reported remaining count is zero. Finish any Agents API posts-to-table
+ * import first. Migration covers all users on this site; no `--user` is needed.
+ * List and pull include unmigrated table-store conversations, and push moves
+ * the conversation it updates.
  */
 
 declare( strict_types = 1 );
@@ -247,15 +247,35 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 			if ( is_wp_error( $context ) ) { return $context; }
 			global $wpdb;
 			if ( ! self::install() ) { return self::database_error(); }
-			[ $store, , $user_id ] = $context;
-			$sql = 'SELECT runtime.conversation FROM %i AS runtime WHERE runtime.user_id = %d';
+			[ $store, $scope, $user_id ] = $context;
+			$where = 'WHERE runtime.user_id = %d';
 			$params = array( self::table(), $user_id );
 			if ( $store instanceof WP_Agent_Table_Conversation_Store ) {
-				$sql .= ' AND EXISTS (SELECT 1 FROM %i AS transcript WHERE transcript.session_id = runtime.session_id)';
+				$where .= ' AND EXISTS (SELECT 1 FROM %i AS transcript WHERE transcript.session_id = runtime.session_id)';
 				$params[] = $store->table_name();
 			}
-			$conversations = $wpdb->get_col( $wpdb->prepare( $sql . ' ORDER BY runtime.updated_at DESC, runtime.id DESC', ...$params ) );
-			return '' === $wpdb->last_error ? $conversations : self::database_error();
+			if ( ! $store instanceof WP_Agent_Table_Conversation_Store || 'done' === get_option( self::MIGRATED_OPTION ) ) {
+				$conversations = $wpdb->get_col( $wpdb->prepare( "SELECT runtime.conversation FROM %i AS runtime {$where} ORDER BY runtime.updated_at DESC, runtime.id DESC", ...$params ) );
+				return '' === $wpdb->last_error ? $conversations : self::database_error();
+			}
+
+			// Read both sources in one snapshot so migration cannot move an ID between reads.
+			$sql = "SELECT conversation FROM (
+				SELECT runtime.conversation, runtime.updated_at AS updated_at, runtime.id AS row_id, 1 AS is_runtime FROM %i AS runtime {$where}
+				UNION ALL
+				SELECT " . self::legacy_field( 'conversation' ) . ' AS conversation, updated_gmt AS updated_at, id AS row_id, 0 AS is_runtime
+				FROM %i WHERE workspace_type = %s AND workspace_id = %s AND owner_type = %s AND owner_key = %s AND ' . self::legacy_field( 'session' ) . ' IS NOT NULL
+			) AS sessions ORDER BY updated_at DESC, is_runtime DESC, row_id DESC';
+			array_push( $params, $store->table_name(), $scope->workspace_type, $scope->workspace_id, 'user', (string) $user_id );
+			$ids = $wpdb->get_col( $wpdb->prepare( $sql, ...$params ) );
+			if ( '' !== $wpdb->last_error ) { return self::database_error(); }
+			$conversations = array();
+			foreach ( $ids as $id ) {
+				// MySQL returns JSON strings with quotes; SQLite returns the bare value.
+				if ( is_string( $id ) && str_starts_with( $id, '"' ) ) { $id = json_decode( $id, true ); }
+				if ( is_string( $id ) && self::valid_conversation( $id ) ) { $conversations[] = $id; }
+			}
+			return array_values( array_unique( $conversations, SORT_STRING ) );
 		}
 
 		/**
