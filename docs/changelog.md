@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.13] - 2026-12-16
+
+### Changed
+- Update homeboy to 0.554.19
+  - verify warm-cache checkouts as Git materializations
+
 ## [3.35.12] - 2026-12-16
 
 ### Changed
