@@ -52,7 +52,9 @@ session_rows() { wp eval 'global $wpdb; echo (int) $wpdb->get_var( "SELECT COUNT
 session_posts() { wp eval 'global $wpdb; echo (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = \"agents_api_session\"" );'; }
 
 # 0. A session saved while the site still used the posts backend.
-SITE_PATH="$SITE" DRY_RUN=false runtime_sessions_install
+SITE_PATH="$SITE"
+DRY_RUN=false
+runtime_mu_plugin_install wp-coding-agents-runtime-sessions.php 'Runtime sessions'
 cmp "$SCRIPT_DIR/templates/wp-coding-agents-runtime-sessions.php" "$SITE/wp-content/mu-plugins/wp-coding-agents-runtime-sessions.php"
 step 'installer synced the runtime sessions mu-plugin'
 printf '%s\n' '<?php add_filter( "agents_api_enable_default_conversation_store", fn() => "posts", 5 );' > "$SITE/wp-content/mu-plugins/legacy-posts-backend.php"
@@ -157,9 +159,64 @@ wp eval-file "$TMP/check-storage.php" "$legacy_other" legacy-other "$FIXTURE" ch
 # A legacy-only row must not be listed once the site is marked done.
 legacy_ignored="$(wp --user=agent eval-file "$TMP/seed-legacy.php" "$FIXTURE" legacy-ignored '2020-01-04 00:00:00')"
 [ "$(wp --user=agent coding-agents session list)" = $'legacy-push\nlegacy-migrate\nconv-legacy' ]
-wp eval-file "$TMP/delete-session.php" "$legacy_ignored"
+cat > "$SITE/wp-content/mu-plugins/no-legacy-scan.php" <<'PHP'
+<?php
+add_filter( 'query', static function ( $sql ) {
+    if ( str_contains( $sql, 'JSON_EXTRACT' ) && str_contains( $sql, 'wp_coding_agents_runtime.session' ) ) {
+        WP_CLI::error( 'A completed site must not scan legacy session metadata.' );
+    }
+    return $sql;
+} );
+PHP
 [ "$(wp coding-agents session migrate)" = 'Migrated: 0. Remaining: 0.' ]
-step 'bounded migration and push move legacy blobs in place; repeat migration is safe'
+rm "$SITE/wp-content/mu-plugins/no-legacy-scan.php"
+step 'bounded migration and push move legacy blobs in place; repeat migration does not scan'
+
+# Hold the transport until the captured installer returns. The deadline makes
+# a synchronous worker (or one that inherits either output pipe) fail the test.
+wp option delete wp_coding_agents_runtime_sessions_migrated
+held_wp() {
+  local deadline=$((SECONDS + 10))
+  [ "$*" = "--path=$SITE --user=agent coding-agents session migrate --batch=500" ] || return 1
+  while [ ! -f "$TMP/allow-migration" ]; do
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 0.05
+  done
+  wp "$@"
+}
+wp_cli_transport_set held_wp
+rm "$SITE/wp-content/mu-plugins/wp-coding-agents-runtime-sessions.php"
+installed="$(EXTERNAL_WORDPRESS=true WORDPRESS_MOUNT="$SITE" WORDPRESS_PATH="$SITE" WORDPRESS_USER=agent runtime_sessions_install 2>&1)"
+[ -z "$installed" ]
+cmp "$SCRIPT_DIR/templates/wp-coding-agents-runtime-sessions.php" "$SITE/wp-content/mu-plugins/wp-coding-agents-runtime-sessions.php"
+touch "$TMP/allow-migration"
+for ((attempt = 0; attempt < 100; attempt++)); do
+  [ "$(wp option get wp_coding_agents_runtime_sessions_migrated 2>/dev/null)" != 'done' ] || break
+  sleep 0.05
+done
+[ "$attempt" -lt 100 ] || { echo 'FAIL: background migration did not complete'; exit 1; }
+wp eval-file "$TMP/check-storage.php" "$legacy_ignored" legacy-ignored "$FIXTURE" check-transcript
+wp eval-file "$TMP/delete-session.php" "$legacy_ignored"
+step 'installer returns before the worker migrates a legacy session through the external transport'
+
+missing_migrate() { printf 'Error: migrate is not a registered subcommand.\n' >&2; return 1; }
+logger() { printf '%s\n' "$*" >> "$TMP/migration.log"; }
+wp_cli_transport_set missing_migrate
+runtime_sessions_install
+wait "$!"
+grep -Fq 'Runtime session migration stopped: WP-CLI exited 1' "$TMP/migration.log"
+[ "$(wc -l < "$TMP/migration.log")" -eq 1 ]
+step 'an absent migrate subcommand is logged without failing the installer'
+
+# A worker with more rows left must leave them for a later run at the cap.
+more_batches() {
+  printf '%s\n' "$*" >> "$TMP/batches"
+  printf 'Migrated: 500. Remaining: 1.\n'
+}
+wp_cli_transport_set more_batches
+runtime_sessions_migrate
+[ "$(wc -l < "$TMP/batches")" -eq 20 ]
+step 'background migration stops at the batch limit'
 
 # 1. Push a real Pi session.
 first="$(wp --user=agent coding-agents session push conv-962 --porcelain < "$FIXTURE")"

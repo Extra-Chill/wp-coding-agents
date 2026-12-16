@@ -40,11 +40,20 @@ wp --user=agent coding-agents session list
 
 ## Migrating an existing site
 
-With the Agents API table store active, run `wp coding-agents session migrate
---batch=50` once per batch, until it reports zero remaining. This command runs
-only through WP-CLI and covers all owners on the selected site (no `--user`
-needed). If the site still has Agents API session posts to import, finish that
-import first with `wp agents sessions migrate --from=posts --to=table`.
+After syncing the mu-plugin, setup and upgrade run `wp coding-agents session
+migrate --batch=500` in the background using the configured WP-CLI transport
+and, for external WordPress, the configured user. Each run stops at zero
+remaining, after 20 batches, or on the first error. Migration errors are logged
+through `logger` under `wp-coding-agents` and do not fail setup or upgrade.
+A later run picks up unfinished work. Dry runs and external setups without a
+WordPress mount do not start the migration.
+
+On a completed site, the command reports `Migrated: 0. Remaining: 0.` without
+scanning session metadata. You can also run `wp coding-agents session migrate
+--batch=50` manually, once per batch until it reports zero remaining. It requires
+the Agents API table store and covers all owners on the selected site (no
+`--user` needed). If the site still has Agents API session posts to import,
+finish that import with `wp agents sessions migrate --from=posts --to=table`.
 
 Until migration completes, `list` includes both runtime-table conversations
 and legacy conversations in the Agents API table store without loading their

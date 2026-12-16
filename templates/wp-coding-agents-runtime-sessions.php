@@ -15,12 +15,12 @@
  * clients can read the history. Session metadata publishes `runtime_conversation`
  * but no longer holds the file. Agents API still hides the legacy private key.
  *
- * On upgrade, the runtime should run `wp coding-agents session migrate --batch=50`
- * on the site (with the Agents API table store active), repeating until the
- * reported remaining count is zero. Finish any Agents API posts-to-table
- * import first. Migration covers all users on this site; no `--user` is needed.
- * List and pull include unmigrated table-store conversations, and push moves
- * the conversation it updates.
+ * After syncing this plugin, setup and upgrade run `wp coding-agents session
+ * migrate` in bounded background batches on sites with the Agents API table
+ * store. A later run picks up unfinished work. Completed sites skip the
+ * metadata scan. Migration covers all users on the selected site. List and
+ * pull include unmigrated table-store conversations, and push moves the
+ * conversation it updates.
  */
 
 declare( strict_types = 1 );
@@ -113,6 +113,10 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 			if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) { return; }
 			$batch = filter_var( $assoc['batch'] ?? self::PAGE_SIZE, FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 1 ) ) );
 			if ( false === $batch ) { WP_CLI::error( '--batch must be a positive integer.' ); }
+			if ( 'done' === get_option( self::MIGRATED_OPTION ) ) {
+				WP_CLI::line( 'Migrated: 0. Remaining: 0.' );
+				return;
+			}
 			$store = class_exists( WP_Agent_Conversation_Sessions::class ) ? WP_Agent_Conversation_Sessions::get_store() : null;
 			if ( ! $store instanceof WP_Agent_Table_Conversation_Store ) { WP_CLI::error( 'Migration requires the Agents API table store.' ); }
 			if ( ! self::install() ) { WP_CLI::error( self::database_error()->get_error_message() ); }
