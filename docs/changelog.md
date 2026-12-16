@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.35.17] - 2026-12-16
+
+### Changed
+- Update homeboy to 0.554.21
+  - recover Cooks whose controller daemon stopped with the job active
+  - accept object-cache checkouts when snapshots exclude .git
+  - keep the cause, log ref, and workspace of a failed gate dependency setup
+  - one controller/daemon skew verdict that names a converging fix
+  - never replace a compatible daemon with work in flight because a client of another build connected
+  - print the JSON status envelope with wait_reason when piped
+  - replay npm prepare after a dependency cache restore
+  - keep dev-sync builds and name failed runner commands
+  - name the missing destination plainly when --head and --task-url are absent
+
 ## [3.35.16] - 2026-12-16
 
 ### Fixed
