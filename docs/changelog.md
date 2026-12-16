@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.35.11] - 2026-12-16
+
+### Changed
+- Update homeboy to 0.554.18
+  - converge when the live file already matches the merged commit
+  - isolate missing release assets in outdated deploys
+- Update intelligence to 1.1.3
+  - enforce read policy, write confinement and input validation across wiki, import and bridge paths
+
 ## [3.35.10] - 2026-12-16
 
 ### Changed
