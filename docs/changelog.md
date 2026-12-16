@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.12] - 2026-12-16
+
+### Changed
+- Update intelligence to 1.1.4
+  - dedicated wiki taxonomies, extension-less bin entry points, stdin bridge credentials, content backfill and hydration host allowlist
+
 ## [3.35.11] - 2026-12-16
 
 ### Changed
