@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.35.16] - 2026-12-16
+
+### Fixed
+- key runtime sessions and move raw files out of metadata
+
 ## [3.35.15] - 2026-12-16
 
 ### Changed
