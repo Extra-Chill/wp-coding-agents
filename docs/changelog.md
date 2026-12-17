@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.20] - 2026-12-17
+
+### Changed
+- Update homeboy to 0.554.24
+  - converge runner binaries by kind
+
 ## [3.35.19] - 2026-12-17
 
 ### Changed
