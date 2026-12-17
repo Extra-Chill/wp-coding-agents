@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.18] - 2026-12-17
+
+### Changed
+- Update homeboy to 0.554.22
+  - keep nested bullets as entry details
+
 ## [3.35.17] - 2026-12-16
 
 ### Changed
