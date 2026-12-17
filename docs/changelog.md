@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.19] - 2026-12-17
+
+### Changed
+- Update homeboy to 0.554.23
+  - adopt gate receipts after runner reconnect
+
 ## [3.35.18] - 2026-12-17
 
 ### Changed
