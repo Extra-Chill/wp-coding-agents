@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.24] - 2026-12-17
+
+### Changed
+- Update intelligence to 1.1.6
+  - Harden wiki read surfaces, context-server trust, and wiki write paths
+
 ## [3.35.23] - 2026-12-17
 
 ### Changed
