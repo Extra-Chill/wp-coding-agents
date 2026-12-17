@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.35.22] - 2026-12-17
+
+### Fixed
+- run runtime session migration during setup and upgrade
+
 ## [3.35.21] - 2026-12-17
 
 ### Changed
