@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.35.21] - 2026-12-17
+
+### Changed
+- Update homeboy to 0.555.0
+  - Show live provider activity and make run logs easier to page
+  - verify local delivery after Cook conflict recovery
+
 ## [3.35.20] - 2026-12-17
 
 ### Changed
