@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.23] - 2026-12-17
+
+### Changed
+- Update homeboy to 0.555.1
+  - seed a persistent runner Git mirror for thin transfers and record materialization retries
+
 ## [3.35.22] - 2026-12-17
 
 ### Fixed
