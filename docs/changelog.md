@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.25] - 2026-12-18
+
+### Changed
+- Update homeboy to 0.556.0
+  - stop retrying repeated step failures
+
 ## [3.35.24] - 2026-12-17
 
 ### Changed
