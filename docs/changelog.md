@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.35.28] - 2026-12-18
+
+### Changed
+- Update homeboy to 0.557.2
+  - type unpublished ship repair retries instead of polling CI on their local SHA
+  - admit red test baselines with identified failures
+
 ## [3.35.27] - 2026-12-18
 
 ### Changed
