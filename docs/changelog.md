@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.27] - 2026-12-18
+
+### Changed
+- Update homeboy to 0.557.1
+  - create issue Cook destinations at the pinned base
+
 ## [3.35.26] - 2026-12-18
 
 ### Changed
