@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.29] - 2026-12-18
+
+### Changed
+- Update @extrachill/roadie to 0.105.3
+  - re-send speaker context after compaction
+
 ## [3.35.28] - 2026-12-18
 
 ### Changed
