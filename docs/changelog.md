@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.26] - 2026-12-18
+
+### Changed
+- Update homeboy to 0.557.0
+  - make the caller-data size limit configurable
+
 ## [3.35.25] - 2026-12-18
 
 ### Changed
