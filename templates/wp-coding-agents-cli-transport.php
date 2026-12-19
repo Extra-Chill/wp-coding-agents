@@ -165,7 +165,7 @@ if ( ! class_exists( 'WpCodingAgents_Cli_Channel_Registry', false ) ) {
 				'{recipient}'       => self::stringify( $input['recipient'] ?? '' ),
 				'{message}'         => self::stringify( $input['message'] ?? '' ),
 				'{conversation_id}' => self::stringify( $input['conversation_id'] ?? '' ),
-				'{channel}'         => self::stringify( $input['channel'] ?? '' ),
+				'{connector}'       => self::stringify( $input['connector'] ?? '' ),
 			);
 
 			$result = array();
@@ -314,8 +314,8 @@ if ( ! class_exists( 'WpCodingAgents_Cli_Channel_Transport', false ) ) {
 				return $existing;
 			}
 
-			$channel = isset( $input['channel'] ) && is_string( $input['channel'] ) ? $input['channel'] : '';
-			if ( '' === $channel || null === WpCodingAgents_Cli_Channel_Registry::lookup( $channel ) ) {
+			$connector = isset( $input['connector'] ) && is_string( $input['connector'] ) ? $input['connector'] : '';
+			if ( '' === $connector || null === WpCodingAgents_Cli_Channel_Registry::lookup( $connector ) ) {
 				return $existing;
 			}
 
@@ -329,14 +329,14 @@ if ( ! class_exists( 'WpCodingAgents_Cli_Channel_Transport', false ) ) {
 		 * @return array<string, mixed>|WP_Error
 		 */
 		public static function execute( array $input ) {
-			$channel = isset( $input['channel'] ) && is_string( $input['channel'] ) ? $input['channel'] : '';
-			if ( '' === $channel ) {
-				return new WP_Error( 'wp_coding_agents_cli_dispatch_invalid_input', 'agents/dispatch-message input is missing a channel identifier.' );
+			$connector = isset( $input['connector'] ) && is_string( $input['connector'] ) ? $input['connector'] : '';
+			if ( '' === $connector ) {
+				return new WP_Error( 'wp_coding_agents_cli_dispatch_invalid_input', 'agents/dispatch-message input is missing a connector identifier.' );
 			}
 
-			$config = WpCodingAgents_Cli_Channel_Registry::lookup( $channel );
+			$config = WpCodingAgents_Cli_Channel_Registry::lookup( $connector );
 			if ( null === $config ) {
-				return new WP_Error( 'wp_coding_agents_cli_dispatch_unknown_channel', sprintf( 'No CLI channel registered for "%s".', $channel ) );
+				return new WP_Error( 'wp_coding_agents_cli_dispatch_unknown_channel', sprintf( 'No CLI channel registered for "%s".', $connector ) );
 			}
 
 			return self::execute_config( $config, $input );
@@ -344,7 +344,7 @@ if ( ! class_exists( 'WpCodingAgents_Cli_Channel_Transport', false ) ) {
 
 		/** Execute trusted integration-owned argv, never caller-supplied dispatch input. */
 		public static function execute_config( array $config, array $input ) {
-			$channel = (string) ( $input['channel'] ?? '' );
+			$connector    = (string) ( $input['connector'] ?? '' );
 			$recipient    = isset( $input['recipient'] ) && is_scalar( $input['recipient'] ) ? (string) $input['recipient'] : '';
 			$command_args = WpCodingAgents_Cli_Channel_Registry::substitute_tokens( $config['args'], $input );
 			array_unshift( $command_args, $config['command'] );
@@ -354,7 +354,7 @@ if ( ! class_exists( 'WpCodingAgents_Cli_Channel_Transport', false ) ) {
 			$configured_env = isset( $config['env'] ) && is_array( $config['env'] ) ? $config['env'] : array();
 			$env            = self::build_env_map( $configured_env );
 
-			$result = self::dispatch_sync( $channel, $recipient, $command_args, $cwd, $env, $timeout, $configured_env );
+			$result = self::dispatch_sync( $connector, $recipient, $command_args, $cwd, $env, $timeout, $configured_env );
 			if ( is_array( $result ) && empty( $config['capture_output'] ) ) {
 				unset( $result['metadata']['stdout'] );
 			}
@@ -366,7 +366,7 @@ if ( ! class_exists( 'WpCodingAgents_Cli_Channel_Transport', false ) ) {
 		 * @param array<string, string>|null $env  Environment map.
 		 * @return array<string, mixed>|WP_Error
 		 */
-		private static function dispatch_sync( string $channel, string $recipient, array $argv, ?string $cwd, ?array $env, int $timeout, array $configured_env ) {
+		private static function dispatch_sync( string $connector, string $recipient, array $argv, ?string $cwd, ?array $env, int $timeout, array $configured_env ) {
 			$descriptors = array(
 				0 => array( 'pipe', 'r' ),
 				1 => array( 'pipe', 'w' ),
@@ -433,17 +433,17 @@ if ( ! class_exists( 'WpCodingAgents_Cli_Channel_Transport', false ) ) {
 			$stderr      = self::sanitize_output( $stderr, $configured_env );
 
 			if ( $timed_out ) {
-				return new WP_Error( 'wp_coding_agents_cli_dispatch_timeout', sprintf( 'CLI channel "%s" exceeded the %d second timeout.', $channel, $timeout ), array( 'channel' => $channel, 'recipient' => $recipient, 'stdout' => $stdout, 'stderr' => $stderr, 'duration_ms' => $duration_ms ) );
+				return new WP_Error( 'wp_coding_agents_cli_dispatch_timeout', sprintf( 'CLI channel "%s" exceeded the %d second timeout.', $connector, $timeout ), array( 'connector' => $connector, 'recipient' => $recipient, 'stdout' => $stdout, 'stderr' => $stderr, 'duration_ms' => $duration_ms ) );
 			}
 
 			if ( null === $exit_code || 0 !== $exit_code ) {
 				$exit_description = null === $exit_code ? 'without a readable exit code' : sprintf( 'with code %d', $exit_code );
-				return new WP_Error( 'wp_coding_agents_cli_dispatch_nonzero_exit', sprintf( 'CLI channel "%s" exited %s.', $channel, $exit_description ), array( 'channel' => $channel, 'recipient' => $recipient, 'exit_code' => $exit_code, 'stdout' => $stdout, 'stderr' => $stderr, 'duration_ms' => $duration_ms ) );
+				return new WP_Error( 'wp_coding_agents_cli_dispatch_nonzero_exit', sprintf( 'CLI channel "%s" exited %s.', $connector, $exit_description ), array( 'connector' => $connector, 'recipient' => $recipient, 'exit_code' => $exit_code, 'stdout' => $stdout, 'stderr' => $stderr, 'duration_ms' => $duration_ms ) );
 			}
 
 			return array(
 				'sent'       => true,
-				'channel'    => $channel,
+				'connector'  => $connector,
 				'recipient'  => $recipient,
 				'message_id' => null,
 				'metadata'   => array(

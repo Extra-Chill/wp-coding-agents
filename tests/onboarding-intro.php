@@ -33,6 +33,7 @@ namespace {
  class WpCodingAgents_Cli_Channel_Registry { static function lookup($channel) { return ['command'=>'roadie','args'=>[]]; } }
  class WpCodingAgents_Cli_Channel_Transport {
   static function execute_config($config,$input) {
+   check(($input['connector']??null)==='roadie' && !array_key_exists('channel',$input),'onboarding dispatch and probe use connector');
    if($config['args']===['send','--help']) return ['metadata'=>['stdout'=>$GLOBALS['capable']?' --welcome-person ':'old help']];
    $GLOBALS['sent'][]=$config['args']; return $GLOBALS['fail'] ? new WP_Error : ['sent'=>true];
   }

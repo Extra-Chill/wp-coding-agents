@@ -45,8 +45,10 @@
 #
 # `args_json` is a JSON array literal (e.g. '["send","--channel","{recipient}",
 # "--prompt","{message}"]'). Substitution tokens supported by the transport:
-#   {recipient}  — the bridge-specific target identifier (see per-bridge docs)
-#   {message}    — the message body to deliver
+#   {connector}       — the dispatch connector identifier (CLI registry key)
+#   {recipient}       — the bridge-specific target identifier (see per-bridge docs)
+#   {message}         — the message body to deliver
+#   {conversation_id} — the optional conversation identifier
 #
 # `env_json` (optional) is a JSON object literal of environment variables to
 # The transport overlays these on top of the inherited env, so a bridge can
@@ -136,8 +138,10 @@ cli_channel_ensure_mu_plugin_file() {
  *   // END bridge:<name>
  *
  * Substitution tokens are resolved by the CLI transport at dispatch time:
- *   {recipient} — bridge-specific target identifier (see bridge docs).
- *   {message}   — the message body delivered by agents/dispatch-message.
+ *   {connector}       — the dispatch connector identifier (CLI registry key).
+ *   {recipient}       — bridge-specific target identifier (see bridge docs).
+ *   {message}         — the message body delivered by agents/dispatch-message.
+ *   {conversation_id} — the optional conversation identifier.
  *
  * The optional 'env' map is overlaid onto the spawned CLI's process env by the
  * transport, so a bridge can pin a writable HOME / data-dir independent of the

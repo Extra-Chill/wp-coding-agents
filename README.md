@@ -798,7 +798,9 @@ Data Machine manages the agent's persistent files:
 
 Data Machine exposes tools through WordPress abilities. `wp-coding-agents` adds the local CLI transport that lets Data Machine send messages through installed chat bridges via the `agents/dispatch-message` contract.
 
-Bridge channel registrations are conditional: only installed bridges register channels, and the generated guidance reflects only those channels.
+Dispatch requires Agents API 0.26.0 or newer. Upgrade the site’s Agents API before deploying the connector-based transport templates. Dispatch requests require `connector`, `recipient`, and `message`; successful results identify the transport in `connector`. In CLI argv templates, `{connector}` expands to that identifier.
+
+Only installed bridges register CLI channels, and the generated guidance reflects only those registrations.
 
 ## Verification
 

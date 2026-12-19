@@ -10,7 +10,7 @@
  * and optional attachments. Authentication material
  * remains in the request and is never passed to the queue or diagnostics.
  *
- * The `wp-coding-agents-runtime` dispatch channel (`wp_agent_dispatch_message_handler`)
+ * The `wp-coding-agents-runtime` dispatch connector (`wp_agent_dispatch_message_handler`)
  * queues a message for a configured runtime ID as a `dispatch` inbound event.
  */
 
@@ -683,10 +683,10 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Http', false ) ) {
 	}
 }
 
-/** Dispatch transport: `wp-coding-agents-runtime` channel messages become durable `dispatch` events for a configured runtime. */
+/** Dispatch transport: `wp-coding-agents-runtime` connector messages become durable `dispatch` events for a configured runtime. */
 if ( ! class_exists( 'WpCodingAgents_Runtime_Dispatch', false ) ) {
 	class WpCodingAgents_Runtime_Dispatch {
-		private const CHANNEL = 'wp-coding-agents-runtime';
+		private const CONNECTOR = 'wp-coding-agents-runtime';
 
 		public static function register(): void {
 			add_filter( 'wp_agent_dispatch_message_handler', array( self::class, 'maybe_claim' ), 10, 2 );
@@ -695,7 +695,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Dispatch', false ) ) {
 		/** @param mixed $existing @param mixed $input @return mixed */
 		public static function maybe_claim( $existing, $input ) {
 			if ( null !== $existing && is_callable( $existing ) ) { return $existing; }
-			return is_array( $input ) && self::CHANNEL === ( $input['channel'] ?? null ) ? array( self::class, 'handle' ) : $existing;
+			return is_array( $input ) && self::CONNECTOR === ( $input['connector'] ?? null ) ? array( self::class, 'handle' ) : $existing;
 		}
 
 		/** @return array<string,mixed>|WP_Error */
@@ -716,7 +716,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Dispatch', false ) ) {
 			) );
 			if ( is_wp_error( $queued ) ) { return $queued; }
 			// The event is durable; a failed wake is repaired by the retry path, so it still counts as sent.
-			return array( 'sent' => true, 'channel' => self::CHANNEL, 'recipient' => $recipient, 'metadata' => array( 'event_id' => $queued['id'], 'duplicate' => ! $queued['new'] ) );
+			return array( 'sent' => true, 'connector' => self::CONNECTOR, 'recipient' => $recipient, 'metadata' => array( 'event_id' => $queued['id'], 'duplicate' => ! $queued['new'] ) );
 		}
 	}
 }
