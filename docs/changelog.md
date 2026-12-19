@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.35.32] - 2026-12-19
+
+### Changed
+- Update homeboy to 0.558.1
+  - run same-runner Lab gates in the verified agent-stage workspace
+  - keep run-plan envelopes parseable through runner result redaction
+
 ## [3.35.31] - 2026-12-19
 
 ### Changed
