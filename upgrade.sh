@@ -1199,6 +1199,12 @@ AGENTS_MD_EXIT_STATUS=0
 # not apply — and the restart hint must be withheld (#725).
 BRIDGE_RECONCILE_FAILED=false
 update_data_machine_plugins || PLUGIN_ONLY_EXIT_STATUS=$?
+if _run_filter_active agents-md; then
+  if ! remove_legacy_compose_agents_md_constant; then
+    warn "Could not remove the legacy AGENTS.md composition constant from wp-config.php"
+    AGENTS_MD_EXIT_STATUS=1
+  fi
+fi
 if [ "$PLUGINS_ONLY" != true ] && [ "$SKILLS_ONLY" != true ] && [ "${EXTERNAL_WORDPRESS:-false}" != true ]; then
   # The shared WordPress chat secret must exist before the bridge renders
   # reference its env file or inline its values (#779). No-op unless the

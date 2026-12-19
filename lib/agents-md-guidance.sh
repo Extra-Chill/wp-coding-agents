@@ -20,7 +20,6 @@
 #   agents_md_guidance_ensure_mu_plugin_file
 #   agents_md_guidance_agent_wp_cli_path
 #   agents_md_guidance_sync_wp_cli_transport
-#   agents_md_guidance_sync_convention_files_dir
 #   agents_md_guidance_sync_memory_file
 #   agents_md_guidance_register <section_id> <priority> <label> <description> <content>
 #   agents_md_guidance_unregister <section_id>
@@ -105,9 +104,9 @@ agents_md_guidance_verify_composed_provenance() {
   [ "$composed" = "$expected" ]
 }
 
-# Query Data Machine's actual runtime AGENTS.md gate. The supplied command is
-# the WP-CLI runner (for example, wp_cli or wp_run_as_site_owner). Return 0
-# for enabled, 1 for explicitly disabled, 2 when the gate is unavailable, and
+# Query Data Machine's runtime gate, enabled by AGENTS.md registration. The
+# supplied command is the WP-CLI runner (for example, wp_cli or wp_run_as_site_owner).
+# Return 0 for enabled, 1 for disabled, 2 when the gate is unavailable, and
 # 3 when WordPress cannot authoritatively answer.
 agents_md_guidance_composition_gate() {
   local state
@@ -329,60 +328,20 @@ agents_md_guidance_sync_wp_cli_transport() {
   log "  Registered AGENTS.md agent WP-CLI transport: $transport"
 }
 
-# Data Machine defaults to the private shared layer when the convention-files
-# directory is unset. Keep composing AGENTS.md at the WordPress root where
-# setup and upgrade expect it, without overriding an operator's directory.
-agents_md_guidance_sync_convention_files_dir() {
-  local file section_id="convention-files-dir" new_block tmp
-  file="$(agents_md_guidance_mu_plugin_path)" || return 1
-  agents_md_guidance_ensure_mu_plugin_file || return 1
-
-  if [ "${DRY_RUN:-false}" = true ]; then
-    echo -e "${BLUE}[dry-run]${NC} Would register the AGENTS.md convention files directory in $file"
-    return 0
-  fi
-
-  new_block=$(cat <<'PHP'
-// BEGIN agents-md-guidance:convention-files-dir
-add_filter(
-    'datamachine_convention_files_dir',
-    static function ( $dir ) {
-        return null === $dir ? ABSPATH : $dir;
-    },
-    10
-);
-// END agents-md-guidance:convention-files-dir
-PHP
-)
-  if _agents_md_guidance_block_matches "$file" "$section_id" "$new_block"; then
-    return 0
-  fi
-
-  tmp=$(mktemp "${file}.XXXXXX")
-  _agents_md_guidance_rewrite "$file" "$section_id" "$new_block" > "$tmp"
-  mv "$tmp" "$file"
-  service_file_normalize_perms "$file"
-  log "  Registered the AGENTS.md convention files directory in $file"
-}
-
-# Own the AGENTS.md memory file registration while preserving Data Machine's
-# opt-in for core and extension section registration.
+# Register AGENTS.md at the WordPress root without changing the convention
+# directory for other memory files. Registration opts in to composition.
 agents_md_guidance_sync_memory_file() {
   local file section_id="memory-file" new_block tmp
   file="$(agents_md_guidance_mu_plugin_path)" || return 1
   agents_md_guidance_ensure_mu_plugin_file || return 1
 
   if [ "${DRY_RUN:-false}" = true ]; then
-    echo -e "${BLUE}[dry-run]${NC} Would register the AGENTS.md memory file in $file"
+    echo -e "${BLUE}[dry-run]${NC} Would register the AGENTS.md memory file and remove any legacy convention directory block in $file"
     return 0
   fi
 
   new_block=$(cat <<'PHP'
 // BEGIN agents-md-guidance:memory-file
-if ( ! defined( 'DATAMACHINE_COMPOSE_AGENTS_MD' ) ) {
-    define( 'DATAMACHINE_COMPOSE_AGENTS_MD', true );
-}
-
 $wca_agents_md_registered = false;
 $wca_register_agents_md = static function () use ( &$wca_agents_md_registered ) {
     if ( ! class_exists( \DataMachine\Engine\AI\MemoryFileRegistry::class ) ) {
@@ -396,6 +355,7 @@ $wca_register_agents_md = static function () use ( &$wca_agents_md_registered ) 
             'layer'           => \DataMachine\Engine\AI\MemoryFileRegistry::LAYER_SHARED,
             'protected'       => true,
             'composable'      => true,
+            'convention_dir'  => ABSPATH,
             'convention_path' => 'AGENTS.md',
             'modes'           => array( \DataMachine\Engine\AI\MemoryFileRegistry::MODE_ALL ),
             'label'           => 'Agent Instructions',
@@ -416,13 +376,26 @@ add_action( 'init', static function () use ( $wca_register_agents_md, &$wca_agen
 // END agents-md-guidance:memory-file
 PHP
 )
+  # Remove the legacy global filter even if the memory file is already current.
+  if ! _agents_md_guidance_block_matches "$file" "convention-files-dir" ""; then
+    tmp=$(mktemp "${file}.XXXXXX") || return 1
+    if ! _agents_md_guidance_rewrite "$file" "convention-files-dir" "" > "$tmp" || ! mv "$tmp" "$file"; then
+      rm -f "$tmp"
+      return 1
+    fi
+    service_file_normalize_perms "$file"
+    log "  Removed the legacy convention files directory filter from $file"
+  fi
+
   if _agents_md_guidance_block_matches "$file" "$section_id" "$new_block"; then
     return 0
   fi
 
-  tmp=$(mktemp "${file}.XXXXXX")
-  _agents_md_guidance_rewrite "$file" "$section_id" "$new_block" > "$tmp"
-  mv "$tmp" "$file"
+  tmp=$(mktemp "${file}.XXXXXX") || return 1
+  if ! _agents_md_guidance_rewrite "$file" "$section_id" "$new_block" > "$tmp" || ! mv "$tmp" "$file"; then
+    rm -f "$tmp"
+    return 1
+  fi
   service_file_normalize_perms "$file"
   log "  Registered the AGENTS.md memory file in $file"
 }
@@ -660,7 +633,7 @@ file_path, section_id = sys.argv[1], sys.argv[2]
 new_block = os.environ.get("AGENTS_MD_GUIDANCE_NEW_BLOCK", "")
 begin_marker = f"// BEGIN agents-md-guidance:{section_id}"
 end_marker = f"// END agents-md-guidance:{section_id}"
-file_scope = section_id in {"wp-cli-transport", "convention-files-dir", "memory-file"}
+file_scope = section_id in {"wp-cli-transport", "memory-file"}
 
 with open(file_path, "r", encoding="utf-8") as fh:
     lines = fh.read().splitlines()

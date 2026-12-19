@@ -407,7 +407,7 @@
       "contracts": ["data-machine-code", "datamachine_code_homeboy_available", "wp datamachine-code *"],
       "current_owner": "wp-coding-agents",
       "current_consumers": ["setup.sh and upgrade.sh"],
-      "persistence": "Data Machine plugin checkout and composition constant",
+      "persistence": "Data Machine plugin and managed AGENTS.md registration",
       "target_owner": "wp-coding-agents",
       "disposition": "replace",
       "migration_issue": "#455, #526, #528",

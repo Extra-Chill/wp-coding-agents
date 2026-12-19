@@ -52,7 +52,7 @@ esac
 
 data_machine_phase="$(sed -n '/^upgrade_data_machine_plugins() {/,/^}/p' "$ROOT_DIR/lib/data-machine.sh")"
 case "$data_machine_phase" in
-  *set_compose_agents_md_constant*)
+  *remove_legacy_compose_agents_md_constant*)
     echo "FAIL: Data Machine plugin updates write non-plugin configuration" >&2
     exit 1
     ;;
@@ -105,7 +105,7 @@ plugin_update_execute() { local slug="$1"; shift; "$@"; }
 plugin_update_verify_installed_plugins() { :; }
 log() { LOG="${LOG:-}$*"$'\n'; }
 warn() { LOG="${LOG:-}$*"$'\n'; }
-set_compose_agents_md_constant() { printf 'configuration\n' >> "$TMP/reconciliation"; }
+remove_legacy_compose_agents_md_constant() { printf 'configuration\n' >> "$TMP/reconciliation"; }
 sync_carried_plugins() { printf 'carried\n' >> "$TMP/reconciliation"; }
 configure_homeboy_worktree_ownership() { printf 'homeboy\n' >> "$TMP/reconciliation"; }
 bridge_has_hook() { return 0; }

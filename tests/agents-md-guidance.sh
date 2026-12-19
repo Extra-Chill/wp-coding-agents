@@ -330,32 +330,25 @@ content = path.read_text().replace("\n}, 100 );\n", "\n} );\n")
 content += "\nadd_action( 'unrelated_action', static function () {}, 100 );\n"
 path.write_text(content)
 PY
-DRY_RUN=true agents_md_guidance_sync_convention_files_dir >/dev/null
-assert_eq "$(grep -Fc '// BEGIN agents-md-guidance:convention-files-dir' "$MU_FILE" || true)" 0 "dry run leaves convention files directory block absent"
+cat >> "$MU_FILE" <<'PHP'
+// BEGIN agents-md-guidance:convention-files-dir
+add_filter( 'datamachine_convention_files_dir', static fn( $dir ) => $dir ?? ABSPATH );
+// END agents-md-guidance:convention-files-dir
+// BEGIN agents-md-guidance:memory-file
+define( 'DATAMACHINE_COMPOSE_AGENTS_MD', true );
+// END agents-md-guidance:memory-file
+PHP
+HASH_BEFORE=$(file_hash "$MU_FILE")
 DRY_RUN=true agents_md_guidance_sync_memory_file >/dev/null
-assert_eq "$(grep -Fc '// BEGIN agents-md-guidance:memory-file' "$MU_FILE" || true)" 0 "dry run leaves memory file block absent"
+assert_eq "$(file_hash "$MU_FILE")" "$HASH_BEFORE" "dry run preserves the legacy blocks"
 guidance_sync_all
 assert_php_lint "$MU_FILE" "WordPress boundary guidance parses with php -l"
 assert_mode_0664 "$MU_FILE" "mu-plugin mode 0664 after boundary sync"
-assert_eq "$(grep -Fxc '// BEGIN agents-md-guidance:convention-files-dir' "$MU_FILE" || true)" 1 "convention files directory block begins once at file scope"
-assert_eq "$(grep -Fxc '// END agents-md-guidance:convention-files-dir' "$MU_FILE" || true)" 1 "convention files directory block ends once at file scope"
+assert_eq "$(grep -Ec 'convention-files-dir|datamachine_convention_files_dir' "$MU_FILE" || true)" 0 "sync removes the legacy global convention directory block"
+assert_eq "$(grep -Fc 'DATAMACHINE_COMPOSE_AGENTS_MD' "$MU_FILE" || true)" 0 "the mu-plugin no longer defines the composition constant"
 assert_eq "$(grep -Fxc '// BEGIN agents-md-guidance:memory-file' "$MU_FILE" || true)" 1 "memory file block begins once at file scope"
 assert_eq "$(grep -Fxc '// END agents-md-guidance:memory-file' "$MU_FILE" || true)" 1 "memory file block ends once at file scope"
 
-# Load the mu-plugin without firing datamachine_sections: Data Machine needs
-# the directory filter independently of section registration.
-RESULT=$(php -r '
-    define( "ABSPATH", "/path/to/site/" );
-    function add_action( $tag, $callback, $priority = 10 ) {}
-    function add_filter( $tag, $callback, $priority = 10 ) {
-        $GLOBALS["filters"][ $tag ][ $priority ][] = $callback;
-    }
-    require $argv[1];
-    $filter = $GLOBALS["filters"]["datamachine_convention_files_dir"][10][0] ?? null;
-    if ( ! is_callable( $filter ) ) { exit; }
-    echo json_encode( [ $filter( null ), $filter( "/operator/conventions/" ), $filter( "" ) ], JSON_UNESCAPED_SLASHES );
-' "$MU_FILE")
-assert_eq "$RESULT" '["/path/to/site/","/operator/conventions/",""]' "convention files directory filter defaults only null to ABSPATH"
 if grep -q "BEGIN agents-md-guidance:wp-cli-transport" "$MU_FILE"; then
   echo "  ok   WordPress CLI transport filter present"
 else
@@ -407,18 +400,10 @@ function fire_action( $tag ) {
     }
 }
 
-// Treat a duplicate define() warning as a failure, even if the value survives.
-set_error_handler( static function ( $severity, $message ) {
-    throw new ErrorException( $message, 0, $severity );
-} );
-
 $scenario = $argv[2];
-if ( 'gate-off' === $scenario ) {
-    define( 'DATAMACHINE_COMPOSE_AGENTS_MD', false );
-}
 require $argv[1];
-if ( 'immediate' === $scenario ) {
-    // The API loaded before Data Machine, so its default is registered directly.
+if ( 'early' === $scenario ) {
+    // The API action fired before the Data Machine registry was available.
     fire_action( 'agents_api_loaded' );
 }
 
@@ -436,30 +421,20 @@ class StubMemoryFileRegistry {
 }
 // Expose the class only once Data Machine would be loaded.
 class_alias( StubMemoryFileRegistry::class, MemoryFileRegistry::class );
-$register_default = static function () {
-    if ( defined( 'DATAMACHINE_COMPOSE_AGENTS_MD' ) && DATAMACHINE_COMPOSE_AGENTS_MD ) {
-        MemoryFileRegistry::register( 'AGENTS.md', 5, array( 'label' => 'Data Machine default' ) );
-    }
-};
-if ( 'immediate' === $scenario ) {
-    $register_default();
-} else {
-    add_action( 'agents_api_loaded', $register_default );
+if ( 'deferred' === $scenario ) {
     fire_action( 'agents_api_loaded' );
 }
 $before_init = MemoryFileRegistry::$managed_calls;
 fire_action( 'init' );
 echo json_encode( array(
-    defined( 'DATAMACHINE_COMPOSE_AGENTS_MD' ) ? DATAMACHINE_COMPOSE_AGENTS_MD : null,
     $before_init,
     MemoryFileRegistry::$managed_calls,
     MemoryFileRegistry::$files,
-) );
+), JSON_UNESCAPED_SLASHES );
 PHP
-EXPECTED_FILES='{"AGENTS.md":[5,{"layer":"stub-shared","protected":true,"composable":true,"convention_path":"AGENTS.md","modes":["stub-all"],"label":"Agent Instructions","description":"Composed by wp-coding-agents from registered AGENTS.md sections."}]}'
-assert_eq "$(php "$TMP/memory-file.php" "$MU_FILE" deferred)" "[true,1,1,$EXPECTED_FILES]" "memory file defines the absent constant and registers after deferred defaults"
-assert_eq "$(php "$TMP/memory-file.php" "$MU_FILE" immediate)" "[true,0,1,$EXPECTED_FILES]" "init registers the memory file after immediate defaults"
-assert_eq "$(php "$TMP/memory-file.php" "$MU_FILE" gate-off)" "[false,1,1,$EXPECTED_FILES]" "memory file registration bypasses Data Machine's gate without overriding the constant"
+EXPECTED_FILES='{"AGENTS.md":[5,{"layer":"stub-shared","protected":true,"composable":true,"convention_dir":"/path/to/site/","convention_path":"AGENTS.md","modes":["stub-all"],"label":"Agent Instructions","description":"Composed by wp-coding-agents from registered AGENTS.md sections."}]}'
+assert_eq "$(php "$TMP/memory-file.php" "$MU_FILE" deferred)" "[1,1,$EXPECTED_FILES]" "agents_api_loaded registers the memory file with ABSPATH as its convention directory"
+assert_eq "$(php "$TMP/memory-file.php" "$MU_FILE" early)" "[0,1,$EXPECTED_FILES]" "init registers with ABSPATH when the API action fires too early"
 
 echo "==> generated Studio commands use the selected transport non-interactively"
 mkdir -p "$TMP/bin"
