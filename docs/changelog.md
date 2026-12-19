@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.35.36] - 2026-12-19
+
+### Changed
+- Register AGENTS.md from the managed guidance mu-plugin
+
 ## [3.35.35] - 2026-12-19
 
 ### Fixed
