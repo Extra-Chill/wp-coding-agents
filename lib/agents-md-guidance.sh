@@ -20,6 +20,7 @@
 #   agents_md_guidance_ensure_mu_plugin_file
 #   agents_md_guidance_agent_wp_cli_path
 #   agents_md_guidance_sync_wp_cli_transport
+#   agents_md_guidance_sync_convention_files_dir
 #   agents_md_guidance_register <section_id> <priority> <label> <description> <content>
 #   agents_md_guidance_unregister <section_id>
 #
@@ -327,6 +328,42 @@ agents_md_guidance_sync_wp_cli_transport() {
   log "  Registered AGENTS.md agent WP-CLI transport: $transport"
 }
 
+# Data Machine defaults to the private shared layer when the convention-files
+# directory is unset. Keep composing AGENTS.md at the WordPress root where
+# setup and upgrade expect it, without overriding an operator's directory.
+agents_md_guidance_sync_convention_files_dir() {
+  local file section_id="convention-files-dir" new_block tmp
+  file="$(agents_md_guidance_mu_plugin_path)" || return 1
+  agents_md_guidance_ensure_mu_plugin_file || return 1
+
+  if [ "${DRY_RUN:-false}" = true ]; then
+    echo -e "${BLUE}[dry-run]${NC} Would register the AGENTS.md convention files directory in $file"
+    return 0
+  fi
+
+  new_block=$(cat <<'PHP'
+// BEGIN agents-md-guidance:convention-files-dir
+add_filter(
+    'datamachine_convention_files_dir',
+    static function ( $dir ) {
+        return null === $dir ? ABSPATH : $dir;
+    },
+    10
+);
+// END agents-md-guidance:convention-files-dir
+PHP
+)
+  if _agents_md_guidance_block_matches "$file" "$section_id" "$new_block"; then
+    return 0
+  fi
+
+  tmp=$(mktemp "${file}.XXXXXX")
+  _agents_md_guidance_rewrite "$file" "$section_id" "$new_block" > "$tmp"
+  mv "$tmp" "$file"
+  service_file_normalize_perms "$file"
+  log "  Registered the AGENTS.md convention files directory in $file"
+}
+
 # Strip trailing slashes from a filesystem path, keeping a bare "/".
 _agents_md_guidance_trim_path() {
   local path="$1"
@@ -560,6 +597,7 @@ file_path, section_id = sys.argv[1], sys.argv[2]
 new_block = os.environ.get("AGENTS_MD_GUIDANCE_NEW_BLOCK", "")
 begin_marker = f"// BEGIN agents-md-guidance:{section_id}"
 end_marker = f"// END agents-md-guidance:{section_id}"
+file_scope = section_id in {"wp-cli-transport", "convention-files-dir"}
 
 with open(file_path, "r", encoding="utf-8") as fh:
     lines = fh.read().splitlines()
@@ -571,7 +609,7 @@ out = []
 for line in lines:
     if line.strip() == begin_marker:
         skipping = True
-        if new_block and section_id != "wp-cli-transport":
+        if new_block and not file_scope:
             out.extend(new_block.splitlines())
             inserted = True
         continue
@@ -581,13 +619,13 @@ for line in lines:
             skipping = False
         continue
 
-    if not inserted and section_id == "wp-cli-transport" and line.startswith("add_action( 'datamachine_sections'"):
+    if not inserted and file_scope and line.startswith("add_action( 'datamachine_sections'"):
         if new_block:
             out.extend(new_block.splitlines())
             out.append("")
             inserted = True
 
-    if not inserted and line == "    // END agents-md-guidance-sections":
+    if not inserted and not file_scope and line == "    // END agents-md-guidance-sections":
         if new_block:
             out.extend(new_block.splitlines())
             inserted = True
