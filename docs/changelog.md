@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.34] - 2026-12-19
+
+### Changed
+- Update homeboy to 0.558.3
+  - never orphan a task Cook admission whose launcher dies before recording it
+
 ## [3.35.33] - 2026-12-19
 
 ### Changed
