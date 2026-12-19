@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.35.35] - 2026-12-19
+
+### Fixed
+- fail closed on runtime chat permissions
+
 ## [3.35.34] - 2026-12-19
 
 ### Changed
