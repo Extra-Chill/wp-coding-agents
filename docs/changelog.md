@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.35.31] - 2026-12-19
+
+### Changed
+- Keep Data Machine AGENTS.md composition at the WordPress root
+
 ## [3.35.30] - 2026-12-19
 
 ### Changed
