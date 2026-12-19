@@ -175,16 +175,17 @@ $assert( 'new filter channel is present', isset( $channels['new-filter'] ) );
 $assert( 'new registry wins collisions', isset( $channels['collision']['args'][0] ) && 'new' === $channels['collision']['args'][0] );
 
 $substituted = WpCodingAgents_Cli_Channel_Registry::substitute_tokens(
-	array( '--to', '{recipient}', '--msg', '{message}', '--conv', '{conversation_id}', '--ch', '{channel}' ),
+	array( '--to', '{recipient}', '--msg', '{message}', '--conv', '{conversation_id}', '--connector', '{connector}' ),
 	array(
 		'recipient'       => 'user-123',
 		'message'         => 'hello $(rm -rf /)',
 		'conversation_id' => 'conv-abc',
-		'channel'         => 'fixture-channel',
+		'connector'       => 'fixture-connector',
 	)
 );
 $assert( 'message token substituted verbatim', 'hello $(rm -rf /)' === $substituted[3] );
 $assert( 'conversation token substituted', 'conv-abc' === $substituted[5] );
+$assert( 'connector token substituted', 'fixture-connector' === $substituted[7] );
 
 $redaction_fixture = implode(
 	"\n",
@@ -346,19 +347,19 @@ $wp_coding_agents_test_options = array(
 	),
 );
 
-$assert( 'undeclared host declines process-backed channel', null === WpCodingAgents_Cli_Channel_Transport::maybe_claim( null, array( 'channel' => 'sync-true' ) ) );
+$assert( 'undeclared host declines process-backed connector', null === WpCodingAgents_Cli_Channel_Transport::maybe_claim( null, array( 'connector' => 'sync-true' ) ) );
 add_filter( 'wp_coding_agents_host_can_execute_processes', static fn( bool $available ): bool => false );
-$assert( 'unavailable host declines process-backed channel', null === WpCodingAgents_Cli_Channel_Transport::maybe_claim( null, array( 'channel' => 'sync-true' ) ) );
+$assert( 'unavailable host declines process-backed connector', null === WpCodingAgents_Cli_Channel_Transport::maybe_claim( null, array( 'connector' => 'sync-true' ) ) );
 $wp_coding_agents_test_filters['wp_coding_agents_host_can_execute_processes'] = array();
 require_once __DIR__ . '/../carried-plugins/wp-coding-agents-integration/wp-coding-agents-integration.php';
 
 $installed_host_can_execute = \WpCodingAgents\Integration\HostCapabilities::can_execute_processes();
-$claim_known = WpCodingAgents_Cli_Channel_Transport::maybe_claim( null, array( 'channel' => 'sync-true' ) );
+$claim_known = WpCodingAgents_Cli_Channel_Transport::maybe_claim( null, array( 'connector' => 'sync-true' ) );
 $assert( 'installed host claim reflects executable capability', $installed_host_can_execute === is_callable( $claim_known ) );
 $assert( 'installed provider rechecks an explicit capable declaration', $installed_host_can_execute === apply_filters( 'wp_coding_agents_host_can_execute_processes', true ) );
 add_filter( 'wp_coding_agents_host_can_execute_processes', static fn( bool $available ): bool => false, 20 );
 $assert( 'later denial overrides an explicit capable declaration', false === apply_filters( 'wp_coding_agents_host_can_execute_processes', true ) );
-$assert( 'later integration-owned denial overrides installed provider', null === WpCodingAgents_Cli_Channel_Transport::maybe_claim( null, array( 'channel' => 'sync-true' ) ) );
+$assert( 'later integration-owned denial overrides installed provider', null === WpCodingAgents_Cli_Channel_Transport::maybe_claim( null, array( 'connector' => 'sync-true' ) ) );
 $wp_coding_agents_test_filters['wp_coding_agents_host_can_execute_processes'][20] = array();
 $portable_argv = Closure::bind(
 	static function (): array {
@@ -368,56 +369,58 @@ $portable_argv = Closure::bind(
 	WpCodingAgents_Cli_Channel_Transport::class
 )();
 $assert( 'portable setsid invocation keeps the child command first', array( '/fixture/setsid', '/bin/true', '--child-option' ) === $portable_argv );
+$missing = WpCodingAgents_Cli_Channel_Transport::execute( array( 'recipient' => 'r', 'message' => 'm' ) );
+$assert( 'execute requires a connector identifier', $missing instanceof WP_Error && 'agents/dispatch-message input is missing a connector identifier.' === $missing->get_error_message() );
 if ( ! $installed_host_can_execute ) {
 	echo "  [SKIP] installed host cannot meet the session-safe process contract\n";
 	exit( 0 );
 }
 
-$assert( 'claims registered channel', is_callable( $claim_known ) );
-$assert( 'declines unknown channel', null === WpCodingAgents_Cli_Channel_Transport::maybe_claim( null, array( 'channel' => 'unknown' ) ) );
+$assert( 'claims registered connector', is_callable( $claim_known ) );
+$assert( 'declines unknown connector', null === WpCodingAgents_Cli_Channel_Transport::maybe_claim( null, array( 'connector' => 'unknown' ) ) );
 $prior = static fn() => null;
-$assert( 'preserves prior handler', $prior === WpCodingAgents_Cli_Channel_Transport::maybe_claim( $prior, array( 'channel' => 'sync-true' ) ) );
+$assert( 'preserves prior handler', $prior === WpCodingAgents_Cli_Channel_Transport::maybe_claim( $prior, array( 'connector' => 'sync-true' ) ) );
 
 $ok = WpCodingAgents_Cli_Channel_Transport::execute(
 	array(
-		'channel'   => 'sync-echo',
+		'connector' => 'sync-echo',
 		'recipient' => 'user-1',
 		'message'   => 'hi-there',
 	)
 );
-$assert( 'sync success returns array', is_array( $ok ) && ! ( $ok instanceof WP_Error ) );
+$assert( 'sync success returns connector', is_array( $ok ) && 'sync-echo' === ( $ok['connector'] ?? null ) && ! array_key_exists( 'channel', $ok ) );
 if ( is_array( $ok ) ) {
 	$assert( 'sync success omits child output', ! isset( $ok['metadata']['stdout'] ) && ! isset( $ok['metadata']['stderr'] ) );
 }
 
-$assert( 'sync true succeeds', is_array( WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'sync-true', 'recipient' => 'r', 'message' => 'm' ) ) ) );
-$assert( 'successful completion is idempotent', is_array( WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'sync-true', 'recipient' => 'r', 'message' => 'm' ) ) ) );
-$fail = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'sync-false', 'recipient' => 'r', 'message' => 'm' ) );
+$assert( 'sync true succeeds', is_array( WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'sync-true', 'recipient' => 'r', 'message' => 'm' ) ) ) );
+$assert( 'successful completion is idempotent', is_array( WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'sync-true', 'recipient' => 'r', 'message' => 'm' ) ) ) );
+$fail = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'sync-false', 'recipient' => 'r', 'message' => 'm' ) );
 $assert( 'nonzero exit returns WP_Error', $fail instanceof WP_Error && 'wp_coding_agents_cli_dispatch_nonzero_exit' === $fail->get_error_code() );
-$startup_fail = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'startup-fail', 'recipient' => 'r', 'message' => 'm' ) );
+$startup_fail = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'startup-fail', 'recipient' => 'r', 'message' => 'm' ) );
 $startup_data = $startup_fail instanceof WP_Error ? (array) $startup_fail->get_error_data() : array();
 $assert( 'startup failure returns WP_Error', $startup_fail instanceof WP_Error && 'wp_coding_agents_cli_dispatch_nonzero_exit' === $startup_fail->get_error_code() );
 $assert( 'startup failure preserves stderr diagnostics', isset( $startup_data['stderr'] ) && '' !== $startup_data['stderr'] );
-$long_running = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'long-running-success', 'recipient' => 'r', 'message' => 'm' ) );
+$long_running = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'long-running-success', 'recipient' => 'r', 'message' => 'm' ) );
 $assert( 'long-running child succeeds within timeout', is_array( $long_running ) && 'synchronous-session-isolated' === ( $long_running['metadata']['mode'] ?? null ) );
 $timeout_started = microtime( true );
-$timed = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'sync-sleep', 'recipient' => 'r', 'message' => 'm' ) );
+$timed = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'sync-sleep', 'recipient' => 'r', 'message' => 'm' ) );
 $assert( 'timeout returns WP_Error', $timed instanceof WP_Error && 'wp_coding_agents_cli_dispatch_timeout' === $timed->get_error_code() );
 $assert( 'timeout return is bounded', microtime( true ) - $timeout_started < 3 );
-$timed_secret = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'timeout-secret', 'recipient' => 'r', 'message' => 'm' ) );
+$timed_secret = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'timeout-secret', 'recipient' => 'r', 'message' => 'm' ) );
 $timed_data   = $timed_secret instanceof WP_Error ? (array) $timed_secret->get_error_data() : array();
 $assert( 'timeout structured stderr is redacted', isset( $timed_data['stderr'] ) && ! str_contains( (string) $timed_data['stderr'], 'timeout-secret' ) && str_contains( (string) $timed_data['stderr'], '[redacted]' ) );
-$unknown = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'unknown', 'recipient' => 'r', 'message' => 'm' ) );
+$unknown = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'unknown', 'recipient' => 'r', 'message' => 'm' ) );
 $assert( 'execute unknown returns WP_Error', $unknown instanceof WP_Error );
 
-$detached = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'detached-true', 'recipient' => 'r', 'message' => 'm' ) );
+$detached = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'detached-true', 'recipient' => 'r', 'message' => 'm' ) );
 $assert( 'legacy detach config runs synchronously', is_array( $detached ) && 'synchronous-session-isolated' === ( $detached['metadata']['mode'] ?? null ) );
 
 // Regression: a legacy detach key must not bypass exit acknowledgement.
-$detached_fail = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'detached-false', 'recipient' => 'r', 'message' => 'm' ) );
+$detached_fail = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'detached-false', 'recipient' => 'r', 'message' => 'm' ) );
 $assert( 'legacy detach early exit returns WP_Error', $detached_fail instanceof WP_Error && 'wp_coding_agents_cli_dispatch_nonzero_exit' === $detached_fail->get_error_code() );
 
-$detached_secret = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'detached-secret', 'recipient' => 'r', 'message' => 'm' ) );
+$detached_secret = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'detached-secret', 'recipient' => 'r', 'message' => 'm' ) );
 $detached_data   = $detached_secret instanceof WP_Error ? (array) $detached_secret->get_error_data() : array();
 $assert( 'legacy detach error message omits child output', $detached_secret instanceof WP_Error && ! str_contains( $detached_secret->get_error_message(), 'detached-secret-token' ) );
 $assert( 'legacy detach structured stderr is redacted', isset( $detached_data['stderr'] ) && ! str_contains( (string) $detached_data['stderr'], 'detached-secret-token' ) && str_contains( (string) $detached_data['stderr'], '[redacted]' ) );
@@ -425,7 +428,7 @@ $assert( 'legacy detach structured stderr is redacted', isset( $detached_data['s
 if ( false === $tree_pid_file || ! function_exists( 'posix_kill' ) ) {
 	$assert( 'process-tree cleanup prerequisites available', false );
 } else {
-	$tree_timeout = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'tree-timeout', 'recipient' => 'r', 'message' => 'm' ) );
+	$tree_timeout = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'tree-timeout', 'recipient' => 'r', 'message' => 'm' ) );
 	$assert( 'process-tree fixture times out', $tree_timeout instanceof WP_Error && 'wp_coding_agents_cli_dispatch_timeout' === $tree_timeout->get_error_code() );
 	$tree_pid = is_file( $tree_pid_file ) ? (int) file_get_contents( $tree_pid_file ) : 0;
 	$tree_running = $tree_pid > 0;
@@ -441,24 +444,24 @@ if ( false === $tree_pid_file || ! function_exists( 'posix_kill' ) ) {
 	@unlink( $tree_pid_file );
 }
 
-$diagnostic_fail = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'diagnostics-fail', 'recipient' => 'r', 'message' => 'm' ) );
+$diagnostic_fail = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'diagnostics-fail', 'recipient' => 'r', 'message' => 'm' ) );
 $diagnostic_data = $diagnostic_fail instanceof WP_Error ? (array) $diagnostic_fail->get_error_data() : array();
 $assert( 'sync structured stdout is redacted', isset( $diagnostic_data['stdout'] ) && ! str_contains( (string) $diagnostic_data['stdout'], 'stdout-secret' ) && str_contains( (string) $diagnostic_data['stdout'], 'safe stdout' ) );
 $assert( 'sync structured stderr is redacted', isset( $diagnostic_data['stderr'] ) && ! str_contains( (string) $diagnostic_data['stderr'], 'stderr-secret' ) && str_contains( (string) $diagnostic_data['stderr'], 'safe stderr' ) );
 
-$configured_fail = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'configured-secret-fail', 'recipient' => 'r', 'message' => 'm' ) );
+$configured_fail = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'configured-secret-fail', 'recipient' => 'r', 'message' => 'm' ) );
 $configured_data = $configured_fail instanceof WP_Error ? (array) $configured_fail->get_error_data() : array();
 $assert( 'configured value is redacted at error boundary', isset( $configured_data['stderr'] ) && ! str_contains( (string) $configured_data['stderr'], $known_env_secret ) );
 
-$truncation_fail = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'truncation-order-fail', 'recipient' => 'r', 'message' => 'm' ) );
+$truncation_fail = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'truncation-order-fail', 'recipient' => 'r', 'message' => 'm' ) );
 $truncation_data = $truncation_fail instanceof WP_Error ? (array) $truncation_fail->get_error_data() : array();
 $assert( 'redaction occurs before truncation', isset( $truncation_data['stderr'] ) && ! str_contains( (string) $truncation_data['stderr'], str_repeat( 'z', 20 ) ) && ! str_contains( (string) $truncation_data['stderr'], '[...truncated]' ) );
 
 putenv( 'WP_CODING_AGENTS_PARENT_ENV=parent-ok' );
-$inherited = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'inherit-env', 'recipient' => 'r', 'message' => 'm' ) );
+$inherited = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'inherit-env', 'recipient' => 'r', 'message' => 'm' ) );
 $assert( 'empty channel env inherits parent env', is_array( $inherited ) );
 
-$configured = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'configured-env', 'recipient' => 'r', 'message' => 'm' ) );
+$configured = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'configured-env', 'recipient' => 'r', 'message' => 'm' ) );
 $assert( 'configured channel env keeps parent and adds configured env', is_array( $configured ) );
 
 // #228 regression: when the caller's HOME is unwritable (PHP-FPM/WP-cron as
@@ -469,12 +472,12 @@ $poisoned_home = sys_get_temp_dir() . '/wpca-unwritable-home-' . getmypid();
 $prev_home     = getenv( 'HOME' );
 // A non-existent directory is, by definition, not a writable HOME.
 putenv( 'HOME=' . $poisoned_home );
-$guarded = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'guard-home', 'recipient' => 'r', 'message' => 'm' ) );
+$guarded = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'guard-home', 'recipient' => 'r', 'message' => 'm' ) );
 $assert( 'unwritable HOME is dropped while other parent env is inherited', is_array( $guarded ) );
 
 // #228: a channel that pins a writable HOME keeps it even when the inherited
 // HOME is poisoned — this is the kimaki installer's fix path.
-$pinned = WpCodingAgents_Cli_Channel_Transport::execute( array( 'channel' => 'pinned-home', 'recipient' => 'r', 'message' => 'm' ) );
+$pinned = WpCodingAgents_Cli_Channel_Transport::execute( array( 'connector' => 'pinned-home', 'recipient' => 'r', 'message' => 'm' ) );
 $assert( 'pinned writable HOME wins over poisoned inherited HOME', is_array( $pinned ) );
 // Restore HOME so any later code/tests see the original value.
 if ( false === $prev_home ) {

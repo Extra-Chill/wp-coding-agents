@@ -1951,10 +1951,10 @@ _roadie_cli_channel_lock_port() {
   esac
 }
 
-# Register `roadie send` with the wp-coding-agents CLI transport so that
-# `agents/dispatch-message` can deliver to a Discord channel. The transport
-# runs as the web user, which cannot open the Roadie data dir; Roadie then
-# posts to the running bot with the send token instead.
+# Register `roadie send` so `agents/dispatch-message` can select the Roadie
+# connector. The Discord channel is the recipient, not the connector. The
+# transport runs as the web user, which cannot open the Roadie data dir;
+# Roadie posts to the running bot with the send token instead.
 _roadie_register_cli_channel() {
   local env_json
   env_json=$(python3 - "$(_roadie_send_token_file)" "${ROADIE_DATA_DIR:-}" "$(_roadie_cli_channel_lock_port)" <<'PY'

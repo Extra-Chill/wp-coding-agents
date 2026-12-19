@@ -94,8 +94,8 @@ final class Onboarding {
 						if ( \DataMachine\Core\Agents\ChatIdentityLinks::resolve_user_id( $platform, $link['actor_id'] ) !== $user_id ) {
 							continue;
 						}
-						$input = array( 'channel' => $target['cli_channel'], 'recipient' => (string) $target['recipient'] );
-						$config = \WpCodingAgents_Cli_Channel_Registry::lookup( $input['channel'] );
+						$input = array( 'connector' => $target['cli_channel'], 'recipient' => (string) $target['recipient'] );
+						$config = \WpCodingAgents_Cli_Channel_Registry::lookup( $input['connector'] );
 						// A bridge must explicitly implement safe personal-thread dispatch.
 						$config = apply_filters( 'wp_coding_agents_onboarding_cli_config', null, $config, $target, $link, $grant->role, $slug, $user_id );
 						if ( ! is_array( $config ) ) {
@@ -145,7 +145,7 @@ final class Onboarding {
 		$probe['args'] = array( 'send', '--help' );
 		$probe['timeout'] = 5;
 		$probe['capture_output'] = true;
-		$help = \WpCodingAgents_Cli_Channel_Transport::execute_config( $probe, array( 'channel' => $target['cli_channel'] ) );
+		$help = \WpCodingAgents_Cli_Channel_Transport::execute_config( $probe, array( 'connector' => $target['cli_channel'] ) );
 		$welcome = ! \is_wp_error( $help ) && preg_match( '/(?:^|\\s)--welcome-person(?:[\\s,]|$)/m', $help['metadata']['stdout'] ?? '' );
 		$config['args'] = array( 'send', '--channel', (string) $target['recipient'], '--user', $link['actor_id'], '--name', 'Welcome 👋', '--prompt', $prompt );
 		if ( $welcome ) {
