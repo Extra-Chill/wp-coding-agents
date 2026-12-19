@@ -5,13 +5,10 @@
  * Asserts the deliverable contract: a configured agent's chat turn enqueues
  * exactly one durable inbound event and returns a pending run, an unconfigured
  * agent is untouched, the WP-session-to-runtime-conversation mapping persists
- * and fails closed when missing, and claim/ack scoping by runtime_id holds.
+ * and fails closed when missing, turns require explicit ability permission,
+ * and claim/ack scoping by runtime_id holds.
  */
 declare( strict_types=1 );
-
-namespace AgentsAPI\AI\Channels {
-	function agents_chat_permission( array $input ): bool { return (bool) $GLOBALS['chat_permission']; }
-}
 
 namespace AgentsAPI\Core\Workspace {
 	class WP_Agent_Workspace_Scope {
@@ -99,7 +96,11 @@ function wp_json_encode( mixed $value ): string|false { return json_encode( $val
 function current_time( string $type, bool $gmt = false ): string { return gmdate( 'Y-m-d H:i:s' ); }
 function wp_generate_uuid4(): string { static $n = 0; return 'uuid-' . ++$n; }
 function rest_ensure_response( mixed $value ): mixed { return $value; }
-$options = array(); $filters = array(); $actions = array(); $scheduled = array(); $current_user_id = 7; $chat_permission = true;
+$options = array(); $filters = array(); $actions = array(); $scheduled = array(); $current_user_id = 7; $chat_permission = true; $chat_ability_registered = true;
+class FakeChatAbility {
+	public function check_permissions( mixed $input = null ): mixed { return $GLOBALS['chat_permission']; }
+}
+function wp_get_ability( string $name ): ?FakeChatAbility { return 'agents/chat' === $name && $GLOBALS['chat_ability_registered'] ? new FakeChatAbility() : null; }
 function get_option( string $key, mixed $default = false ): mixed { global $options; return $options[ $key ] ?? $default; }
 function update_option( string $key, mixed $value, mixed $autoload = null ): bool { global $options; $options[ $key ] = $value; return true; }
 function dbDelta( string $sql ): void {}
@@ -196,10 +197,18 @@ $assert( 'a session mapped to a different runtime fails closed', is_wp_error( $f
 $current_user_id = 0;
 $anonymous = call_user_func( $handler, array_merge( $turn, array( 'run_id' => 'run_0005' ) ) );
 $assert( 'an anonymous caller fails closed without queueing', is_wp_error( $anonymous ) && 'wp_coding_agents_runtime_chat_forbidden' === $anonymous->get_error_code() && 2 === count( $wpdb->rows ) );
-$current_user_id = 7; $chat_permission = false;
-$denied = call_user_func( $handler, array_merge( $turn, array( 'run_id' => 'run_0006' ) ) );
-$assert( 'the agents-api permission gate is re-validated as the authenticated user', is_wp_error( $denied ) && 'wp_coding_agents_runtime_chat_forbidden' === $denied->get_error_code() && 2 === count( $wpdb->rows ) );
-$chat_permission = true;
+$current_user_id = 7;
+// Reuse the existing run to check permission without adding another event.
+foreach ( array(
+	'an unregistered chat ability denies the turn' => array( false, true, false ),
+	'a false chat ability permission denies the turn' => array( true, false, false ),
+	'a true chat ability permission allows the turn' => array( true, true, true ),
+) as $name => [ $chat_ability_registered, $chat_permission, $allowed ] ) {
+	$checked = call_user_func( $handler, array_merge( $turn, array( 'session_id' => $session_id ) ) );
+	$assert( $name, 2 === count( $wpdb->rows ) && ( $allowed
+		? is_array( $checked ) && 'pending' === $checked['status'] && true === $checked['metadata']['wp_coding_agents']['duplicate']
+		: is_wp_error( $checked ) && 'wp_coding_agents_runtime_chat_forbidden' === $checked->get_error_code() && 403 === $checked->data['status'] ) );
+}
 $missing_run = call_user_func( $handler, array( 'agent' => 'site-agent', 'message' => 'hello' ) );
 $assert( 'a turn without a dispatcher-assigned run_id fails closed', is_wp_error( $missing_run ) && 2 === count( $wpdb->rows ) );
 

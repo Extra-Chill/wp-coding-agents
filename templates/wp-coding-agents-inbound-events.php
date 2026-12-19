@@ -532,16 +532,21 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 		}
 
 		/**
-		 * Validate the turn as the authenticated WordPress user, fail closed otherwise.
+		 * Require an authenticated WordPress user and, for chat turns, explicit permission from the agents/chat ability.
 		 *
-		 * @param array<mixed>|null $chat_input Canonical chat input to re-check through the agents-api gate, when present.
+		 * Fail closed when the Abilities API or ability is unavailable, or the permission check does not return true.
+		 *
+		 * @param array<mixed>|null $chat_input Canonical chat input to pass to the ability's permission check, when present.
 		 * @return int|WP_Error
 		 */
 		private static function authenticated_actor( ?array $chat_input ) {
 			$user_id = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
 			if ( $user_id <= 0 ) { return new WP_Error( 'wp_coding_agents_runtime_chat_forbidden', 'Runtime-backed chat requires an authenticated WordPress user.', array( 'status' => 403 ) ); }
-			if ( null !== $chat_input && function_exists( 'AgentsAPI\\AI\\Channels\\agents_chat_permission' ) && true !== \AgentsAPI\AI\Channels\agents_chat_permission( $chat_input ) ) {
-				return new WP_Error( 'wp_coding_agents_runtime_chat_forbidden', 'The authenticated WordPress user may not chat with this agent.', array( 'status' => 403 ) );
+			if ( null !== $chat_input ) {
+				$ability = function_exists( 'wp_get_ability' ) ? wp_get_ability( 'agents/chat' ) : null;
+				if ( null === $ability || true !== $ability->check_permissions( $chat_input ) ) {
+					return new WP_Error( 'wp_coding_agents_runtime_chat_forbidden', 'The authenticated WordPress user may not chat with this agent.', array( 'status' => 403 ) );
+				}
 			}
 			return $user_id;
 		}
