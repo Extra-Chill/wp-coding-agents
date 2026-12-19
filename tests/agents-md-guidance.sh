@@ -456,7 +456,7 @@ echo json_encode( array(
     MemoryFileRegistry::$files,
 ) );
 PHP
-EXPECTED_FILES='{"AGENTS.md":[5,{"layer":"stub-shared","protected":true,"composable":true,"convention_path":"AGENTS.md","modes":["stub-all"],"label":"Agent Instructions","description":"Composed by wp-coding-agents from registered sections. Regenerate via: wp datamachine memory compose AGENTS.md"}]}'
+EXPECTED_FILES='{"AGENTS.md":[5,{"layer":"stub-shared","protected":true,"composable":true,"convention_path":"AGENTS.md","modes":["stub-all"],"label":"Agent Instructions","description":"Composed by wp-coding-agents from registered AGENTS.md sections."}]}'
 assert_eq "$(php "$TMP/memory-file.php" "$MU_FILE" deferred)" "[true,1,1,$EXPECTED_FILES]" "memory file defines the absent constant and registers after deferred defaults"
 assert_eq "$(php "$TMP/memory-file.php" "$MU_FILE" immediate)" "[true,0,1,$EXPECTED_FILES]" "init registers the memory file after immediate defaults"
 assert_eq "$(php "$TMP/memory-file.php" "$MU_FILE" gate-off)" "[false,1,1,$EXPECTED_FILES]" "memory file registration bypasses Data Machine's gate without overriding the constant"

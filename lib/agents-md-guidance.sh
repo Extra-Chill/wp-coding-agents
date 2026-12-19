@@ -399,7 +399,7 @@ $wca_register_agents_md = static function () use ( &$wca_agents_md_registered ) 
             'convention_path' => 'AGENTS.md',
             'modes'           => array( \DataMachine\Engine\AI\MemoryFileRegistry::MODE_ALL ),
             'label'           => 'Agent Instructions',
-            'description'     => 'Composed by wp-coding-agents from registered sections. Regenerate via: wp datamachine memory compose AGENTS.md',
+            'description'     => 'Composed by wp-coding-agents from registered AGENTS.md sections.',
         )
     );
     $wca_agents_md_registered = true;
