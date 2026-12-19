@@ -330,8 +330,28 @@ content = path.read_text().replace("\n}, 100 );\n", "\n} );\n")
 content += "\nadd_action( 'unrelated_action', static function () {}, 100 );\n"
 path.write_text(content)
 PY
+DRY_RUN=true agents_md_guidance_sync_convention_files_dir >/dev/null
+assert_eq "$(grep -Fc '// BEGIN agents-md-guidance:convention-files-dir' "$MU_FILE" || true)" 0 "dry run leaves convention files directory block absent"
 guidance_sync_all
 assert_php_lint "$MU_FILE" "WordPress boundary guidance parses with php -l"
+assert_mode_0664 "$MU_FILE" "mu-plugin mode 0664 after boundary sync"
+assert_eq "$(grep -Fxc '// BEGIN agents-md-guidance:convention-files-dir' "$MU_FILE" || true)" 1 "convention files directory block begins once at file scope"
+assert_eq "$(grep -Fxc '// END agents-md-guidance:convention-files-dir' "$MU_FILE" || true)" 1 "convention files directory block ends once at file scope"
+
+# Load the mu-plugin without firing datamachine_sections: Data Machine needs
+# the directory filter independently of section registration.
+RESULT=$(php -r '
+    define( "ABSPATH", "/path/to/site/" );
+    function add_action( $tag, $callback, $priority = 10 ) {}
+    function add_filter( $tag, $callback, $priority = 10 ) {
+        $GLOBALS["filters"][ $tag ][ $priority ][] = $callback;
+    }
+    require $argv[1];
+    $filter = $GLOBALS["filters"]["datamachine_convention_files_dir"][10][0] ?? null;
+    if ( ! is_callable( $filter ) ) { exit; }
+    echo json_encode( [ $filter( null ), $filter( "/operator/conventions/" ), $filter( "" ) ], JSON_UNESCAPED_SLASHES );
+' "$MU_FILE")
+assert_eq "$RESULT" '["/path/to/site/","/operator/conventions/",""]' "convention files directory filter defaults only null to ABSPATH"
 if grep -q "BEGIN agents-md-guidance:wp-cli-transport" "$MU_FILE"; then
   echo "  ok   WordPress CLI transport filter present"
 else
@@ -358,9 +378,11 @@ else
 fi
 
 HASH_BEFORE=$(file_hash "$MU_FILE")
+INODE_BEFORE=$(ls -id "$MU_FILE" | awk '{print $1}')
 guidance_sync_all
 HASH_AFTER=$(file_hash "$MU_FILE")
 assert_eq "$HASH_AFTER" "$HASH_BEFORE" "WordPress boundary sync is idempotent"
+assert_eq "$(ls -id "$MU_FILE" | awk '{print $1}')" "$INODE_BEFORE" "re-sync does not replace the mu-plugin when blocks match"
 
 echo "==> generated Studio commands use the selected transport non-interactively"
 mkdir -p "$TMP/bin"

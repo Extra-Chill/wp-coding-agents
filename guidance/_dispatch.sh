@@ -185,6 +185,7 @@ guidance_call() {
 # binary's availability is settled); both paths are idempotent.
 guidance_sync_all() {
   agents_md_guidance_sync_wp_cli_transport
+  agents_md_guidance_sync_convention_files_dir
 
   local id
   for id in $(guidance_names); do
