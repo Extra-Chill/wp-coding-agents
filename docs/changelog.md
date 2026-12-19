@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.33] - 2026-12-19
+
+### Changed
+- Update homeboy to 0.558.2
+  - bind Lab gate candidate check to HEAD and tree, and let adoption supersede a stale regate failure
+
 ## [3.35.32] - 2026-12-19
 
 ### Changed
