@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.0.0] - 2026-12-19
+
+### Changed
+- adopt the Agents API dispatch connector contract
+- Update homeboy to 0.558.4
+  - scope breaking commits to the monorepo component they name
+  - preserve the start of timed-out gate logs
+
 ## [3.35.36] - 2026-12-19
 
 ### Changed
