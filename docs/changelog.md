@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.35.30] - 2026-12-19
+
+### Changed
+- Update homeboy to 0.558.0
+  - add per-gate must-pass verification
+
 ## [3.35.29] - 2026-12-18
 
 ### Changed
