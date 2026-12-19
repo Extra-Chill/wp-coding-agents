@@ -332,11 +332,15 @@ path.write_text(content)
 PY
 DRY_RUN=true agents_md_guidance_sync_convention_files_dir >/dev/null
 assert_eq "$(grep -Fc '// BEGIN agents-md-guidance:convention-files-dir' "$MU_FILE" || true)" 0 "dry run leaves convention files directory block absent"
+DRY_RUN=true agents_md_guidance_sync_memory_file >/dev/null
+assert_eq "$(grep -Fc '// BEGIN agents-md-guidance:memory-file' "$MU_FILE" || true)" 0 "dry run leaves memory file block absent"
 guidance_sync_all
 assert_php_lint "$MU_FILE" "WordPress boundary guidance parses with php -l"
 assert_mode_0664 "$MU_FILE" "mu-plugin mode 0664 after boundary sync"
 assert_eq "$(grep -Fxc '// BEGIN agents-md-guidance:convention-files-dir' "$MU_FILE" || true)" 1 "convention files directory block begins once at file scope"
 assert_eq "$(grep -Fxc '// END agents-md-guidance:convention-files-dir' "$MU_FILE" || true)" 1 "convention files directory block ends once at file scope"
+assert_eq "$(grep -Fxc '// BEGIN agents-md-guidance:memory-file' "$MU_FILE" || true)" 1 "memory file block begins once at file scope"
+assert_eq "$(grep -Fxc '// END agents-md-guidance:memory-file' "$MU_FILE" || true)" 1 "memory file block ends once at file scope"
 
 # Load the mu-plugin without firing datamachine_sections: Data Machine needs
 # the directory filter independently of section registration.
@@ -383,6 +387,79 @@ guidance_sync_all
 HASH_AFTER=$(file_hash "$MU_FILE")
 assert_eq "$HASH_AFTER" "$HASH_BEFORE" "WordPress boundary sync is idempotent"
 assert_eq "$(ls -id "$MU_FILE" | awk '{print $1}')" "$INODE_BEFORE" "re-sync does not replace the mu-plugin when blocks match"
+
+cat > "$TMP/memory-file.php" <<'PHP'
+<?php
+use DataMachine\Engine\AI\MemoryFileRegistry;
+
+define( 'ABSPATH', '/path/to/site/' );
+function add_filter( $tag, $callback, $priority = 10 ) {}
+function add_action( $tag, $callback, $priority = 10 ) {
+    $GLOBALS['actions'][$tag][$priority][] = $callback;
+}
+function fire_action( $tag ) {
+    $callbacks = $GLOBALS['actions'][$tag] ?? array();
+    ksort( $callbacks );
+    foreach ( $callbacks as $group ) {
+        foreach ( $group as $callback ) {
+            $callback();
+        }
+    }
+}
+
+// Treat a duplicate define() warning as a failure, even if the value survives.
+set_error_handler( static function ( $severity, $message ) {
+    throw new ErrorException( $message, 0, $severity );
+} );
+
+$scenario = $argv[2];
+if ( 'gate-off' === $scenario ) {
+    define( 'DATAMACHINE_COMPOSE_AGENTS_MD', false );
+}
+require $argv[1];
+if ( 'immediate' === $scenario ) {
+    // The API loaded before Data Machine, so its default is registered directly.
+    fire_action( 'agents_api_loaded' );
+}
+
+class StubMemoryFileRegistry {
+    const LAYER_SHARED = 'stub-shared';
+    const MODE_ALL = 'stub-all';
+    public static $files = array();
+    public static $managed_calls = 0;
+    public static function register( $name, $priority, $args ) {
+        self::$files[$name] = array( $priority, $args );
+        if ( isset( $args['convention_path'] ) ) {
+            ++self::$managed_calls;
+        }
+    }
+}
+// Expose the class only once Data Machine would be loaded.
+class_alias( StubMemoryFileRegistry::class, MemoryFileRegistry::class );
+$register_default = static function () {
+    if ( defined( 'DATAMACHINE_COMPOSE_AGENTS_MD' ) && DATAMACHINE_COMPOSE_AGENTS_MD ) {
+        MemoryFileRegistry::register( 'AGENTS.md', 5, array( 'label' => 'Data Machine default' ) );
+    }
+};
+if ( 'immediate' === $scenario ) {
+    $register_default();
+} else {
+    add_action( 'agents_api_loaded', $register_default );
+    fire_action( 'agents_api_loaded' );
+}
+$before_init = MemoryFileRegistry::$managed_calls;
+fire_action( 'init' );
+echo json_encode( array(
+    defined( 'DATAMACHINE_COMPOSE_AGENTS_MD' ) ? DATAMACHINE_COMPOSE_AGENTS_MD : null,
+    $before_init,
+    MemoryFileRegistry::$managed_calls,
+    MemoryFileRegistry::$files,
+) );
+PHP
+EXPECTED_FILES='{"AGENTS.md":[5,{"layer":"stub-shared","protected":true,"composable":true,"convention_path":"AGENTS.md","modes":["stub-all"],"label":"Agent Instructions","description":"Composed by wp-coding-agents from registered sections. Regenerate via: wp datamachine memory compose AGENTS.md"}]}'
+assert_eq "$(php "$TMP/memory-file.php" "$MU_FILE" deferred)" "[true,1,1,$EXPECTED_FILES]" "memory file defines the absent constant and registers after deferred defaults"
+assert_eq "$(php "$TMP/memory-file.php" "$MU_FILE" immediate)" "[true,0,1,$EXPECTED_FILES]" "init registers the memory file after immediate defaults"
+assert_eq "$(php "$TMP/memory-file.php" "$MU_FILE" gate-off)" "[false,1,1,$EXPECTED_FILES]" "memory file registration bypasses Data Machine's gate without overriding the constant"
 
 echo "==> generated Studio commands use the selected transport non-interactively"
 mkdir -p "$TMP/bin"

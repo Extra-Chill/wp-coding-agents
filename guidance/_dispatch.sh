@@ -186,6 +186,7 @@ guidance_call() {
 guidance_sync_all() {
   agents_md_guidance_sync_wp_cli_transport
   agents_md_guidance_sync_convention_files_dir
+  agents_md_guidance_sync_memory_file
 
   local id
   for id in $(guidance_names); do
