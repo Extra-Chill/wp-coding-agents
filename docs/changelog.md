@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.0.2] - 2026-12-20
+
+### Changed
+- Update homeboy to 0.558.9
+  - bound rendered gate names and label changed-component gates
+
 ## [5.0.1] - 2026-12-20
 
 ### Changed
