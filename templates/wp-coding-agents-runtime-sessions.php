@@ -25,8 +25,10 @@
 
 declare( strict_types = 1 );
 
+use AgentsAPI\AI\WP_Agent_Message;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Summary_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
@@ -40,7 +42,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 		public const MAX_ENCODED_BYTES = 12582912;
 		private const PAGE_SIZE = 50;
 		private const TABLE_SUFFIX = 'wp_coding_agents_runtime_sessions';
-		private const SCHEMA_VERSION = 1;
+		private const SCHEMA_VERSION = 2;
+		private const APPEND_BATCH_SIZE = 100;
 		private const SCHEMA_OPTION = 'wp_coding_agents_runtime_sessions_schema';
 		private const MIGRATED_OPTION = 'wp_coding_agents_runtime_sessions_migrated';
 
@@ -57,7 +60,11 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 				$conversation = array( 'type' => 'positional', 'name' => 'conversation', 'description' => 'Runtime conversation ID.' );
 				WP_CLI::add_command( 'coding-agents session push', array( self::class, 'cli_push' ), array(
 					'shortdesc' => 'Store the runtime session file read from stdin.',
-					'synopsis'  => array( $conversation, array( 'type' => 'flag', 'name' => 'porcelain', 'optional' => true, 'description' => 'Print only the session ID.' ) ),
+					'synopsis'  => array(
+						$conversation,
+						array( 'type' => 'flag', 'name' => 'porcelain', 'optional' => true, 'description' => 'Print only the session ID.' ),
+						array( 'type' => 'assoc', 'name' => 'agent', 'optional' => true, 'description' => 'Attribute assistant messages to this agent slug.' ),
+					),
 				) );
 				WP_CLI::add_command( 'coding-agents session pull', array( self::class, 'cli_pull' ), array(
 					'shortdesc' => 'Write the stored runtime session file to stdout; exit 3 when none is stored.',
@@ -87,7 +94,9 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 
 		public static function cli_push( array $args, array $assoc ): void {
 			$raw = stream_get_contents( STDIN );
-			$result = self::push( (string) ( $args[0] ?? '' ), false === $raw ? '' : $raw );
+			$agent_slug = $assoc['agent'] ?? '';
+			if ( ! is_string( $agent_slug ) ) { WP_CLI::error( 'Use --agent=<slug> to attribute assistant messages.' ); }
+			$result = self::push( (string) ( $args[0] ?? '' ), false === $raw ? '' : $raw, $agent_slug );
 			if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); }
 			if ( ! empty( $assoc['porcelain'] ) ) { WP_CLI::line( $result['session_id'] ); return; }
 			WP_CLI::success( sprintf( '%s session %s for conversation %s.', $result['created'] ? 'Created' : 'Updated', $result['session_id'], $args[0] ) );
@@ -173,9 +182,12 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 		}
 
 		/** @return array{session_id:string,created:bool}|WP_Error */
-		public static function push( string $conversation, string $raw ) {
+		public static function push( string $conversation, string $raw, string $agent_slug = '' ) {
 			$context = self::context( $conversation );
 			if ( is_wp_error( $context ) ) { return $context; }
+			if ( ! is_callable( array( WP_Agent_Message::class, 'with_turn_author' ) ) ) {
+				return new WP_Error( 'wp_coding_agents_session_agents_api_version', 'Runtime session push requires Agents API 0.32.0 or later.' );
+			}
 			if ( '' === $raw ) { return new WP_Error( 'wp_coding_agents_session_empty', 'No session data on stdin.' ); }
 			$compressed = gzencode( $raw, 9 );
 			$encoded = false === $compressed ? '' : base64_encode( $compressed );
@@ -203,17 +215,52 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 			$metadata = self::small_metadata( $session['metadata'] ?? array(), $conversation );
 			$messages = self::project( $raw );
 			$created = null === $session;
+			// A null cursor means the existing store transcript is the upgrade baseline.
+			$pushed = $row['pushed_messages'] ?? $session['message_count'] ?? null;
+			if ( null === $pushed && ! $created ) {
+				// Some legacy sessions have no count in their summary.
+				$transcript = $store->get_session( $session['session_id'] );
+				if ( ! is_array( $transcript['messages'] ?? null ) ) {
+					return new WP_Error( 'wp_coding_agents_session_write_failed', 'Could not read the existing conversation transcript.' );
+				}
+				$pushed = count( $transcript['messages'] );
+			}
 			$session_id = $created ? $store->create_session( $scope, $user_id, '', $metadata ) : (string) $session['session_id'];
+			// Compaction or reset starts a shorter projection, not a transcript replacement.
+			$pushed = min( (int) $pushed, count( $messages ) );
 			$stored = array( 'encoding' => 'gzip+base64', 'bytes' => strlen( $raw ), 'sha256' => hash( 'sha256', $raw ), 'session' => $encoded );
-			if ( '' === $session_id || ! self::save_payload( $user_id, $conversation, $session_id, $stored, null !== $row ) ) {
+			if ( '' === $session_id || ! self::save_payload( $user_id, $conversation, $session_id, $stored, null !== $row, $pushed ) ) {
 				if ( $created && '' !== $session_id ) { $store->delete_session( $session_id ); }
 				return new WP_Error( 'wp_coding_agents_session_write_failed', 'The runtime table did not save the session.' );
 			}
-			if ( ! $store->update_session( $session_id, $messages, $metadata ) ) {
-				return new WP_Error( 'wp_coding_agents_session_write_failed', 'The conversation store did not save the session.' );
+			$appended = self::append_projection( $store, $session_id, $user_id, $agent_slug, $messages, $pushed );
+			if ( is_wp_error( $appended ) ) { return $appended; }
+			if ( $store instanceof WP_Agent_Conversation_Summary_Store && ! $store->update_session_summary( $session_id, $metadata, '', '' ) ) {
+				return new WP_Error( 'wp_coding_agents_session_write_failed', 'The conversation store did not save the session summary.' );
 			}
 			if ( $created && array() !== $messages ) { $store->update_title( $session_id, mb_substr( $messages[0]['content'], 0, 80 ) ); }
 			return array( 'session_id' => $session_id, 'created' => $created );
+		}
+
+		/** @return true|WP_Error */
+		private static function append_projection( WP_Agent_Conversation_Store $store, string $session_id, int $user_id, string $agent_slug, array $messages, int $pushed ) {
+			global $wpdb;
+			// Agents API limits append calls to 100 items. Checkpoint successful
+			// batches so a later append failure can resume from the saved cursor.
+			while ( $pushed < count( $messages ) ) {
+				$batch = array_slice( $messages, $pushed, self::APPEND_BATCH_SIZE );
+				foreach ( $batch as $index => $message ) {
+					$batch[ $index ] = WP_Agent_Message::with_turn_author( $message, $agent_slug, $user_id );
+				}
+				if ( ! $store->append_messages( $session_id, $batch ) ) {
+					return new WP_Error( 'wp_coding_agents_session_write_failed', 'The conversation store did not append the session messages.' );
+				}
+				$pushed += count( $batch );
+				if ( false === $wpdb->update( self::table(), array( 'pushed_messages' => $pushed ), array( 'session_id' => $session_id, 'user_id' => $user_id ) ) ) {
+					return self::database_error();
+				}
+			}
+			return true;
 		}
 
 		/** @return string|WP_Error */
@@ -340,6 +387,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 				bytes bigint unsigned NOT NULL,
 				sha256 char(64) NOT NULL,
 				session longtext NOT NULL,
+				pushed_messages bigint unsigned DEFAULT NULL,
 				created_at datetime NOT NULL,
 				updated_at datetime NOT NULL,
 				PRIMARY KEY  (id),
@@ -361,14 +409,14 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 		private static function find( int $user_id, string $conversation, bool $payload = false ) {
 			global $wpdb;
 			if ( ! self::install() ) { return self::database_error(); }
-			$columns = $payload ? 'session_id, sha256, session' : 'session_id';
+			$columns = $payload ? 'session_id, sha256, session' : 'session_id, pushed_messages';
 			// A hex literal compares as bytes on both MySQL and SQLite.
 			$hex = bin2hex( $conversation );
 			$row = $wpdb->get_row( $wpdb->prepare( "SELECT {$columns} FROM %i WHERE user_id = %d AND conversation = X'{$hex}'", self::table(), $user_id ), ARRAY_A );
 			return '' === $wpdb->last_error ? $row : self::database_error();
 		}
 
-		private static function save_payload( int $user_id, string $conversation, string $session_id, array $stored, bool $update ): bool {
+		private static function save_payload( int $user_id, string $conversation, string $session_id, array $stored, bool $update, ?int $pushed = null ): bool {
 			global $wpdb;
 			$now = gmdate( 'Y-m-d H:i:s' );
 			$data = array(
@@ -378,6 +426,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 				'session'    => $stored['session'],
 				'updated_at' => $now,
 			);
+			if ( null !== $pushed ) { $data['pushed_messages'] = $pushed; }
 			$key = array( 'user_id' => $user_id, 'conversation' => $conversation, 'session_id' => $session_id );
 			// Never replace a mapping on a unique-key conflict (including concurrent first pushes).
 			return $update
