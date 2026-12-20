@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.0.2] - 2026-12-20
+
+### Changed
+- Update homeboy to 0.558.5
+  - skip terminal history scans when no jobs are due
+  - attribute Cook usage to recorded phases
+
 ## [4.0.1] - 2026-12-20
 
 ### Changed
