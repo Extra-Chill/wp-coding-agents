@@ -5,6 +5,11 @@ messages in each thread in the site's Agents API conversation store. It does
 not record tool output, thinking, status footers, or messages from Roadie's
 `wordpress` platform (WordPress is already their store).
 
+Each recorded thread carries the thread's current name as its session title:
+the name it was created with, then each `thread_renamed` (Roadie renames
+threads to follow session titles, and people rename them). Only the latest name
+is sent, and an unchanged name is not resent.
+
 ## Enable recording
 
 Set `recorder` on the context in `roadie-config/wordpress-context.json`:
