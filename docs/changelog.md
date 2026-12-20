@@ -1,5 +1,10 @@
 # Changelog
 
+## [4.0.1] - 2026-12-20
+
+### Changed
+- Enable AGENTS.md composition through memory-file registration
+
 ## [4.0.0] - 2026-12-19
 
 ### Changed
