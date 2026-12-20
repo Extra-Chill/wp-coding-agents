@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.1.2] - 2026-12-20
+
+### Changed
+- Internal improvements
+
 ## [5.1.1] - 2026-12-20
 
 ### Changed
