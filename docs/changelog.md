@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.0.0] - 2026-12-20
+
+### Changed
+- Record Roadie threads under WordPress channel owners
+- Update homeboy to 0.558.7
+  - reclaim job temporary files with scratch leases
+  - wait for gate scratch space and retry storage failures
+  - recover candidates after Lab gate transport failures
+  - honor host placement policy during regate recovery
+  - isolate hygiene, runtime promotion, and release fixtures
+
 ## [4.0.3] - 2026-12-20
 
 ### Changed
