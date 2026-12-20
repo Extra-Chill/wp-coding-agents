@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.1.4] - 2026-12-20
+
+### Fixed
+- isolate Cook jobs from the daemon memory budget
+
 ## [5.1.3] - 2026-12-20
 
 ### Fixed
