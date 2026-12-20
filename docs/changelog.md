@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.0.5] - 2026-12-20
+
+### Fixed
+- preserve shared conversation history on runtime session push
+
 ## [5.0.4] - 2026-12-20
 
 ### Changed
