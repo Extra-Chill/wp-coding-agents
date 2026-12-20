@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.1.3] - 2026-12-20
+
+### Fixed
+- key saved conversations by Agents API session ID
+
 ## [5.1.2] - 2026-12-20
 
 ### Changed
