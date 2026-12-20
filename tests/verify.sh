@@ -26,6 +26,9 @@ trap 'rm -rf "$TMP" "$MANIFEST_ROOT"' EXIT
 # This suite models a disposable install, including its privilege grants.
 # Host sudoers files are outside the fixture and must not affect its verdict.
 export GRANTS_SUDOERS_DIR="$TMP/sudoers"
+export SYSTEMS_CAPABILITIES_LIB_DIR="$TMP/sampler-lib"
+export SYSTEMS_CAPABILITIES_LOGROTATE_DIR="$TMP/logrotate"
+export SYSTEMS_CAPABILITIES_SYSTEMD_DIR="$TMP/units"
 mkdir -p "$GRANTS_SUDOERS_DIR"
 
 assert_contains() {
@@ -345,7 +348,8 @@ OUT="$(SYSTEMS_CAPABILITIES_PROFILE=managed-vps CODEBOX_DATABASE_ENV_FILE="$TMP/
   PATH="$TMP:$PATH" SYSTEMD_UNIT_DIR="$TMP/units" SOURCE_POLICY_MANIFEST_ROOT="$MANIFEST_ROOT" \
   bash verify.sh --site-path "$SITE" 2>&1 || true)"
 assert_contains "$OUT" "no codebox test database env file" "skips cleanly when the profile is enabled but nothing was provisioned yet"
-refute_contains "$OUT" "FAIL" "an unprovisioned codebox database is skipped, not failed"
+refute_contains "$OUT" "FAIL  codebox" "an unprovisioned codebox database is skipped, not failed"
+assert_contains "$OUT" "FAIL  resource sampler drift: sampler_script,sampler_service,sampler_timer,sampler_logrotate" "an enabled managed VPS profile reports missing sampler artifacts"
 
 echo "verify: site-root sharing drift is reported without repair"
 chmod 2755 "$SITE"

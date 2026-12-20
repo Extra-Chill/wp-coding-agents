@@ -375,6 +375,7 @@ jobs:
           - owned-source-discovery
           - source-reconcile
           - systems-capabilities
+          - resource-sampler
           - codebox-database
           - codebox-database-env-wiring
           - composer-provision

@@ -521,17 +521,23 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Seam: a provisioned test database user is not enough — it has to actually
-# work, and it has to actually be unable to reach the site database. That
-# second half is the security invariant #624 exists for: pointing a test
-# harness at a scoped account instead of the site's own WordPress credentials
-# only holds if the scoped account really cannot read production data.
-# ---------------------------------------------------------------------------
-
-section "codebox test database"
-
 systems_capabilities_resolve_profile
 
+section "managed VPS resource sampler"
+if ! systems_capabilities_enabled; then
+  skip "managed-vps profile is not enabled on this install — no resource sampler expected"
+else
+  SAMPLER_DRIFT="$(systems_capabilities_sampler_drift)"
+  if [ -z "$SAMPLER_DRIFT" ]; then
+    pass "resource sampler artifacts match and its timer is enabled and active"
+  else
+    fail "resource sampler drift: $(printf '%s' "$SAMPLER_DRIFT" | paste -sd ',') — repair with sudo ./upgrade.sh --systems-capabilities managed-vps --systems-capabilities-only --wp-path $SITE_PATH"
+  fi
+fi
+
+# Seam: the provisioned test database user must work without being able to
+# reach the production site database (#624).
+section "codebox test database"
 if ! systems_capabilities_enabled; then
   skip "managed-vps profile is not enabled on this install — no codebox test database expected"
 elif [ ! -f "$CODEBOX_DATABASE_ENV_FILE" ]; then
