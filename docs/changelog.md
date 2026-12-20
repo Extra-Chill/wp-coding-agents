@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.0.6] - 2026-12-20
+
+### Changed
+- Update homeboy to 0.559.2
+  - skip changed-since-base gates during Cook base-gate admission
+  - one restart-survival verdict from the daemon job ledger
+  - stop scanning settled history during idle maintenance
+
 ## [5.0.5] - 2026-12-20
 
 ### Fixed
