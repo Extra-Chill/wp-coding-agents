@@ -12,11 +12,12 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveBinding } from './wordpress-context.mjs'
 
-export const ACTIONS = Object.freeze(['thread_created', 'message_received', 'message_sent'])
+export const ACTIONS = Object.freeze(['thread_created', 'thread_renamed', 'message_received', 'message_sent'])
 export const RECORD_CHANNEL_ABILITY = 'agents/record-channel'
 export const CREATE_ABILITY = 'agents/create-conversation-session'
 export const APPEND_ABILITY = 'agents/append-conversation-session'
 export const LIST_ABILITY = 'agents/list-conversation-sessions'
+export const TITLE_ABILITY = 'agents/update-conversation-session-title'
 export const SESSION_CONTEXT = 'chat'
 export const FLUSH_INTERVAL_MS = 5000
 export const FLUSH_THRESHOLD = 50
@@ -40,7 +41,7 @@ export function defaultSpoolPath(env = process.env) {
   return path.join(dataDir, 'wordpress-recorder', 'spool.json')
 }
 
-const emptySpool = () => ({ version: 1, queue: [], channels: {}, sessions: {}, appended: {} })
+const emptySpool = () => ({ version: 1, queue: [], channels: {}, sessions: {}, titles: {}, appended: {} })
 
 export function loadSpool(spoolPath) {
   let raw
@@ -60,6 +61,7 @@ export function loadSpool(spoolPath) {
   }
   spool.channels ??= {}
   spool.sessions ??= {}
+  spool.titles ??= {}
   spool.appended ??= {}
   for (const [key, entry] of Object.entries(spool.appended)) {
     if (Array.isArray(entry)) spool.appended[key] = { ids: entry.slice(-MAX_TRACKED_IDS), last_active: Date.now() }
@@ -142,6 +144,12 @@ function pruneSpool(spool) {
   for (const [index, [key, id]] of sessions.entries()) {
     const size = Buffer.byteLength(JSON.stringify(key)) + Buffer.byteLength(JSON.stringify(id)) + 2
     if (index >= MAX_SPOOL_THREADS || bytes + size > MAX_CACHE_BYTES) delete spool.sessions[key]
+    else bytes += size
+  }
+  // The last title sent is only worth keeping while its session id is cached.
+  for (const [key, title] of Object.entries(spool.titles)) {
+    const size = Buffer.byteLength(JSON.stringify(key)) + Buffer.byteLength(JSON.stringify(title)) + 2
+    if (!spool.sessions[key] || bytes + size > MAX_CACHE_BYTES) delete spool.titles[key]
     else bytes += size
   }
   for (const [index, [key, entry]] of Object.entries(spool.channels).reverse().entries()) {
@@ -287,6 +295,12 @@ export function createRecorder({
       if (payload.threadId !== payload.channelId && createdAt >= freshSince && createdAt <= Date.now()) freshThreads.add(op)
       afterEnqueue()
     },
+    thread_renamed(payload) {
+      const context = admit(payload, false)
+      if (!context || !nonEmpty(payload.title?.trim())) return
+      enqueue({ op: 'title', context, key: sessionKeyFor(payload.platform, payload.threadId), session: sessionOp(context, payload), title: payload.title.trim() })
+      afterEnqueue()
+    },
     message_received(payload) {
       const context = admit(payload, true)
       if (!context) return
@@ -410,23 +424,24 @@ export function createRecorder({
     const groups = new Map()
     for (const op of spool.queue) {
       const key = queueKey(op)
-      if (!groups.has(key)) groups.set(key, { context: op.context, key: op.key, creates: [], appends: [] })
+      if (!groups.has(key)) groups.set(key, { context: op.context, key: op.key, creates: [], appends: [], titles: [] })
       const group = groups.get(key)
       if (op.op === 'session') group.creates.push(op)
       if (op.op === 'append') group.appends.push(op)
+      if (op.op === 'title') group.titles.push(op)
     }
-    const done = new Set(spool.queue.filter((op) => !['session', 'append'].includes(op.op))) // Legacy edit/delete markers have no REST ability.
+    const done = new Set(spool.queue.filter((op) => !['session', 'append', 'title'].includes(op.op))) // Legacy edit/delete markers have no REST ability.
     try {
-      for (const { context, key, creates, appends } of groups.values()) {
-        if (!creates.length && !appends.length) continue
+      for (const { context, key, creates, appends, titles } of groups.values()) {
+        if (!creates.length && !appends.length && !titles.length) continue
         const recorder = recorderFor(config, context, env)
         if (!recorder) {
-          for (const op of [...creates, ...appends]) done.add(op)
+          for (const op of [...creates, ...appends, ...titles]) done.add(op)
           logger.warn?.('wordpress-recorder: dropped queued events for a context that is no longer recorded')
           continue
         }
         const first = appends[0]
-        const session = creates[0] ?? first?.session
+        const session = creates[0] ?? first?.session ?? titles[0]?.session
         // Prefer the latest thread details over the bare message fallback.
         const channel = creates.findLast((op) => op.channel) ?? session
         const session_owner = channel ? await channelOwner(recorder, channel) : undefined
@@ -450,6 +465,13 @@ export function createRecorder({
           spool.appended[key] = { ids: [...recent].slice(-MAX_TRACKED_IDS), last_active: Date.now() }
           for (const op of page) done.add(op)
         }
+        // Only the latest name matters; a thread named at creation counts too.
+        const title = titles.at(-1)?.title ?? creates.findLast((op) => nonEmpty(op.metadata?.title))?.metadata.title
+        if (title && title !== spool.titles[key]) {
+          await runAbility(recorder, TITLE_ABILITY, { session_id: sessionId, session_owner, title })
+          spool.titles[key] = title
+        }
+        for (const op of titles) done.add(op)
       }
       return done.size
     } finally {

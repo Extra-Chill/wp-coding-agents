@@ -54,6 +54,12 @@ const server = http.createServer(async (req, res) => {
       const rows = [...sessions.values()].filter((row) => row.scope === input.scope && row.session_owner.key === input.session_owner.key)
       return reply(200, { sessions: rows.slice(input.offset, input.offset + input.limit) })
     }
+    if (ability === plugin.TITLE_ABILITY) {
+      const session = sessions.get(input.session_id)
+      assert.deepEqual(input.session_owner, session.session_owner)
+      session.title = input.title
+      return reply(200, { session: { session_id: session.session_id, title: input.title } })
+    }
     assert.equal(ability, plugin.APPEND_ABILITY)
     const session = sessions.get(input.session_id)
     assert.ok(session)
@@ -111,7 +117,7 @@ try {
   assert.equal(requests.length, 0, 'actions only enqueue')
   assert.equal(readSpool().queue.length, 4, 'actions are journaled before a flush')
   assert.deepEqual(await recorder.flush(), { flushed: 4 })
-  assert.deepEqual(requests.map(({ ability }) => ability), ['agents/record-channel', 'agents/record-channel', plugin.CREATE_ABILITY, plugin.APPEND_ABILITY])
+  assert.deepEqual(requests.map(({ ability }) => ability), ['agents/record-channel', 'agents/record-channel', plugin.CREATE_ABILITY, plugin.APPEND_ABILITY, plugin.TITLE_ABILITY])
   assert.deepEqual(channelRequests().map(({ input }) => input), [
     { connector: 'discord', external_id: 'G1', name: 'Engineering' },
     { connector: 'discord', external_id: 'C1', name: 'Deployments', kind: 'channel', parent: { external_id: 'G1' } },
@@ -123,6 +129,7 @@ try {
   assert.equal(create.input.context, 'chat')
   assert.equal(create.input.metadata.roadie_session_key, 'discord:T1')
   assert.equal(create.input.metadata.title, 'Deploy help')
+  assert.equal(sessions.get(append.input.session_id).title, 'Deploy help', 'a thread named at creation is titled')
   assert.deepEqual(ids(append), ['discord:m1', 'discord:m2', 'discord:m3'])
   assert.deepEqual(append.input.messages.map(({ role }) => role), ['user', 'assistant', 'user'])
   assert.equal(append.input.messages[0].metadata.author_id, 'U1')
@@ -136,7 +143,7 @@ try {
   emit('message_sent', message('T1', 'm2'))
   emit('message_received', message('T1', 'wp', { platform: 'wordpress' }))
   await recorder.flush()
-  assert.equal(requests.length, 4, 'replays after restart send nothing')
+  assert.equal(requests.length, 5, 'replays after restart send nothing')
 
   emit('thread_created', thread('T2', { parentThreadId: 'T1', ...details }))
   await recorder.flush()
@@ -163,6 +170,20 @@ try {
   await recorder.flush()
   assert.deepEqual(channelRequests().at(-1).input, { connector: 'discord', external_id: 'C-bare' })
   assert.deepEqual(requests.slice(-4).map(({ ability }) => ability), ['agents/record-channel', plugin.LIST_ABILITY, plugin.CREATE_ABILITY, plugin.APPEND_ABILITY])
+
+  const startRename = requests.length
+  emit('thread_renamed', { platform: 'discord', channelId: 'C1', threadId: 'T1', title: 'Deploy help, take two', renamedAt: new Date().toISOString() })
+  emit('thread_renamed', { platform: 'discord', channelId: 'C1', threadId: 'T1', title: 'Deploy fixed', renamedAt: new Date().toISOString() })
+  await recorder.flush()
+  assert.deepEqual(requests.slice(startRename).map(({ ability, input }) => [ability, input.title]), [[plugin.TITLE_ABILITY, 'Deploy fixed']], 'only the latest rename is sent')
+  assert.equal(sessions.get(append.input.session_id).title, 'Deploy fixed')
+  emit('thread_renamed', { platform: 'discord', channelId: 'C1', threadId: 'T1', title: 'Deploy fixed', renamedAt: new Date().toISOString() })
+  await recorder.flush()
+  assert.equal(requests.length, startRename + 1, 'an unchanged title is not resent')
+  emit('thread_renamed', { platform: 'discord', channelId: 'C1', threadId: 'T-named', title: 'Named before recording', renamedAt: new Date().toISOString() })
+  await recorder.flush()
+  assert.deepEqual(requests.slice(startRename + 1).map(({ ability }) => ability), [plugin.LIST_ABILITY, plugin.CREATE_ABILITY, plugin.TITLE_ABILITY])
+  assert.equal(sessions.get(requests.at(-1).input.session_id).title, 'Named before recording', 'a rename before the session exists titles the new session')
 
   const startTwo = requests.length
   emit('message_received', message('T1', 'm4'))
