@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.0.7] - 2026-12-20
+
+### Changed
+- Update homeboy to 0.559.3
+  - eliminate the gate containment test PID race
+
 ## [5.0.6] - 2026-12-20
 
 ### Changed
