@@ -8,11 +8,13 @@ import * as plugin from '../bridges/roadie/roadie-plugins/wordpress-recorder.mjs
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'roadie-wp-recorder-'))
 const configPath = path.join(temp, 'wordpress-context.json')
 const spoolPath = path.join(temp, 'spool.json')
-const password = 'testApplicationPassword'
-const auth = `Basic ${Buffer.from(`recorder:${password}`).toString('base64')}`
-const env = { TEST_RECORDER_PASSWORD: password }
+const token = 'datamachine_testRecorder'
+const auth = `Bearer ${token}`
+const env = { TEST_RECORDER_TOKEN: token }
 const requests = []
 const sessions = new Map()
+const channels = new Map()
+const channelRequests = () => requests.filter(({ ability }) => ability === 'agents/record-channel')
 const logs = []
 let failAt = -1
 let serverError
@@ -30,8 +32,17 @@ const server = http.createServer(async (req, res) => {
     const { input, ...rest } = JSON.parse(body)
     assert.deepEqual(rest, {})
     requests.push({ ability, input })
-    if (requests.length === failAt) return reply(500, { message: `Server echoed ${password} and ${auth}` })
+    if (requests.length === failAt) return reply(500, { message: `Server echoed ${token} and ${auth}` })
+    if (ability === 'agents/record-channel') {
+      const key = `${input.connector}:${input.external_id}`
+      const channel = { id: channels.get(key)?.id ?? (channels.size + 1), ...channels.get(key), ...input }
+      channels.set(key, channel)
+      return reply(200, { channel })
+    }
     if (ability === plugin.CREATE_ABILITY) {
+      assert.equal(input.session_owner.type, 'channel')
+      assert.equal(input.session_owner.key, String(channels.get(input.scope).id))
+      assert.equal(input.agent, 'franklin')
       const session_id = `session-${sessions.size + 1}`
       const session = { ...input, session_id, messages: [] }
       sessions.set(session_id, session)
@@ -39,12 +50,14 @@ const server = http.createServer(async (req, res) => {
     }
     if (ability === plugin.LIST_ABILITY) {
       assert.equal(input.context, 'chat')
-      const rows = [...sessions.values()].filter((row) => row.scope === input.scope)
+      assert.deepEqual(input.session_owner, { type: 'channel', key: String(channels.get(input.scope).id) })
+      const rows = [...sessions.values()].filter((row) => row.scope === input.scope && row.session_owner.key === input.session_owner.key)
       return reply(200, { sessions: rows.slice(input.offset, input.offset + input.limit) })
     }
     assert.equal(ability, plugin.APPEND_ABILITY)
     const session = sessions.get(input.session_id)
     assert.ok(session)
+    if (input.session_owner) assert.deepEqual(input.session_owner, session.session_owner)
     assert.ok(input.messages.length > 0 && input.messages.length <= 100)
     for (const message of input.messages) {
       if (!session.messages.some(({ id }) => id === message.id)) session.messages.push(message)
@@ -56,7 +69,7 @@ const server = http.createServer(async (req, res) => {
   }
 })
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-const settings = { url: `http://127.0.0.1:${server.address().port}/site/`, user: 'recorder', passwordEnv: 'TEST_RECORDER_PASSWORD' }
+const settings = { url: `http://127.0.0.1:${server.address().port}/site/`, tokenEnv: 'TEST_RECORDER_TOKEN' }
 const writeConfig = (recorder) => fs.writeFileSync(configPath, JSON.stringify({
   version: 1,
   defaultContext: 'site',
@@ -86,7 +99,8 @@ try {
 
   writeConfig(settings)
   ;({ recorder, emit } = start())
-  emit('thread_created', thread('T1', { title: 'Deploy help' }))
+  const details = { channelName: 'Deployments', server: { id: 'G1', name: 'Engineering' } }
+  emit('thread_created', thread('T1', { title: 'Deploy help', ...details }))
   emit('message_received', message('T1', 'm1', {
     author: { id: 'U1', displayName: 'Alice' },
     attachments: [{ url: 'https://cdn.test/a.png', contentType: 'image/png' }],
@@ -97,8 +111,13 @@ try {
   assert.equal(requests.length, 0, 'actions only enqueue')
   assert.equal(readSpool().queue.length, 4, 'actions are journaled before a flush')
   assert.deepEqual(await recorder.flush(), { flushed: 4 })
-  assert.deepEqual(requests.map(({ ability }) => ability), [plugin.CREATE_ABILITY, plugin.APPEND_ABILITY])
-  const [create, append] = requests
+  assert.deepEqual(requests.map(({ ability }) => ability), ['agents/record-channel', 'agents/record-channel', plugin.CREATE_ABILITY, plugin.APPEND_ABILITY])
+  assert.deepEqual(channelRequests().map(({ input }) => input), [
+    { connector: 'discord', external_id: 'G1', name: 'Engineering' },
+    { connector: 'discord', external_id: 'C1', name: 'Deployments', kind: 'channel', parent: { external_id: 'G1' } },
+  ])
+  const [, , create, append] = requests
+  assert.deepEqual(create.input.session_owner, { type: 'channel', key: '2' })
   assert.equal(create.input.agent, 'franklin')
   assert.equal(create.input.scope, 'discord:C1')
   assert.equal(create.input.context, 'chat')
@@ -117,11 +136,33 @@ try {
   emit('message_sent', message('T1', 'm2'))
   emit('message_received', message('T1', 'wp', { platform: 'wordpress' }))
   await recorder.flush()
-  assert.equal(requests.length, 2, 'replays after restart send nothing')
+  assert.equal(requests.length, 4, 'replays after restart send nothing')
 
-  emit('thread_created', thread('T2', { parentThreadId: 'T1' }))
+  emit('thread_created', thread('T2', { parentThreadId: 'T1', ...details }))
   await recorder.flush()
   assert.equal(requests.at(-1).input.parent_session_id, append.input.session_id)
+  assert.equal(channelRequests().length, 2, 'a second thread reuses the persisted channel')
+
+  emit('thread_created', thread('T2', { ...details, channelName: 'Release engineering' }))
+  await recorder.flush()
+  assert.equal(channelRequests().length, 3, 'a rename re-records only the channel')
+  assert.equal(channelRequests().at(-1).input.name, 'Release engineering')
+
+  emit('thread_created', thread('T2', { channelName: 'Release engineering', server: { id: 'G2', name: 'Operations' } }))
+  await recorder.flush()
+  assert.deepEqual(channelRequests().slice(-2).map(({ input }) => input), [
+    { connector: 'discord', external_id: 'G2', name: 'Operations' },
+    { connector: 'discord', external_id: 'C1', name: 'Release engineering', kind: 'channel', parent: { external_id: 'G2' } },
+  ])
+
+  emit('thread_created', thread('T-dm', { channelId: 'C-dm', channelKind: 'direct' }))
+  await recorder.flush()
+  assert.deepEqual(channelRequests().at(-1).input, { connector: 'discord', external_id: 'C-dm', kind: 'direct' })
+
+  emit('message_received', message('T-bare', 'bare', { channelId: 'C-bare' }))
+  await recorder.flush()
+  assert.deepEqual(channelRequests().at(-1).input, { connector: 'discord', external_id: 'C-bare' })
+  assert.deepEqual(requests.slice(-4).map(({ ability }) => ability), ['agents/record-channel', plugin.LIST_ABILITY, plugin.CREATE_ABILITY, plugin.APPEND_ABILITY])
 
   const startTwo = requests.length
   emit('message_received', message('T1', 'm4'))
@@ -211,7 +252,7 @@ try {
   assert.deepEqual(await recorder.flush(), { flushed: 1 })
   assert.deepEqual(ids(requests.at(-1)), ['discord:legacy'])
 
-  for (const secret of [password, auth]) {
+  for (const secret of [token, auth]) {
     assert.ok(!fs.readFileSync(spoolPath, 'utf8').includes(secret))
     assert.ok(!logs.some((line) => line.includes(secret)))
     assert.ok(!fs.readFileSync(configPath, 'utf8').includes(secret))

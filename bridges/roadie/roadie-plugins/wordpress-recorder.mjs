@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { resolveBinding } from './wordpress-context.mjs'
 
 export const ACTIONS = Object.freeze(['thread_created', 'message_received', 'message_sent'])
+export const RECORD_CHANNEL_ABILITY = 'agents/record-channel'
 export const CREATE_ABILITY = 'agents/create-conversation-session'
 export const APPEND_ABILITY = 'agents/append-conversation-session'
 export const LIST_ABILITY = 'agents/list-conversation-sessions'
@@ -39,7 +40,7 @@ export function defaultSpoolPath(env = process.env) {
   return path.join(dataDir, 'wordpress-recorder', 'spool.json')
 }
 
-const emptySpool = () => ({ version: 1, queue: [], sessions: {}, appended: {} })
+const emptySpool = () => ({ version: 1, queue: [], channels: {}, sessions: {}, appended: {} })
 
 export function loadSpool(spoolPath) {
   let raw
@@ -57,6 +58,7 @@ export function loadSpool(spoolPath) {
       if (i !== lines.length - 1) throw error
     }
   }
+  spool.channels ??= {}
   spool.sessions ??= {}
   spool.appended ??= {}
   for (const [key, entry] of Object.entries(spool.appended)) {
@@ -92,8 +94,8 @@ export function recorderFor(config, contextKey, env = process.env) {
   if (!binding || binding.recorder === false) return null
   const enabled = (setting) => setting === true || (setting && typeof setting === 'object' && !Array.isArray(setting))
   if (!enabled(binding.recorder) && !enabled(config.recorder) && env.WP_CODING_AGENTS_ROADIE_RECORDER !== '1') return null
-  const { url, user, passwordEnv } = { ...config.recorder, ...binding.recorder }
-  return { binding, url, user, password: nonEmpty(passwordEnv) && Object.hasOwn(env, passwordEnv) ? env[passwordEnv] : undefined }
+  const { url, tokenEnv } = { ...config.recorder, ...binding.recorder }
+  return { binding, url, token: nonEmpty(tokenEnv) && Object.hasOwn(env, tokenEnv) ? env[tokenEnv] : undefined }
 }
 
 function attachmentsOf(list) {
@@ -103,9 +105,7 @@ function attachmentsOf(list) {
 }
 
 async function runAbility(recorder, ability, input) {
-  if (!nonEmpty(recorder.user) || recorder.user.includes(':') || !nonEmpty(recorder.password)) {
-    throw new Error('WordPress recorder requires a login and application password')
-  }
+  if (!nonEmpty(recorder.token)) throw new Error('WordPress recorder requires an agent token')
   let url
   try { url = new URL(recorder.url) } catch {}
   if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
@@ -116,7 +116,7 @@ async function runAbility(recorder, ability, input) {
     response = await fetch(`${url.href.replace(/\/+$/, '')}/wp-json/wp-abilities/v1/abilities/${ability}/run`, {
       method: 'POST',
       headers: {
-        Authorization: `Basic ${Buffer.from(`${recorder.user}:${recorder.password}`).toString('base64')}`,
+        Authorization: `Bearer ${recorder.token}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ input }),
@@ -142,6 +142,11 @@ function pruneSpool(spool) {
   for (const [index, [key, id]] of sessions.entries()) {
     const size = Buffer.byteLength(JSON.stringify(key)) + Buffer.byteLength(JSON.stringify(id)) + 2
     if (index >= MAX_SPOOL_THREADS || bytes + size > MAX_CACHE_BYTES) delete spool.sessions[key]
+    else bytes += size
+  }
+  for (const [index, [key, entry]] of Object.entries(spool.channels).reverse().entries()) {
+    const size = Buffer.byteLength(JSON.stringify(key)) + Buffer.byteLength(JSON.stringify(entry)) + 2
+    if (index >= MAX_SPOOL_THREADS || bytes + size > MAX_CACHE_BYTES) delete spool.channels[key]
     else bytes += size
   }
   const cutoff = Date.now() - RECENT_MS
@@ -262,11 +267,21 @@ export function createRecorder({
       const context = admit(payload, false)
       if (!context) return
       const key = sessionKeyFor(payload.platform, payload.threadId)
-      if (touchSession(key) || pendingSessions.has(queueKey({ context, key }))) return
+      const channel = {
+        name: nonEmpty(payload.channelName) ? payload.channelName : undefined,
+        kind: ['channel', 'direct'].includes(payload.channelKind) ? payload.channelKind : undefined,
+        server: nonEmpty(payload.server?.id) && payload.server.id !== payload.channelId
+          ? { id: payload.server.id, name: nonEmpty(payload.server.name) ? payload.server.name : undefined }
+          : undefined,
+      }
+      const known = touchSession(key)
+      const details = channel.name || channel.server || channel.kind
+      if (!details && (known || pendingSessions.has(queueKey({ context, key })))) return
       const createdBy = payload.createdBy && nonEmpty(payload.createdBy.id)
         ? { created_by: { id: payload.createdBy.id, ...(nonEmpty(payload.createdBy.displayName) ? { display_name: payload.createdBy.displayName } : {}) } }
         : {}
       const op = sessionOp(context, payload, { ...createdBy, ...(payload.createdAt ? { created_at: payload.createdAt } : {}) })
+      op.channel = channel
       enqueue(op)
       const createdAt = Date.parse(payload.createdAt)
       if (payload.threadId !== payload.channelId && createdAt >= freshSince && createdAt <= Date.now()) freshThreads.add(op)
@@ -325,9 +340,38 @@ export function createRecorder({
     try { handlers[action]?.(payload) } catch (error) { logger.warn?.(`wordpress-recorder: ${action} not recorded: ${error instanceof Error ? error.message : String(error)}`) }
   }
 
-  const findSession = async (recorder, key, scope) => {
+  const channelOwner = async (recorder, op) => {
+    const { platform: connector, channel_id: external_id } = op.metadata
+    // Channel IDs are site-local, even when two contexts see the same connector.
+    const key = JSON.stringify([recorder.url, op.scope])
+    const cached = spool.channels[key]
+    const { name, server } = op.channel ?? {}
+    const kind = op.channel ? op.channel.kind ?? cached?.kind ?? 'channel' : undefined
+    const changed = (name && name !== cached?.name) || (op.channel?.kind && kind !== cached?.kind)
+      || (server && (server.id !== cached?.server?.id || (server.name && server.name !== cached?.server?.name)))
+    let entry = cached
+    if (!cached || changed) {
+      if (server && (server.id !== cached?.server?.id || (server.name && server.name !== cached?.server?.name))) {
+        await runAbility(recorder, RECORD_CHANNEL_ABILITY, { connector, external_id: server.id, name: server.name })
+      }
+      const result = await runAbility(recorder, RECORD_CHANNEL_ABILITY, {
+        connector, external_id, name, kind, parent: server ? { external_id: server.id } : undefined,
+      })
+      const id = result?.channel?.id
+      if (!(Number.isSafeInteger(id) && id > 0) && !(typeof id === 'string' && /^[1-9]\d*$/.test(id))) {
+        throw new Error('WordPress recorder returned no channel id')
+      }
+      entry = { ...cached, id: String(id), ...(name && { name }), ...(kind && { kind }) }
+      if (server) entry.server = server.id === cached?.server?.id && !server.name ? cached.server : server
+    }
+    delete spool.channels[key]
+    spool.channels[key] = entry
+    return { type: 'channel', key: entry.id }
+  }
+
+  const findSession = async (recorder, key, scope, session_owner) => {
     for (let offset = 0; ; offset += PAGE_SIZE) {
-      const result = await runAbility(recorder, LIST_ABILITY, { scope, context: SESSION_CONTEXT, limit: PAGE_SIZE, offset })
+      const result = await runAbility(recorder, LIST_ABILITY, { session_owner, scope, context: SESSION_CONTEXT, limit: PAGE_SIZE, offset })
       if (!Array.isArray(result?.sessions)) throw new Error('WordPress recorder returned no session list')
       const match = result.sessions.find((row) => row?.metadata?.roadie_session_key === key && nonEmpty(row.session_id))
       if (match) return touchSession(key, match.session_id)
@@ -335,15 +379,16 @@ export function createRecorder({
     }
   }
 
-  const ensureSession = async (recorder, op) => {
+  const ensureSession = async (recorder, op, session_owner) => {
     const known = touchSession(op.key)
     if (known) return known
     if (!freshThreads.delete(op)) {
-      const found = await findSession(recorder, op.key, op.scope)
+      const found = await findSession(recorder, op.key, op.scope, session_owner)
       if (found) return found
     }
-    const parent = op.parent_key && (touchSession(op.parent_key) || await findSession(recorder, op.parent_key, op.scope))
+    const parent = op.parent_key && (touchSession(op.parent_key) || await findSession(recorder, op.parent_key, op.scope, session_owner))
     const result = await runAbility(recorder, CREATE_ABILITY, {
+      session_owner,
       agent: recorder.binding.agentSlug,
       context: SESSION_CONTEXT,
       scope: op.scope,
@@ -382,7 +427,10 @@ export function createRecorder({
         }
         const first = appends[0]
         const session = creates[0] ?? first?.session
-        const sessionId = touchSession(key) || (session ? await ensureSession(recorder, session) : first?.sessionId)
+        // Prefer the latest thread details over the bare message fallback.
+        const channel = creates.findLast((op) => op.channel) ?? session
+        const session_owner = channel ? await channelOwner(recorder, channel) : undefined
+        const sessionId = touchSession(key) || (session ? await ensureSession(recorder, session, session_owner) : first?.sessionId)
         if (!sessionId) throw new Error('WordPress recorder has no session for a legacy queued append')
         for (const op of creates) done.add(op)
         for (const op of appends) if (!op.session) op.sessionId = sessionId
@@ -396,7 +444,7 @@ export function createRecorder({
             recent.add(item.id)
           }
           if (messages.length) {
-            const result = await runAbility(recorder, APPEND_ABILITY, { session_id: sessionId, messages })
+            const result = await runAbility(recorder, APPEND_ABILITY, { session_id: sessionId, session_owner, messages })
             if (result?.session?.session_id !== sessionId) throw new Error('WordPress recorder returned no matching session after append')
           }
           spool.appended[key] = { ids: [...recent].slice(-MAX_TRACKED_IDS), last_active: Date.now() }
