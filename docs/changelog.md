@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.0.1] - 2026-12-20
+
+### Changed
+- Update homeboy to 0.558.8
+  - stage release batches before switching providers first
+  - record step timeout kills as timed_out
+
 ## [5.0.0] - 2026-12-20
 
 ### Changed
