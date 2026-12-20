@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.1.5] - 2026-12-20
+
+### Changed
+- Runtime sessions: save a new conversation as its agent's
+
 ## [5.1.4] - 2026-12-20
 
 ### Fixed
