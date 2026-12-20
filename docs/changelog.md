@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.1.0] - 2026-12-20
+
+### Added
+- keep recorded thread titles in sync with thread names
+
 ## [5.0.7] - 2026-12-20
 
 ### Changed
