@@ -14,7 +14,11 @@ systemctl() {
   echo "$*" >> "$calls"
   case "$1" in
     list-unit-files) printf '%s\n' "${services:-}" ;;
-    show) printf '%s\n' "${ceiling:-infinity}" ;;
+    show)
+      case "$2" in
+        --property=Version) printf '%s\n' "${systemd_version:-253}" ;;
+        *) printf '%s\n' "${ceiling:-infinity}" ;;
+      esac ;;
     daemon-reload) ;;
     *) return 1 ;;
   esac
@@ -110,6 +114,16 @@ assert_contains "$SYSTEMD_UNIT_DIR/wp.slice.d/wp-coding-agents-cpu.conf" 'CPUWei
 [ "$(grep -c '^daemon-reload$' "$calls")" -eq 1 ]
 host_resource_policy_reconcile
 [ "$(grep -c '^daemon-reload$' "$calls")" -eq 1 ]
+# The daemon and bridge allocations fit under MemoryLow at every ancestor.
+AGENT_MEMORY_HIGH_PERCENT=40 AGENT_MEMORY_MAX_PERCENT=55 systemd_version=254 host_resource_policy_reconcile
+for slice in wp.slice wp-coding.slice; do
+  assert_contains "$SYSTEMD_UNIT_DIR/$slice.d/wp-coding-agents-memory.conf" 'MemoryLow=4466765986'
+done
+assert_contains "$SYSTEMD_UNIT_DIR/wp-coding-agents.slice" 'MemoryLow=4466765986'
+host_resource_policy_reconcile
+[ ! -e "$SYSTEMD_UNIT_DIR/wp.slice.d/wp-coding-agents-memory.conf" ]
+[ ! -e "$SYSTEMD_UNIT_DIR/wp-coding.slice.d/wp-coding-agents-memory.conf" ]
+if grep -q '^MemoryLow=' "$SYSTEMD_UNIT_DIR/wp-coding-agents.slice"; then exit 1; fi
 # Repair drift, preserving unrelated operator drop-ins.
 echo '# operator' > "$SYSTEMD_UNIT_DIR/mariadb.service.d/operator.conf"
 echo 'stale' > "$SYSTEMD_UNIT_DIR/mariadb.service.d/wp-coding-agents-oom.conf"

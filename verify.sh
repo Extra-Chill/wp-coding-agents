@@ -56,6 +56,7 @@ source "$SCRIPT_DIR/lib/agents-md-guidance.sh"
 source "$SCRIPT_DIR/lib/systems-capabilities.sh"
 source "$SCRIPT_DIR/lib/codebox-database.sh"
 source "$SCRIPT_DIR/lib/composer-provision.sh"
+source "$SCRIPT_DIR/services/homeboy-daemon.sh"
 
 QUIET=false
 JSON=false
@@ -100,6 +101,11 @@ fail() {
 skip() {
   SKIPPED=$((SKIPPED + 1))
   _say "  skip  $1"
+}
+
+verification_warning() {
+  FINDINGS="${FINDINGS}WARNING: ${1}"$'\n'
+  _say "  WARN  $1"
 }
 
 section() { _say ""; _say "$1"; }
@@ -302,6 +308,9 @@ for unit in "$UNIT_DIR"/roadie*.service "$UNIT_DIR"/datamachine-worker.service "
   [ -f "$unit" ] || continue
   UNITS_CHECKED=$((UNITS_CHECKED + 1))
   name="$(basename "$unit")"
+  if [ "$name" = "$(homeboy_daemon_unit_name)" ]; then
+    homeboy_daemon_verify_delegation "$unit"
+  fi
   if [ "$(systemctl show "$name" --property=Slice --value 2>/dev/null)" != wp-coding-agents.slice ]; then
     warn "$name is outside the combined agent memory budget; run upgrade.sh and restart the unit"
   fi
@@ -622,8 +631,7 @@ fi
 if [ "$(uname -s)" != Darwin ] && [ -n "$DOCTOR_HOME" ]; then
   STATE_WARNING="$(agent_state_doctor "$DOCTOR_HOME" "$SITE_PATH")"
   if [ -n "$STATE_WARNING" ]; then
-    FINDINGS="${FINDINGS}WARNING: ${STATE_WARNING}"$'\n'
-    _say "  WARN  $STATE_WARNING"
+    verification_warning "$STATE_WARNING"
   fi
 fi
 
