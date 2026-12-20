@@ -1053,13 +1053,49 @@ PY
   PENDING_ITEMS+=("Roadie: link legacy wordpress-context.json people with wp datamachine chat-identity link (see upgrade log)")
 }
 
+# Like the runtime session upgrade, do bounded batches through WP-CLI,
+# never through a WordPress web request. A later run retries failed rows.
+_roadie_migrate_recorder_sessions() {
+  local url="$1" user="$2" agent="$3" cursor=0 moved=0 failed=0 output
+  while :; do
+    if ! output="$(wp_cmd eval-file "$SCRIPT_DIR/bridges/roadie/migrate-recorder-sessions.php" "$user" "$agent" "$cursor" --url="$url" 2>/dev/null | wp_cli_strip_php_diagnostics)"; then
+      warn '  WordPress recorder: legacy session migration failed; rerun setup or upgrade to retry'
+      return 1
+    fi
+    [ "$output" != unsupported ] || return 2
+    if ! [[ "$output" =~ ^([0-9]+)\ ([0-9]+)\ ([0-9]+)$ ]]; then
+      warn '  WordPress recorder: unexpected legacy session migration output'
+      return 1
+    fi
+    moved=$((moved + BASH_REMATCH[2]))
+    failed=$((failed + BASH_REMATCH[3]))
+    if [ "${BASH_REMATCH[1]}" = 0 ]; then break; fi
+    if [ "${BASH_REMATCH[1]}" -le "$cursor" ]; then return 1; fi
+    cursor="${BASH_REMATCH[1]}"
+  done
+  log "  WordPress recorder: migrated $moved legacy session(s), $failed failed for $agent"
+  [ "$failed" = 0 ]
+}
+
+# Revoke only the dedicated legacy credential, never the user's other passwords.
+_roadie_revoke_recorder_password() {
+  local url="$1" user="$2" ids id
+  ids="$(wp_cmd user application-password list "$user" --fields=uuid,name --format=json --url="$url" 2>/dev/null |
+    wp_cli_strip_php_diagnostics | jq -r '.[] | select(.name == "roadie-recorder") | .uuid | select(test("^[0-9a-fA-F-]{36}$"))')" || return 1
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    wp_cmd user application-password delete "$user" "$id" --url="$url" >/dev/null 2>&1 || return 1
+  done <<< "$ids"
+}
+
 # Provision credentials for opted-in contexts on this install. Generated
 # variable names are stable across runs of setup and upgrade.
 _roadie_provision_recorder() (
-  # Do not trace the one-time password or its persisted value.
+  # Do not trace the one-time token or its persisted value.
   set +x
   set -o pipefail
-  local config env_file plan key url user var password owner group contents
+  local config env_file plan key url agent var user token owner group contents existing ids id migration_status
+  local warned_unsupported=false
   config="${WP_CODING_AGENTS_ROADIE_CONTEXT_CONFIG:-$(_roadie_wordpress_context_file)}"
   [ -f "$config" ] || return 0
   [ "${DRY_RUN:-false}" != true ] || return 0
@@ -1085,7 +1121,16 @@ for key, binding in contexts.items():
     if local is False or not (enabled == '1' or local is True or shared is True or isinstance(local, dict) or isinstance(shared, dict)):
         continue
     settings = {**(shared if isinstance(shared, dict) else {}), **(local if isinstance(local, dict) else {})}
-    values = [key, settings.get('url') or '-', str(settings.get('user') or old_user or '-'), settings.get('passwordEnv') or '-']
+    agent = binding.get('agentSlug')
+    if not isinstance(agent, str) or not agent or agent.startswith('-'):
+        continue
+    # A local token config may already have been migrated while the shared
+    # defaults still serve contexts from other sites.
+    legacy = local if isinstance(local, dict) and local.get('tokenEnv') else settings
+    user = legacy.get('user') or (old_user if legacy.get('passwordEnv') else '')
+    if str(user).startswith('-'):
+        continue
+    values = [key, settings.get('url') or '-', agent, settings.get('tokenEnv') or '-', str(user or '-')]
     if all(isinstance(v, str) and v and not any(c in v for c in '\r\n\t') for v in values):
         print(*values, sep='\t')
 PY
@@ -1093,11 +1138,7 @@ PY
   [ -n "$plan" ] || return 0
   owner="${SERVICE_USER:-$(id -un)}"
   group="$(id -gn "$owner" 2>/dev/null || printf '%s' "$owner")"
-  while IFS=$'\t' read -r key url user var; do
-    if [ "$user" = - ]; then
-      warn '  WordPress recorder: configure recorder.user with the WordPress login'
-      continue
-    fi
+  while IFS=$'\t' read -r key url agent var user; do
     if [ "$url" = - ]; then
       url="$(wp_cmd option get home 2>/dev/null | wp_cli_strip_php_diagnostics)" || url=''
     fi
@@ -1106,55 +1147,93 @@ PY
       *) warn '  WordPress recorder: configure recorder.url with the site URL'; continue ;;
     esac
     if [ "$var" = - ]; then
-      var="WP_CODING_AGENTS_ROADIE_RECORDER_PASSWORD_$(python3 - "$url" "$user" <<'PY'
+      var="WP_CODING_AGENTS_ROADIE_RECORDER_TOKEN_$(python3 - "$url" "$agent" <<'PY'
 import hashlib, sys
 print(hashlib.sha256('\0'.join(sys.argv[1:]).encode()).hexdigest()[:16].upper())
 PY
 )"
     fi
     if ! [[ "$var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
-      warn '  WordPress recorder: passwordEnv must name an environment variable'
+      warn '  WordPress recorder: tokenEnv must name an environment variable'
       continue
     fi
+    if [ "$user" != - ]; then
+      migration_status=0
+      _roadie_migrate_recorder_sessions "$url" "$user" "$agent" || migration_status=$?
+      if [ "$migration_status" = 2 ]; then
+        if [ "$warned_unsupported" = false ]; then
+          warn '  WordPress recorder: legacy session migration requires Agents API 0.28 or newer; retry after updating the site'
+          warned_unsupported=true
+        fi
+        continue
+      fi
+      [ "$migration_status" = 0 ] || return 1
+    fi
     if [ -z "${!var:-}" ] && ! grep -q "^${var}=." "$env_file" 2>/dev/null; then
-      if ! [[ "$var" =~ ^WP_CODING_AGENTS_ROADIE_RECORDER_PASSWORD_[A-Z0-9_]+$ ]]; then
+      if ! [[ "$var" =~ ^WP_CODING_AGENTS_ROADIE_RECORDER_TOKEN_[A-Z0-9_]+$ ]]; then
         # Do not write arbitrary environment keys into a managed service.
-        warn '  WordPress recorder: supply the custom passwordEnv variable in the Roadie environment'
+        warn '  WordPress recorder: supply the custom tokenEnv variable in the Roadie environment'
         continue
       fi
       if ! [ -w "$(dirname "$env_file")" ] || { [ -e "$env_file" ] && ! [ -r "$env_file" ]; }; then
         warn '  WordPress recorder: root repair required to update the Roadie secrets directory'
         continue
       fi
-      local existing
-      if ! existing="$(wp_cmd user application-password list "$user" --fields=name --format=csv --url="$url" 2>/dev/null | wp_cli_strip_php_diagnostics)"; then
-        warn '  WordPress recorder: could not check existing application passwords'
+      if ! existing="$(wp_cmd datamachine agents token list "$agent" --format=json --url="$url" 2>/dev/null | wp_cli_strip_php_diagnostics)" ||
+        ! ids="$(jq -r '.[] | select(.label == "roadie-recorder") | .token_id | tostring | select(test("^[1-9][0-9]*$"))' <<< "${existing:-[]}")"; then
+        warn '  WordPress recorder: could not check existing agent tokens'
         continue
       fi
-      if grep -qx 'roadie-recorder' <<< "$existing"; then
-        warn '  WordPress recorder: application password already exists; restore its env value or revoke it before provisioning'
-        continue
-      fi
-      if ! password="$(wp_cmd user application-password create "$user" roadie-recorder --porcelain --url="$url" 2>/dev/null | wp_cli_strip_php_diagnostics)" || [[ ! "$password" =~ ^[[:alnum:]]{24}$ ]]; then
-        warn '  WordPress recorder: failed to provision an application password'
+      # Data Machine prints no JSON when there are no tokens. Tokens that do
+      # exist cannot be read back; revoke the recorder label before reminting.
+      while IFS= read -r id; do
+        [ -n "$id" ] || continue
+        if ! wp_cmd datamachine agents token revoke "$agent" "$id" --url="$url" >/dev/null 2>&1; then
+          warn '  WordPress recorder: failed to revoke a lost agent token'
+          continue 2
+        fi
+      done <<< "$ids"
+      if ! token="$(wp_cmd datamachine agents token create "$agent" --label=roadie-recorder --capabilities='["read"]' --format=json --url="$url" 2>/dev/null |
+        wp_cli_strip_php_diagnostics | jq -er '.raw_token' 2>/dev/null)" || [[ ! "$token" =~ ^datamachine_[[:alnum:]_-]+$ ]]; then
+        warn '  WordPress recorder: failed to provision an agent token'
         continue
       fi
       contents=''
-      [ ! -f "$env_file" ] || contents="$(<"$env_file")"$'\n'
-      _roadie_write_secret "$env_file" "${contents}${var}=${password}" "$owner" "$group" 0600 || return 1
+      if [ -f "$env_file" ]; then
+        contents="$(grep -v "^${var}=" "$env_file" || true)"
+        [ -z "$contents" ] || contents+=$'\n'
+      fi
+      _roadie_write_secret "$env_file" "${contents}${var}=${token}" "$owner" "$group" 0600 || return 1
     fi
-    python3 - "$config" "$key" "$url" "$user" "$var" <<'PY' || return 1
+    if [ "$user" != - ] && ! _roadie_revoke_recorder_password "$url" "$user"; then
+      warn '  WordPress recorder: could not revoke the legacy application password; rerun setup or upgrade to retry'
+      return 1
+    fi
+    python3 - "$config" "$key" "$url" "$var" <<'PY' || return 1
 import json, os, stat, sys, tempfile
-file, key, url, user, var = sys.argv[1:]
+file, key, url, var = sys.argv[1:]
 file = os.path.realpath(file)
 with open(file) as source:
     config = json.load(source)
 binding = config['contexts'][key]
 settings = dict(binding['recorder']) if isinstance(binding.get('recorder'), dict) else {}
-settings.update(url=url, user=user, passwordEnv=var)
-if settings == binding.get('recorder'):
-    sys.exit(0)
+settings.pop('user', None)
+settings.pop('passwordEnv', None)
+settings.update(url=url, tokenEnv=var)
+shared = config.get('recorder')
+changed = settings != binding.get('recorder')
 binding['recorder'] = settings
+if isinstance(shared, dict) and all(
+    ctx.get('recorder') is False or
+    (isinstance(ctx.get('recorder'), dict) and ctx['recorder'].get('tokenEnv')
+     and not {'user', 'passwordEnv'}.intersection(ctx['recorder']))
+    for ctx in config['contexts'].values() if isinstance(ctx, dict)
+):
+    changed |= 'user' in shared or 'passwordEnv' in shared
+    shared.pop('user', None)
+    shared.pop('passwordEnv', None)
+if not changed:
+    sys.exit(0)
 info = os.stat(file)
 with tempfile.NamedTemporaryFile(mode='w', dir=os.path.dirname(file), delete=False) as target:
     try:

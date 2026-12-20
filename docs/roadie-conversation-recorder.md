@@ -17,49 +17,74 @@ Set `recorder` on the context in `roadie-config/wordpress-context.json`:
     "site-agent": {
       "sitePath": "/srv/site",
       "agentSlug": "site-agent",
-      "recorder": { "url": "https://example.com", "user": "agent" }
+      "recorder": { "url": "https://example.com" }
     }
   }
 }
 ```
 
-On managed local WordPress installs, setup and upgrade provision an application
-password named `roadie-recorder` for the WordPress login in `recorder.user`.
-If `url` is omitted, they use the WordPress `home` URL. They store the password
-in the service's private (`0600`) `wordpress-recorder.env` file and add its
-variable name as `recorder.passwordEnv`. Leave `passwordEnv` unset to let the
-installer choose it; if you supply a custom name, supply its value yourself.
-Subsequent runs reuse the managed credential. If the env file is lost, restore
-it from a secure backup or revoke the application password before rerunning
-setup or upgrade; WordPress cannot show the password again.
+On managed local WordPress installs, setup and upgrade provision a Data Machine
+agent token named `roadie-recorder` with the `read` capability for the context's
+`agentSlug`. If `url` is omitted, they use the WordPress `home` URL. They store
+the token in the service's private (`0600`) `wordpress-recorder.env` file and add
+its variable name as `recorder.tokenEnv`. Leave `tokenEnv` unset to let the
+installer choose it. Subsequent runs reuse the managed token. If its env value
+is missing, setup or upgrade revokes the old recorder token and mints a new one:
+Data Machine cannot show the token again.
 
-For an external WordPress site or a hand-managed service, provide all three
-fields and set the named variable in Roadie's environment to the application
-password. Use HTTPS outside of local development. Do not put the password itself
-in JSON or in a service template. Restart Roadie after changing its environment.
+For an external WordPress site or a hand-managed service, set `recorder.url` and
+`recorder.tokenEnv` and provide that variable in Roadie's environment. Mint the
+token on the target site:
+
+```sh
+wp datamachine agents token create site-agent --label=roadie-recorder --capabilities='["read"]' --format=json
+```
+
+The `raw_token` is shown only once. Use HTTPS outside of local development, keep
+the token out of JSON config and service templates, and restart Roadie after
+changing its environment.
 
 A channel uses the context in `channelContexts`, falling back to
 `defaultContext`. Top-level `recorder` settings can supply defaults; a context
 with `recorder: false` opts out. Legacy opt-ins (`recorder: true` or
-`WP_CODING_AGENTS_ROADIE_RECORDER=1`) still require REST credentials. For
-provisioning, `WP_CODING_AGENTS_ROADIE_RECORDER_USER` can supply a missing login.
-The context's CLI `transport` is not used for recording.
+`WP_CODING_AGENTS_ROADIE_RECORDER=1`) still require a token. The context's CLI
+`transport` is not used for recording.
 
-Use WordPress with the core Abilities REST API and an Agents API release that
-includes [idempotent conversation appends](https://github.com/Automattic/agents-api/pull/625).
-The WordPress user must be authorized to use the conversation abilities. Each
-request posts `{ "input": { ... } }` to
-`{url}/wp-json/wp-abilities/v1/abilities/{ability}/run` using HTTP Basic auth.
+Use WordPress with the core Abilities REST API and Data Machine with Agents API
+0.28 or newer. Verify the installed Data Machine build actually bundles or loads
+that Agents API version before enabling the recorder. Requests post `{ "input": { ... } }` to
+`{url}/wp-json/wp-abilities/v1/abilities/{ability}/run` with
+`Authorization: Bearer datamachine_...`. The bridge authenticates as its agent,
+not a WordPress user, and can record only its own agent's threads.
+
+## Upgrade from an application password
+
+The recorder no longer reads `user` or `passwordEnv`. On a managed installation,
+setup or upgrade migrates the old user's Roadie sessions for that context's
+agent in WP-CLI batches, provisions the agent token, revokes only that user's
+`roadie-recorder` application password, and replaces the old settings with `url`
+and `tokenEnv`. Migration keeps session IDs and lineage and backfills
+participants from message authors. It is safe to retry and never runs in a web
+request. If the channel store is unavailable, the installer warns and keeps the
+old settings for a retry after the site is updated. For a hand-managed site, run
+the same migration script with `wp eval-file` (arguments: old login, agent slug,
+and cursor starting at `0`; repeat with the reported cursor until it is `0`),
+switch the config and environment, and revoke the old password on that site.
 
 ## What is recorded
 
+- **Server and channel.** `agents/record-channel` records the platform as the
+  connector, a server when provided, and the channel with its name, kind and
+  parent server. If only a message arrives, it records the channel without those
+  details. The spool caches channel IDs and sends updates when details change.
 - **One session per thread.** `agents/create-conversation-session` uses the
-  authenticated user's site workspace and the context's `agentSlug`. The
-  conversation has `context: "chat"`, scope `<platform>:<channelId>` and
+  recorded channel as `session_owner` and the context's `agentSlug` as `agent`.
+  The conversation has `context: "chat"`, scope `<platform>:<channelId>` and
   metadata `roadie_session_key: "<platform>:<threadId>"`. A fork supplies
-  `parent_session_id` if the parent can be resolved. On a cache miss for an
-  existing thread, the recorder pages through `agents/list-conversation-sessions`
-  in the same scope and matches the metadata key before creating a session.
+  `parent_session_id` if the parent can be resolved. On a cache miss, the
+  recorder lists sessions under the same channel owner and scope and matches
+  the metadata key before creating a session. A person can read that channel's
+  threads when one of their linked identities has posted there.
 - **One item per visible message.** `agents/append-conversation-session`
   receives `id: "<platform>:<messageId>"`, `role` (`user` or `assistant`),
   `content` and metadata such as the author, timestamp and attachment links.
