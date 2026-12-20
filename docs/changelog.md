@@ -1,5 +1,11 @@
 # Changelog
 
+## [4.0.3] - 2026-12-20
+
+### Changed
+- Update @extrachill/roadie to 0.106.0
+  - include channel and server metadata in thread_created
+
 ## [4.0.2] - 2026-12-20
 
 ### Changed
