@@ -242,7 +242,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 			$created = false;
 			if ( null === $session ) {
 				$owner = array( 'type' => 'user', 'key' => (string) $user_id );
-				$created = $session_id === $store->create_named_session( $session_id, $scope, $owner );
+				// The agent that saves a conversation first owns it, so Agents API lists it as that agent's.
+				$created = $session_id === $store->create_named_session( $session_id, $scope, $owner, $agent_slug );
 				// A concurrent first push may have created the session. Authorize the winner.
 				$session = WP_Agent_Conversation_Sessions::get_owned_session( $store, $session_id, $scope, $owner );
 				if ( $session_id !== ( $session['session_id'] ?? null ) ) { return self::forbidden(); }
