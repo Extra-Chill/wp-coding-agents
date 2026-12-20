@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.0.3] - 2026-12-20
+
+### Changed
+- Update homeboy to 0.559.0
+  - replay retained runner results during Cook recovery
+  - re-adopt local children by portable process start identity
+
 ## [5.0.2] - 2026-12-20
 
 ### Changed
