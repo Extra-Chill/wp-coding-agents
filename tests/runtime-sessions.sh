@@ -466,6 +466,7 @@ import json, sys
 session = json.load(open(sys.argv[1]))["session"]
 assert session["title"] == "Ask the runtime"
 assert session["session_id"] == "shared"
+assert session["agent_slug"] == "runtime-agent"
 assert "runtime_conversation" not in session["metadata"]
 messages = session["messages"]
 assert [(m["role"], m["content"], m["metadata"].get("agent_slug")) for m in messages] == [
@@ -480,7 +481,7 @@ for m in (messages[0], messages[3]):
     assert m["metadata"]["author_display_name"] == sys.argv[3]
     assert m["metadata"]["author_is_bot"] is False
 PY
-step 'push appends newly projected messages with authors and preserves the other agent reply'
+step 'push saves a new conversation as its agent, appends newly projected messages with authors, and preserves the other agent reply'
 
 # Shrinking the projection keeps history and lets the next save append again.
 head -n 1 "$TMP/multi-agent.jsonl" > "$TMP/reset.jsonl"
