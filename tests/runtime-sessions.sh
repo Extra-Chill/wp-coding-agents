@@ -229,7 +229,14 @@ wp --user=agent coding-agents session pull conv-962 > "$TMP/pulled.jsonl"
 cmp "$FIXTURE" "$TMP/pulled.jsonl"
 step "pull is byte-identical ($(wc -c < "$FIXTURE") bytes)"
 
-# 3. A second push updates the same session.
+# 3. A second push updates the same session, including after a schema upgrade.
+# shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+wp eval '
+global $wpdb;
+if ( false === $wpdb->query( "ALTER TABLE {$wpdb->prefix}wp_coding_agents_runtime_sessions DROP COLUMN pushed_messages" ) ) {
+    WP_CLI::error( "Could not recreate the previous schema." );
+}
+update_option( "wp_coding_agents_runtime_sessions_schema", 1 );'
 { cat "$FIXTURE"; printf '%s\n' '{"type":"message","id":"ffff0001","parentId":"0216e280","timestamp":"2026-12-05T16:20:00.000Z","message":{"role":"user","content":"Thanks!","timestamp":1796487600000}}'; } > "$TMP/grown.jsonl"
 second="$(wp --user=agent coding-agents session push conv-962 --porcelain < "$TMP/grown.jsonl")"
 [ "$first" = "$second" ] || { echo "FAIL: second push created $second instead of updating $first"; exit 1; }
@@ -337,5 +344,66 @@ replacement="$(wp --user=agent coding-agents session push conv-962 --porcelain <
 [ "$replacement" != "$first" ]
 wp --user=agent coding-agents session pull conv-962 | cmp "$FIXTURE" -
 step 'push can reuse the conversation ID after its Agents API session is deleted'
+
+# A different agent may append between saves of the same Pi conversation.
+cat > "$TMP/multi-agent.jsonl" <<'JSONL'
+{"type":"message","message":{"role":"user","content":"Ask the runtime"}}
+{"type":"message","message":{"role":"assistant","content":"Runtime reply"}}
+JSONL
+shared="$(wp --user=agent coding-agents session push shared --agent=runtime-agent --porcelain < "$TMP/multi-agent.jsonl")"
+cat > "$TMP/append-other-agent.php" <<'PHP'
+<?php
+$store = AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions::get_store();
+if ( ! $store->append_messages( $args[0], array( array(
+    'role' => 'assistant',
+    'content' => 'Other agent reply',
+    'metadata' => array( 'agent_slug' => 'other-agent' ),
+) ) ) ) {
+    WP_CLI::error( 'Could not append the other agent reply.' );
+}
+PHP
+wp --user=agent eval-file "$TMP/append-other-agent.php" "$shared"
+cat >> "$TMP/multi-agent.jsonl" <<'JSONL'
+{"type":"message","message":{"role":"user","content":"Ask again"}}
+{"type":"message","message":{"role":"assistant","content":"Second runtime reply"}}
+JSONL
+[ "$(wp --user=agent coding-agents session push shared --agent=runtime-agent --porcelain < "$TMP/multi-agent.jsonl")" = "$shared" ]
+wp --user=agent eval-file "$TMP/get-session.php" "$shared" > "$TMP/shared.json"
+agent_id="$(wp user get agent --field=ID)"
+agent_name="$(wp user get agent --field=display_name)"
+python3 - "$TMP/shared.json" "$agent_id" "$agent_name" <<'PY'
+import json, sys
+session = json.load(open(sys.argv[1]))["session"]
+assert session["title"] == "Ask the runtime"
+assert session["metadata"]["runtime_conversation"] == "shared"
+messages = session["messages"]
+assert [(m["role"], m["content"], m["metadata"].get("agent_slug")) for m in messages] == [
+    ("user", "Ask the runtime", None),
+    ("assistant", "Runtime reply", "runtime-agent"),
+    ("assistant", "Other agent reply", "other-agent"),
+    ("user", "Ask again", None),
+    ("assistant", "Second runtime reply", "runtime-agent"),
+]
+for m in (messages[0], messages[3]):
+    assert m["metadata"]["author_id"] == sys.argv[2]
+    assert m["metadata"]["author_display_name"] == sys.argv[3]
+    assert m["metadata"]["author_is_bot"] is False
+PY
+step 'push appends newly projected messages with authors and preserves the other agent reply'
+
+# Shrinking the projection keeps history and lets the next save append again.
+head -n 1 "$TMP/multi-agent.jsonl" > "$TMP/reset.jsonl"
+wp --user=agent coding-agents session push shared --porcelain < "$TMP/reset.jsonl" > /dev/null
+printf '%s\n' '{"type":"message","message":{"role":"assistant","content":"Reply after reset"}}' >> "$TMP/reset.jsonl"
+wp --user=agent coding-agents session push shared --porcelain < "$TMP/reset.jsonl" > /dev/null
+wp --user=agent eval-file "$TMP/get-session.php" "$shared" > "$TMP/reset-session.json"
+python3 - "$TMP/shared.json" "$TMP/reset-session.json" <<'PY'
+import json, sys
+before, after = (json.load(open(path))["session"]["messages"] for path in sys.argv[1:])
+assert after[:-1] == before
+assert after[-1]["content"] == "Reply after reset"
+assert "agent_slug" not in (after[-1].get("metadata") or {})
+PY
+step 'a shorter projection preserves history and resets the cursor'
 
 echo 'PASS: runtime sessions round-trip through the site-local runtime table'

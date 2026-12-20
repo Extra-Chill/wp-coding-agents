@@ -20,7 +20,7 @@ Run them as the user who owns the conversation (`--user=<user>`), through
 whatever transport reaches the site (`wp-control`, or `site-exec wp …`).
 
 ```bash
-wp --user=agent coding-agents session push <conversation> [--porcelain] < session.jsonl
+wp --user=agent coding-agents session push <conversation> [--agent=<slug>] [--porcelain] < session.jsonl
 wp --user=agent coding-agents session pull <conversation> > session.jsonl
 wp --user=agent coding-agents session list
 ```
@@ -29,7 +29,10 @@ wp --user=agent coding-agents session list
   conversation session owned by the current user. `<conversation>` is the
   runtime's conversation ID, 1–191 characters of letters, digits, `.`, `_`,
   `:` or `-`. Later pushes for the same user and conversation update that
-  session instead of creating another.
+  session instead of creating another. Push requires Agents API 0.32.0 or later.
+  Configure the runtime's save command with `--agent=<slug>` when the runtime
+  knows the answering agent (for example, the `agent` in a WordPress chat
+  turn's event attributes). Omit the flag when no slug is available.
   `--porcelain` prints only the Agents API session ID.
 - `pull` writes the stored file to stdout byte for byte. Exit status `3` means
   no session is stored for that user and conversation. Any other failure exits
@@ -93,10 +96,13 @@ so.
   file is kept. `pull` checks the hash before writing anything.
 - Agents API metadata exposes `runtime_conversation` without the raw file.
   The legacy `wp_coding_agents_runtime` key stays private until migration.
-- The session's `messages` hold a projection: the plain text of Pi `message`
-  entries with role `user` or `assistant`, in file order, as
-  `{ "role", "content" }`. Thinking, tool calls and tool results are left out.
-  Any client can read them, for example with `agents/get-conversation-session`.
+- Push appends only new projected Pi messages to the shared transcript, in
+  file order, without replacing messages from other agents. The projection
+  includes plain user and assistant text, not thinking, tool calls or tool
+  results. User messages are attributed to the pushing WordPress user, and
+  assistant messages use the supplied agent slug, if any. If the projection
+  shrinks, the runtime's saved count resets without changing the transcript.
+  Clients can read the messages with `agents/get-conversation-session`.
 - On creation the title is the first 80 characters of the first message.
 
 Sessions are private to their owner under the store's existing visibility and
