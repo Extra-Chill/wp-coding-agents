@@ -206,7 +206,7 @@ const turnEvent = (runId, claim, overrides = {}) => ({
   conversation_id: overrides.conversation ?? 'wpca-1',
   runtime_id: RUNTIME_ID,
   message: overrides.message ?? 'deploy the fix',
-  attributes: { agent: 'franklin', run_id: runId, actor_user_id: '7', runtime_conversation_id: 'rc-1', ...(claim ? { claim_token: claim } : {}) },
+  attributes: { agent: 'franklin', run_id: runId, actor_user_id: '7', ...(claim ? { claim_token: claim } : {}) },
   ...(overrides.attachments ? { attachments: overrides.attachments } : {}),
 })
 const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-chat', external_id: `input-${n}`, type: 'chat_input', conversation_id: conversation, runtime_id: RUNTIME_ID, message: 'input', attributes: { run_id: runId, actor_user_id: '7' } })
@@ -370,7 +370,7 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
 
   // --- agents/cancel-chat-run aborts: the queued chat_cancel stops the
   // session and finalizes the run as cancelled.
-  const cancelled = await post({ source: 'agents-chat', external_id: 'cancel-run_2', type: 'chat_cancel', conversation_id: 'wpca-1', runtime_id: RUNTIME_ID, message: 'cancel', attributes: { run_id: 'run_2', actor_user_id: '7', runtime_conversation_id: 'rc-1' } })
+  const cancelled = await post({ source: 'agents-chat', external_id: 'cancel-run_2', type: 'chat_cancel', conversation_id: 'wpca-1', runtime_id: RUNTIME_ID, message: 'cancel', attributes: { run_id: 'run_2', actor_user_id: '7' } })
   assert.deepEqual([cancelled.status, cancelled.body.cancelled], [200, true])
   assert.equal(rt.aborted.length, 1)
   assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_2', status: 'cancelled' })

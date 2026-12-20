@@ -16,30 +16,31 @@ that install mu-plugins themselves copy
 
 ## Commands
 
-Run them as the user who owns the conversation (`--user=<user>`), through
-whatever transport reaches the site (`wp-control`, or `site-exec wp …`).
+Run them as the current user (`--user=<user>`), through whatever transport
+reaches the site (`wp-control`, or `site-exec wp …`). A conversation has one
+identifier: its Agents API session ID.
 
 ```bash
-wp --user=agent coding-agents session push <conversation> [--agent=<slug>] [--porcelain] < session.jsonl
-wp --user=agent coding-agents session pull <conversation> > session.jsonl
+wp --user=agent coding-agents session push <session-id> [--agent=<slug>] [--porcelain] < session.jsonl
+wp --user=agent coding-agents session pull <session-id> > session.jsonl
 wp --user=agent coding-agents session list
 ```
 
-- `push` reads the runtime's session file on stdin and upserts one
-  conversation session owned by the current user. `<conversation>` is the
-  runtime's conversation ID, 1–191 characters of letters, digits, `.`, `_`,
-  `:` or `-`. Later pushes for the same user and conversation update that
-  session instead of creating another. Push requires Agents API 0.32.0 or later.
-  Configure the runtime's save command with `--agent=<slug>` when the runtime
-  knows the answering agent (for example, the `agent` in a WordPress chat
-  turn's event attributes). Omit the flag when no slug is available.
-  `--porcelain` prints only the Agents API session ID.
-- `pull` writes the stored file to stdout byte for byte. Exit status `3` means
-  no session is stored for that user and conversation. Any other failure exits
-  `1`.
-- `list` prints the ID of each of the current user's conversations with a
-  stored session, one per line, newest first. A runtime can use this list at
-  startup to decide which conversations need restoring, even during migration.
+- `push` saves stdin under the supplied session ID. If that ID does not exist,
+  it creates it verbatim, owned by the current user in the site's workspace.
+  Push requires Agents API 0.32.0 or later and a store that supports named
+  sessions and summary updates (such as the table and posts stores).
+  Pass `--agent=<slug>` when the runtime knows the answering agent, for
+  example from a chat turn's `agent` attribute. `--porcelain` prints only
+  the supplied session ID.
+- `pull` writes the stored file to stdout byte for byte. Exit `3` means no
+  session exists under that ID or an accessible session has no runtime file.
+  A denied read or any other failure exits `1`, without writing a file.
+- `list` prints accessible session IDs with saved files, one per line, newest
+  first, without loading their payloads.
+
+Agents API checks access on existing sessions: only the owner of a user-owned
+session or a participant in a channel-owned session may restore or save it.
 
 ## Migrating an existing site
 
@@ -58,11 +59,18 @@ the Agents API table store and covers all owners on the selected site (no
 `--user` needed). If the site still has Agents API session posts to import,
 finish that import with `wp agents sessions migrate --from=posts --to=table`.
 
-Until migration completes, `list` includes both runtime-table conversations
-and legacy conversations in the Agents API table store without loading their
-session files. After migration it lists only runtime-table conversations.
-An unmigrated session can still be pulled, and a push to it moves the payload
-and updates the same Agents API session.
+Run migration before resuming traffic on an upgraded site. It renames existing
+sessions to their former runtime keys (including hosted `u<user>-<hash>` keys),
+preserving the transcript and parent references. It moves legacy metadata
+payloads into the runtime table and removes the old metadata alias. There is
+no fallback lookup by a previous ID and unmigrated payloads are not listed
+or restored. Only this job upgrades v1 and v2 to v3: it adds a nullable cursor
+column if needed, preserves any saved cursor when renaming a session, and
+removes the old mapping columns and index once all rows have moved. Push
+refuses saves against the old schema. If a target ID is
+already taken, the job reports and skips that row without replacing either
+session. Resolve the conflict before retrying. Non-table stores are reported
+as unmigrated.
 
 ## Before and after each turn
 
@@ -90,23 +98,28 @@ the host already registered a store through `wp_agent_conversation_store`. If
 Agents API is not loaded or no store resolves, the commands exit `1` and say
 so.
 
-- The runtime table keys sessions by user and runtime conversation ID and stores
+- The runtime table keys files by Agents API session ID alone and stores
   the raw file gzip-compressed and base64-encoded with its byte length and
   SHA-256. Tool calls, compaction and branch entries survive because the whole
   file is kept. `pull` checks the hash before writing anything.
-- Agents API metadata exposes `runtime_conversation` without the raw file.
-  The legacy `wp_coding_agents_runtime` key stays private until migration.
-- Push appends only new projected Pi messages to the shared transcript, in
-  file order, without replacing messages from other agents. The projection
-  includes plain user and assistant text, not thinking, tool calls or tool
-  results. User messages are attributed to the pushing WordPress user, and
-  assistant messages use the supplied agent slug, if any. If the projection
-  shrinks, the runtime's saved count resets without changing the transcript.
-  Clients can read the messages with `agents/get-conversation-session`.
+- Agents API keeps a private saved-file marker so a newly recreated session
+  does not restore a leftover file for the previous session. The legacy
+  `wp_coding_agents_runtime` key stays private until migration.
+- Push appends only new projected Pi messages in file order without replacing
+  the shared transcript or other agents' messages. The projection includes
+  plain user and assistant text, not thinking, tool calls or tool results.
+  User messages are attributed to the pushing WordPress user; assistant
+  messages use the supplied agent slug, if any. Clients can read the messages
+  with `agents/get-conversation-session`.
+- Push checkpoints `pushed_messages` by session ID after each batch of up to
+  100 messages so a retry can resume. For a legacy file with no saved cursor,
+  the existing transcript length is the baseline. A shorter projection
+  resets the cursor to its new length without truncating the transcript.
 - On creation the title is the first 80 characters of the first message.
 
-Sessions are private to their owner under the store's existing visibility and
-capability rules. Another user's `pull` reports not found.
+An inbound Agents API chat event carries the session ID in `conversation_id`.
+The bridge separately binds the session to the configured `runtime_id` for
+routing; it does not allocate another conversation ID.
 
 ## Size limit
 

@@ -34,10 +34,13 @@ class WP_REST_Request implements ArrayAccess {
 
 class FakeDb {
 	public string $prefix = 'wp_'; public int $insert_id = 0; public array $rows = array();
+	public ?string $old_binding_column = 'runtime_conversation_id';
+	public function esc_like( string $value ): string { return addcslashes( $value, '_%\\' ); }
 	public function prepare( string $query, ...$args ): string { return json_encode( array( $query, $args ) ); }
 	private function args( string $prepared ): array { return json_decode( $prepared, true )[1]; }
 	public function query( string $prepared ): int|false {
 		[$sql, $a] = json_decode( $prepared, true );
+		if ( 'ALTER TABLE %i DROP COLUMN %i' === $sql && $a[1] === $this->old_binding_column ) { $this->old_binding_column = null; return 0; }
 		if ( str_starts_with( $sql, 'INSERT IGNORE' ) ) { foreach ( $this->rows as $r ) { if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] ) return 0; } $this->insert_id = count( $this->rows ) + 1; $this->rows[] = array( 'id' => $this->insert_id, 'source' => $a[0], 'external_id' => $a[1], 'runtime_id' => $a[2], 'envelope' => $a[3], 'status' => 'queued', 'attempts' => 0, 'available_at' => $a[4], 'lease_token' => null, 'lease_expires_at' => null ); return 1; }
 		if ( str_contains( $sql, 'SET runtime_id = %s' ) ) { foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[1] && '' === $r['runtime_id'] ) { $r['runtime_id'] = $a[0]; return 1; } return 0; }
 		if ( str_contains( $sql, "SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at") && str_contains( $sql, "lease_expires_at <") ) { foreach ( $this->rows as &$r ) if ( $r['status'] === 'leased' && $r['lease_expires_at'] < $a[1] ) { $r['status'] = 'queued'; $r['lease_token'] = null; $r['lease_expires_at'] = null; } return 1; }
@@ -46,7 +49,7 @@ class FakeDb {
 		if ( str_contains( $sql, "SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, available_at") ) { foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[2] && $r['status'] === 'leased' && $r['lease_token'] === $a[3] ) { $r['status'] = 'queued'; $r['lease_token'] = null; $r['available_at'] = $a[0]; return 1; } return 0; }
 		return 0;
 	}
-	public function get_var( string $prepared ): mixed { [$sql, $a] = json_decode( $prepared, true ); if ( str_starts_with( $sql, 'SHOW TABLES LIKE' ) ) return $a[0]; foreach ( $this->rows as $r ) if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] ) return $r['id']; return null; }
+	public function get_var( string $prepared ): mixed { [$sql, $a] = json_decode( $prepared, true ); if ( str_starts_with( $sql, 'SHOW TABLES LIKE' ) ) return $a[0]; if ( str_starts_with( $sql, 'SHOW COLUMNS' ) ) return $this->old_binding_column; foreach ( $this->rows as $r ) if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] ) return $r['id']; return null; }
 	public function get_row( string $prepared, mixed $format ): ?array { [$sql, $a] = json_decode( $prepared, true ); if ( str_contains( $sql, "WHERE") && str_contains( $sql, "status = 'queued'") ) { preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', $sql, $owner ); foreach ( $this->rows as $r ) if ( $r['status'] === 'queued' && $r['available_at'] <= $a[0] && '' !== $r['runtime_id'] && ( empty( $owner[1] ) || $r['runtime_id'] === $owner[1] ) ) return array( 'id' => $r['id'] ); } foreach ( $this->rows as $r ) if ( $r['id'] === (int) $a[0] && $r['lease_token'] === $a[1] ) return array( 'id' => $r['id'], 'envelope' => $r['envelope'], 'attempts' => $r['attempts'] ); return null; }
 	public function get_results( string $sql, mixed $format ): array { return array_values( array_filter( $this->rows, static fn( $row ) => '' === $row['runtime_id'] ) ); }
 }
@@ -76,7 +79,7 @@ $recovered = WpCodingAgents_Inbound_Events::claim();
 $assert( 'stale lease is recovered before a new claim', is_array( $recovered ) && 3 === $wpdb->rows[0]['attempts'] );
 $assert( 'lease owner can acknowledge exactly once', WpCodingAgents_Inbound_Events::acknowledge( $recovered['id'], $recovered['lease_token'] ) && ! WpCodingAgents_Inbound_Events::acknowledge( $recovered['id'], $recovered['lease_token'] ) );
 WpCodingAgents_Inbound_Events::install(); WpCodingAgents_Inbound_Events::install();
-$assert( 'schema installation is version-gated', 2 === $db_delta_calls );
+$assert( 'schema upgrade drops the old binding ID and is version-gated', null === $wpdb->old_binding_column && 2 === $db_delta_calls );
 
 add_filter( 'wp_coding_agents_inbound_event_adapter_config', static function( array $config, string $adapter ): array { $config['slack'] = array( 'signing_secret' => 'test-signing-secret', 'runtime_id' => 'opaque-runtime-id', 'allowed_team_ids' => array( 'T123' ), 'allowed_channel_ids' => array( 'C123' ) ); return $config; } );
 $payload = json_encode( array( 'type' => 'event_callback', 'team_id' => 'T123', 'event_id' => 'slack-event-1', 'event' => array( 'type' => 'message', 'user' => 'U123', 'channel' => 'C123', 'ts' => '1710000000.000001', 'text' => 'signed hello' ) ) );
