@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.1.1] - 2026-12-20
+
+### Changed
+- Update @extrachill/roadie to 0.107.0
+  - emit thread_renamed when a held thread's name changes
+
+### Fixed
+- retain managed VPS per-service resource history
+
 ## [5.1.0] - 2026-12-20
 
 ### Added
