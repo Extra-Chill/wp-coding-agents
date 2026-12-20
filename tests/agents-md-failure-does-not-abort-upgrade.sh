@@ -51,6 +51,8 @@ PHASES_AFTER=(
   echo 'INSTALLATION_OPERATION_UPGRADE=upgrade'
   echo '_run_filter_active() { return 0; }'
   echo 'update_data_machine_plugins() { :; }'
+  echo 'remove_legacy_compose_agents_md_constant() { :; }'
+  echo 'warn() { :; }'
   echo 'convergence_run() { :; }'
   echo 'reconciler_print_partial_evidence() { echo "RAN reconciler_print_partial_evidence"; }'
 

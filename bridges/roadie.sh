@@ -1010,7 +1010,7 @@ RETIRED_ROADIE_PLUGIN_MODULES=(
 # from a release zip is not updated by upgrade.sh. So before the bridge touches
 # the plugin files or ROADIE_PLUGINS, the target site must provide the ability.
 ROADIE_IDENTITY_ABILITY=datamachine/resolve-chat-person
-ROADIE_IDENTITY_MIN_DATAMACHINE=0.184.0
+ROADIE_IDENTITY_MIN_DATAMACHINE=0.244.1
 
 _roadie_wordpress_context_file() {
   printf '%s/wordpress-context.json\n' "$(roadie_config_dir)"

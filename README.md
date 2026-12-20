@@ -463,8 +463,8 @@ WordPress database, and Agents API stores the visible messages. See
 [runtime sessions](docs/runtime-sessions.md) for setup and migration.
 The opt-in Roadie conversation recorder also uses Agents API to record each
 Roadie thread's visible messages; see [Roadie conversation recorder](docs/roadie-conversation-recorder.md).
-The agent's context from Data Machine (0.236.4 or later) also carries the
-agent's model, as `agent.model`, so the runtime can run the model the site chose.
+This integration expects Data Machine 0.244.1 or later. Data Machine includes
+`agent.model` in the agent's context so the runtime can use the model the site chose.
 A long-running process that runs turns for callers serves the
 [turn contract](docs/turn-contract.md) (`wca-turn/1`), which uses these commands
 as its session store.

@@ -10,7 +10,7 @@ install_data_machine() {
     log "  $(wp_cli_transport_display) plugin activate data-machine --url=subsite.$SITE_DOMAIN $WP_ROOT_FLAG"
   fi
 
-  set_compose_agents_md_constant
+  remove_legacy_compose_agents_md_constant
 }
 
 # Intelligence builds on Data Machine (wiki, federated search, sources), so it
@@ -28,28 +28,23 @@ install_intelligence() {
   fi
 }
 
-# Write the DATAMACHINE_COMPOSE_AGENTS_MD gate to wp-config.php.
-#
-# This boolean constant turns ON core-owned AGENTS.md composition in Data
-# Machine (see data-machine#2640). wp-coding-agents is the rightful writer
-# because its presence is the signal that an external coding agent lives here —
-# installs without one stay default-OFF and emit zero AGENTS.md noise.
-#
-# Uses an idempotent grep-guard and respects DRY_RUN / IS_STUDIO / wp-config.php
-# existence. Written as a raw
-# boolean (true) via --raw so the define is `define( ..., true )`, not the
-# string "true". Safe to (re-)run on both setup and upgrade; harmless even if
-# core does not yet read the constant.
-set_compose_agents_md_constant() {
-  if [ "$DRY_RUN" = false ] && [ -f "$SITE_PATH/wp-config.php" ] && [ "$IS_STUDIO" = false ]; then
-    if ! grep -q 'DATAMACHINE_COMPOSE_AGENTS_MD' "$SITE_PATH/wp-config.php"; then
-      wp_cmd config set DATAMACHINE_COMPOSE_AGENTS_MD true --raw --type=constant
-      log "Set DATAMACHINE_COMPOSE_AGENTS_MD to true"
-    else
-      log "DATAMACHINE_COMPOSE_AGENTS_MD already defined in wp-config.php"
-    fi
-  elif [ "$DRY_RUN" = true ]; then
-    echo -e "${BLUE}[dry-run]${NC} $(wp_cli_transport_display) config set DATAMACHINE_COMPOSE_AGENTS_MD true --raw --type=constant"
+# Data Machine now enables composition through memory-file registration.
+# Clean up the gate written by earlier setup runs, without touching Studio or
+# externally managed WordPress configuration.
+remove_legacy_compose_agents_md_constant() {
+  local constant=DATAMACHINE_COMPOSE_AGENTS_MD
+  [ "${IS_STUDIO:-false}" != true ] && [ "${EXTERNAL_WORDPRESS:-false}" != true ] || return 0
+  [ -f "$SITE_PATH/wp-config.php" ] || return 0
+  grep -Fq "$constant" "$SITE_PATH/wp-config.php" || return 0
+
+  if [ "$DRY_RUN" = true ]; then
+    echo -e "${BLUE}[dry-run]${NC} $(wp_cli_transport_display) config delete $constant --type=constant (if defined)"
+    return 0
+  fi
+
+  if wp_cmd config has "$constant" --type=constant; then
+    wp_cmd config delete "$constant" --type=constant || return $?
+    log "Removed legacy $constant from wp-config.php"
   fi
 }
 

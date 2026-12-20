@@ -144,7 +144,7 @@ run_bridge_step; rc=$?
 [ ! -e "$PLUGINS_DIR/wordpress-platform.mjs" ]; check $? "wordpress-platform.mjs not installed"
 ! grep -q 'wordpress-platform.mjs' "$PLIST"; check $? "ROADIE_PLUGINS not switched"
 grep -q 'datamachine/resolve-chat-person' "$TMP/out"; check $? "failure names the missing ability"
-grep -q 'Data Machine >= v0.184.0' "$TMP/out"; check $? "failure names the required Data Machine version"
+grep -q 'Data Machine >= v0.244.1' "$TMP/out"; check $? "failure names the required Data Machine version"
 grep -q 'upgrade.sh --plugins-only' "$TMP/out"; check $? "failure says how to update Data Machine"
 grep -q '^eval ' "$STUB_WP_LOG"; check $? "ability probed through WP-CLI"
 

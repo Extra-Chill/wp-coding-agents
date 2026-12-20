@@ -71,7 +71,18 @@ function apply_filters( $tag, $value ) {
     }
     return $value;
 }
-function datamachine_agents_md_enabled(): bool { return true; }
+class IntegrationMemoryFileRegistry {
+    const LAYER_SHARED = 'shared';
+    const MODE_ALL = 'all';
+    public static array $files = array();
+    public static function register( $name, $priority, $args ): void {
+        self::$files[ $name ] = $args;
+    }
+}
+class_alias( 'IntegrationMemoryFileRegistry', 'DataMachine\\Engine\\AI\\MemoryFileRegistry' );
+function datamachine_agents_md_enabled(): bool {
+    return isset( IntegrationMemoryFileRegistry::$files['AGENTS.md'] );
+}
 
 class IntegrationSectionRegistry {
     public static array $sections = array();
@@ -92,8 +103,18 @@ class_alias( 'IntegrationSectionRegistry', 'DataMachine\\Engine\\AI\\SectionRegi
 // Must load before normal plugins, as WordPress loads mu-plugins.
 require $argv[1];
 
-    // Reproduce normal plugin load: Data Machine and Intelligence resolve the
-    // host-selected transport while registering their guidance.
+if ( datamachine_agents_md_enabled() ) {
+    fwrite( STDERR, "Composition enabled before registration\n" );
+    exit( 1 );
+}
+foreach ( $GLOBALS['actions']['agents_api_loaded'][20] ?? array() as $callback ) { $callback(); }
+if ( ! datamachine_agents_md_enabled() ) {
+    fwrite( STDERR, "Composition was not enabled by registration\n" );
+    exit( 1 );
+}
+
+// Reproduce normal plugin load: Data Machine and Intelligence resolve the
+// host-selected transport while registering their guidance.
 add_action( 'datamachine_sections', static function () {
     $wp = apply_filters( 'datamachine_wp_cli_cmd', 'wp --path=/path/to/site' );
     IntegrationSectionRegistry::register( 'AGENTS.md', 'datamachine', 20, static fn() => "## Data Machine\n\n`{$wp} datamachine memory paths fixture`" );
@@ -121,6 +142,7 @@ run_case() {
   shift
   wp_cli_transport_set "$@"
   agents_md_guidance_sync_wp_cli_transport
+  agents_md_guidance_sync_memory_file
 
   local transport_line action_line
   transport_line=$(grep -n 'BEGIN agents-md-guidance:wp-cli-transport' "$MU_FILE" | cut -d: -f1)
@@ -178,11 +200,24 @@ cat > "$UPGRADE_TMP/bin/wp" <<'SH'
 for arg in "$@"; do
   case "$arg" in
     eval)
-      printf '%s\n' "${COMPOSE_GATE:-enabled}"
+      if [[ "$*" == *'datamachine_agents_md_enabled()'* ]]; then
+        printf '%s\n' enabled
+      fi
       exit 0
       ;;
   esac
 done
+if [ "${1:-}" = config ] && [ "${3:-}" = DATAMACHINE_COMPOSE_AGENTS_MD ] && [ "${4:-}" = --type=constant ]; then
+  case "$2" in
+    has) grep -Fq "define( '$3', true );" "$LEGACY_CONFIG" ;;
+    delete)
+      printf '%s\n' "$1 $2 $3 $4" >> "$LEGACY_CONFIG_CALLS"
+      printf '<?php\n' > "$LEGACY_CONFIG"
+      ;;
+    *) exit 1 ;;
+  esac
+  exit $?
+fi
 if [ "${1:-}" = "datamachine" ] && [ "${2:-}" = "memory" ] && [ "${3:-}" = "compose" ]; then
   case "${COMPOSE_CASE:-}" in
     partial-fail)
@@ -204,15 +239,32 @@ assert_upgrade_failure_restores() {
   local name="$1" initial="$2" case_name="$3" site output
   site="$UPGRADE_TMP/$name"
   mkdir -p "$site/wp-content/mu-plugins"
-  : > "$site/wp-config.php"
+  printf '<?php\n' > "$site/wp-config.php"
+  if [ "$name" = partial-compose ]; then
+    printf "%s\n" "define( 'DATAMACHINE_COMPOSE_AGENTS_MD', true );" >> "$site/wp-config.php"
+  fi
   if [ -n "$initial" ]; then
     printf '%s' "$initial" > "$site/AGENTS.md"
     cp "$site/AGENTS.md" "$site/original"
     : > "$site/compose-count"
   fi
-  if output=$(PATH="$UPGRADE_TMP/bin:$PATH" COMPOSE_CASE="$case_name" COMPOSE_COUNT_FILE="$site/compose-count" COMPOSE_GATE=enabled \
-    bash "$ROOT_DIR/upgrade.sh" --local --runtime pi --wp-path "$site" --agents-md-only --skip-plugins 2>&1); then
+  if output=$(PATH="$UPGRADE_TMP/bin:$PATH" COMPOSE_CASE="$case_name" COMPOSE_COUNT_FILE="$site/compose-count" \
+    LEGACY_CONFIG="$site/wp-config.php" LEGACY_CONFIG_CALLS="$site/config-calls" \
+    bash "$ROOT_DIR/upgrade.sh" --local --wp-path "$site" --agents-md-only --skip-plugins 2>&1); then
     echo "FAIL: $name upgrade unexpectedly succeeded" >&2
+    exit 1
+  fi
+  if [[ "$output" != *'Restored AGENTS.md to its pre-compose state'* ]]; then
+    echo "FAIL: $name did not reach composition rollback: $output" >&2
+    exit 1
+  fi
+  if [ "$name" = partial-compose ]; then
+    if [ ! -f "$site/config-calls" ] || [ "$(<"$site/config-calls")" != 'config delete DATAMACHINE_COMPOSE_AGENTS_MD --type=constant' ]; then
+      echo "FAIL: upgrade did not remove the legacy wp-config.php constant: $output" >&2
+      exit 1
+    fi
+  elif [ -e "$site/config-calls" ]; then
+    echo "FAIL: upgrade tried to delete an absent wp-config.php constant" >&2
     exit 1
   fi
   if [ -n "$initial" ]; then
@@ -232,7 +284,7 @@ VERIFY_SITE="$UPGRADE_TMP/verify"
 mkdir -p "$VERIFY_SITE/wp-content/mu-plugins"
 : > "$VERIFY_SITE/wp-config.php"
 printf '%s\n' "$(agents_md_guidance_provenance_markdown)" > "$VERIFY_SITE/wp-content/mu-plugins/wp-coding-agents-agents-md.php"
-if VERIFY_OUTPUT=$(PATH="$UPGRADE_TMP/bin:$PATH" COMPOSE_GATE=enabled bash "$ROOT_DIR/verify.sh" --site-path "$VERIFY_SITE" 2>&1); then
+if VERIFY_OUTPUT=$(PATH="$UPGRADE_TMP/bin:$PATH" bash "$ROOT_DIR/verify.sh" --site-path "$VERIFY_SITE" 2>&1); then
   echo "FAIL: verify accepted installed guidance with missing composed provenance" >&2
   exit 1
 fi
