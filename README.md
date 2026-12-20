@@ -253,16 +253,26 @@ The opt-in `managed-vps` profile also keeps
 [per-service resource history](docs/managed-vps-resource-history.md) for diagnosing
 memory and swap growth after an incident.
 
-Inside the slice, each service gets its own memory policy so Cook bursts do
-not stall the chat bridge. `homeboy-daemon.service` (Cook execution) gets
-`MemoryHigh=` at 45% of the slice's `MemoryHigh`; it is a throttle only, with no
-`MemoryMax=`, so a heavy step (`npm ci`, parallel `git bundle`) slows down
-instead of being OOM-killed. Override the share with
-`AGENT_DAEMON_MEMORY_HIGH_PERCENT` (1 through 99, percent of the slice
-`MemoryHigh`) or `upgrade.sh --agent-daemon-memory-high-percent <n>`. The chat
-bridge unit (`roadie.service`) gets `MemoryLow=` at 50% of the slice's
-`MemoryHigh`, protecting its working set from reclaim when the slice is under
-pressure. Reconcile logs both computed values.
+The Cook allocation defaults to 45% of the slice's `MemoryHigh`. Override it
+with `AGENT_DAEMON_MEMORY_HIGH_PERCENT` (1 through 99, percent of the slice
+`MemoryHigh`) or `upgrade.sh --agent-daemon-memory-high-percent <n>`. On systemd
+254 and later, Homeboy runs in a delegated `daemon/` leaf with one third of
+that allocation as reclaim protection (`memory.low`). Homeboy uses the
+remaining two thirds for a hard `jobs/memory.max`; if the jobs exhaust their
+shared cap, the kernel can OOM-kill workers without killing the daemon. The
+unit no longer applies a shared throttle below the slice. The chat bridge keeps
+its `MemoryLow=` at 50% of slice `MemoryHigh`, and the ancestor slices carry both
+protected shares.
+
+Older systemd versions keep the shared, throttle-only `MemoryHigh=` on
+`homeboy-daemon.service`. On supported hosts, if delegation fails, Homeboy
+uses its process-tree guard and the outer slice limits still apply. `verify.sh`
+reports the startup probe for the current daemon invocation when its journal
+is readable. A first conversion of a running legacy unit, or a reduction in
+an existing jobs cap, is deferred while jobs are active or their status is
+unknown; rerun upgrade after they drain. Subsequent daemon restarts retain
+`KillMode=process` for worker re-adoption. Reconcile logs the computed service
+budgets.
 
 The slice is sized only from configured inputs: the per-service defaults, the
 FPM pool math, and the `HOST_*_RESERVED_MB` overrides. Live service usage

@@ -29,8 +29,30 @@ homeboy_daemon_service_applicable() {
 }
 
 homeboy_daemon_render_systemd_service() {
-  local resource_policy
+  local resource_policy delegated='' daemon_memory memory_low leaf_setup
   resource_policy="$(agent_systemd_resource_policy daemon)" || return $?
+  if agent_systemd_supports_delegate_subgroup; then
+    daemon_memory="$(agent_systemd_delegated_daemon_memory_policy "${resource_policy##*MemoryHigh=}")" || return $?
+    memory_low="${daemon_memory%%$'\n'*}"
+    # systemd puts ExecStartPre in .control, even after jobs/ is populated.
+    # The memory controller must be enabled at the unit root before writing
+    # the leaf's memory.low. This is best effort so a host without usable
+    # cgroup v2 still starts Homeboy and gets its fallback delegation probe.
+    leaf_setup='IFS=: read -r id controllers path < /proc/self/cgroup && [[ "$id:$controllers:$path" == 0::*/homeboy-daemon.service/.control ]] && cd -- "/sys/fs/cgroup${path%/.control}" && /usr/bin/mkdir -p daemon && echo +memory > cgroup.subtree_control && echo "$1" > daemon/memory.low'
+    # Escape systemd's percent specifier before quoting the shell script.
+    leaf_setup="${leaf_setup//%/%%}"
+    resource_policy="${resource_policy%%$'\n'MemoryHigh=*}"
+    delegated="$(cat <<DELEGATED
+Delegate=yes
+DelegateSubgroup=daemon
+OOMPolicy=continue
+Environment=HOMEBOY_JOB_CGROUP_UNIT=$(homeboy_daemon_unit_name)
+Environment=HOMEBOY_STATUS=1
+$daemon_memory
+ExecStartPre=-+:/bin/bash -p -c $(systemd_quote "$leaf_setup") -- ${memory_low#MemoryLow=}
+DELEGATED
+)"
+  fi
   local bin sender sender_env sender_dir path
   bin="$(homeboy_service_bin)"
   sender=""
@@ -58,7 +80,8 @@ StartLimitIntervalSec=0
 
 [Service]
 $resource_policy
-Type=simple
+${delegated:+$delegated
+}Type=simple
 User=$SERVICE_USER
 WorkingDirectory=$SERVICE_HOME
 Environment=$(systemd_quote "HOME=$SERVICE_HOME")$(homeboy_data_dir_systemd_env)
@@ -85,20 +108,11 @@ EOF
 
 # Run Homeboy as the service user and print `homeboy daemon status` JSON.
 _homeboy_daemon_status_json() {
-  local bin output status=0
-  bin="$(homeboy_service_bin)"
-  output="$(mktemp)"
-  if [ "$(id -u)" -eq 0 ]; then
-    sudo -n -H -u "$SERVICE_USER" env HOME="$SERVICE_HOME" "$bin" daemon status --output "$output" >/dev/null 2>&1 || status=$?
-    # The service user writes the file; root reads it back.
-  else
-    HOME="$SERVICE_HOME" "$bin" daemon status --output "$output" >/dev/null 2>&1 || status=$?
-  fi
-  if [ -s "$output" ]; then
-    cat "$output"
-  fi
-  rm -f "$output"
-  return "$status"
+  # Piped status is JSON; don't make the service user write a root-owned
+  # tempfile. The same data root as the unit is required for a useful status.
+  local output
+  output="$(_homeboy_daemon_as_service_user daemon status 2>/dev/null)" || return $?
+  printf '%s\n' "$output"
 }
 
 # Field from daemon status: active-jobs count, or running/fresh flags.
@@ -140,9 +154,9 @@ _homeboy_daemon_as_service_user() {
   local bin
   bin="$(homeboy_service_bin)"
   if [ "$(id -u)" -eq 0 ]; then
-    sudo -n -H -u "$SERVICE_USER" env HOME="$SERVICE_HOME" "$bin" "$@"
+    sudo -n -H -u "$SERVICE_USER" env HOME="$SERVICE_HOME" HOMEBOY_DATA_DIR="${HOMEBOY_DATA_DIR:-}" "$bin" "$@"
   else
-    HOME="$SERVICE_HOME" "$bin" "$@"
+    HOME="$SERVICE_HOME" HOMEBOY_DATA_DIR="${HOMEBOY_DATA_DIR:-}" "$bin" "$@"
   fi
 }
 
@@ -236,23 +250,45 @@ homeboy_data_dir_migrate() {
 
 homeboy_daemon_service_reconcile() {
   homeboy_daemon_service_applicable || return 0
-  local unit unit_path rendered changed=false
+  local unit unit_path rendered changed=false old_jobs_budget new_jobs_budget
   unit="$(homeboy_daemon_unit_name)"
   unit_path="$(homeboy_daemon_unit_path)"
 
   if [ ! -f "$unit_path" ]; then
-    write_file "$unit_path" "$(homeboy_daemon_render_systemd_service)"
+    rendered="$(homeboy_daemon_render_systemd_service)" || return $?
+    write_file "$unit_path" "$rendered" || return $?
     [ "${DRY_RUN:-false}" = true ] && return 0
-    systemctl daemon-reload
+    systemctl daemon-reload || return $?
     homeboy_daemon_adopt_unsupervised
     systemctl enable --now "$unit"
     log "Homeboy daemon: supervised by $unit"
     return 0
   fi
 
-  rendered="$(homeboy_daemon_render_systemd_service)"
+  rendered="$(homeboy_daemon_render_systemd_service)" || return $?
+  # Legacy workers live directly in the unit root. Restarting preserves them,
+  # but while they are there Homeboy's one-shot startup probe cannot enable
+  # controllers. Defer the first delegated render until existing work drains.
+  if [ "${DRY_RUN:-false}" != true ] &&
+     grep -qx 'DelegateSubgroup=daemon' <<< "$rendered" &&
+     ! grep -qx 'DelegateSubgroup=daemon' "$unit_path" &&
+     systemctl is-active --quiet "$unit" && ! homeboy_daemon_idle; then
+    warn "  Homeboy daemon: delegation upgrade deferred while legacy jobs are active or status is unknown; rerun upgrade after they drain"
+    return 0
+  fi
+  # Lowering an existing jobs/memory.max can synchronously reclaim or OOM
+  # live jobs when the successor applies it. Wait to apply reductions.
+  if [ "${DRY_RUN:-false}" != true ] && grep -qx 'DelegateSubgroup=daemon' "$unit_path"; then
+    old_jobs_budget="$(sed -n 's/^Environment=HOMEBOY_RUNNER_RESOURCE_GUARD_RSS_BYTES=//p' "$unit_path")"
+    new_jobs_budget="$(sed -n 's/^Environment=HOMEBOY_RUNNER_RESOURCE_GUARD_RSS_BYTES=//p' <<< "$rendered")"
+    if [[ "$old_jobs_budget" =~ ^[1-9][0-9]*$ && "$new_jobs_budget" =~ ^[1-9][0-9]*$ ]] &&
+       [ "$new_jobs_budget" -lt "$old_jobs_budget" ] && ! homeboy_daemon_idle; then
+      warn "  Homeboy daemon: job memory budget reduction deferred while jobs are active or status is unknown; rerun upgrade after they drain"
+      return 0
+    fi
+  fi
   cmp -s <(printf '%s\n' "$rendered") "$unit_path" || changed=true
-  _smart_update_systemd_unit "$unit_path" "$rendered" "$unit"
+  _smart_update_systemd_unit "$unit_path" "$rendered" "$unit" || return $?
   [ "${DRY_RUN:-false}" = true ] && return 0
   systemctl enable "$unit" >/dev/null 2>&1 || true
   if ! systemctl is-active --quiet "$unit"; then
@@ -268,6 +304,36 @@ homeboy_daemon_service_reconcile() {
     return 0
   fi
   homeboy_daemon_converge_binary
+}
+
+# Report only the running invocation: an old success cannot mask a fallback
+# after restart. No journal access or no startup evidence is not a success.
+_homeboy_daemon_delegation_probe_message() {
+  local unit="$1" invocation journal
+  invocation="$(systemctl show "$unit" --property=InvocationID --value 2>/dev/null)" || return 1
+  [[ "$invocation" =~ ^[[:xdigit:]]{32}$ ]] && [ "$invocation" != 00000000000000000000000000000000 ] || return 1
+  journal="$(journalctl --no-pager -o cat -u "$unit" "_SYSTEMD_INVOCATION_ID=$invocation" 2>/dev/null)" || return 1
+  awk '/^\[daemon\] (Jobs run in kernel-enforced cgroups under |Job cgroups unavailable \()/ { line=$0 }
+       END { if (line == "") exit 1; print line }' <<< "$journal"
+}
+
+homeboy_daemon_verify_delegation() {
+  local unit_path="$1" message name
+  name="$(basename "$unit_path")"
+  if ! grep -qx 'DelegateSubgroup=daemon' "$unit_path"; then
+    if agent_systemd_supports_delegate_subgroup; then
+      skip "$name: job cgroup delegation not configured; rerun upgrade after legacy jobs drain"
+    else
+      skip "$name: job cgroup delegation requires systemd >= 254"
+    fi
+  elif message="$(_homeboy_daemon_delegation_probe_message "$name")"; then
+    case "$message" in
+      '[daemon] Jobs run in kernel-enforced cgroups under '*) pass "$name: ${message#*] }" ;;
+      *) verification_warning "$name: ${message#*] }" ;;
+    esac
+  else
+    skip "$name: no job cgroup probe result in the current invocation journal"
+  fi
 }
 
 homeboy_daemon_service_verify() {

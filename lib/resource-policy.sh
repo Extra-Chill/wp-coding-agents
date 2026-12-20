@@ -22,6 +22,29 @@ agent_systemd_resource_policy() {
 # bridge's protected working set fits beside a throttled daemon.
 AGENT_DAEMON_MEMORY_HIGH_DEFAULT_PERCENT=45
 AGENT_BRIDGE_MEMORY_LOW_PERCENT=50
+# Reserve one third of the existing Cook allocation for the daemon (15% of
+# slice MemoryHigh by default); the rest goes to jobs.
+agent_systemd_daemon_memory_low_bytes() {
+  local cook_budget="$1"
+  printf '%s\n' "$((cook_budget / 3))"
+}
+
+# Homeboy uses this RSS override for jobs/memory.max at startup and for the
+# sampled runner guard if delegation fails. Never set it to zero (unlimited).
+agent_systemd_delegated_daemon_memory_policy() {
+  local cook_budget="$1" low
+  low="$(agent_systemd_daemon_memory_low_bytes "$cook_budget")"
+  [ "$low" -gt 0 ] || { echo 'Cannot split the Cook memory budget' >&2; return 1; }
+  printf 'MemoryLow=%s\nEnvironment=HOMEBOY_RUNNER_RESOURCE_GUARD_RSS_BYTES=%s\n' \
+    "$low" "$((cook_budget - low))"
+}
+
+agent_systemd_supports_delegate_subgroup() {
+  local version
+  # Query PID 1, not the client binary (a package upgrade can leave them skewed).
+  version="$(systemctl show --property=Version --value 2>/dev/null)" || return 1
+  [[ "$version" =~ ^([0-9]{1,5})([.~-]|$) ]] && [ "$((10#${BASH_REMATCH[1]}))" -ge 254 ]
+}
 
 # Effective slice MemoryHigh in bytes (a percent override is relative to RAM).
 agent_systemd_slice_high_bytes() {
@@ -150,14 +173,23 @@ host_has_local_database() {
 
 host_resource_policy_reconcile() {
   [ "${PLATFORM:-linux}" != mac ] && [ "${LOCAL_MODE:-false}" != true ] || return 0
-  local unit score file content changed=false policy daemon bridge
+  local unit score file content changed=false policy daemon bridge protection='' ancestor daemon_policy daemon_low
   policy="$(agent_systemd_slice_policy)" || return $?
   daemon="$(agent_systemd_service_memory_policy daemon)" || return $?
   bridge="$(agent_systemd_service_memory_policy bridge)" || return $?
   log "agent slice: ${policy//$'\n'/ } from $(agent_systemd_slice_inputs)"
-  log "agent services: homeboy-daemon $daemon (AGENT_DAEMON_MEMORY_HIGH_PERCENT=${AGENT_DAEMON_MEMORY_HIGH_PERCENT:-default $AGENT_DAEMON_MEMORY_HIGH_DEFAULT_PERCENT}); chat bridge $bridge ($AGENT_BRIDGE_MEMORY_LOW_PERCENT% of slice MemoryHigh)"
+  daemon_policy="$daemon"
+  if agent_systemd_supports_delegate_subgroup; then
+    daemon_policy="$(agent_systemd_delegated_daemon_memory_policy "${daemon#MemoryHigh=}")" || return $?
+    daemon_low="${daemon_policy%%$'\n'*}"
+    daemon_low="${daemon_low#MemoryLow=}"
+    # memory.low is hierarchical: carry the sum of the daemon and bridge
+    # allocations through each ancestor, not just the leaf slice.
+    protection="MemoryLow=$((daemon_low + ${bridge#MemoryLow=}))"
+  fi
+  log "agent services: homeboy-daemon ${daemon_policy//$'\n'/ } (AGENT_DAEMON_MEMORY_HIGH_PERCENT=${AGENT_DAEMON_MEMORY_HIGH_PERCENT:-default $AGENT_DAEMON_MEMORY_HIGH_DEFAULT_PERCENT}); chat bridge $bridge ($AGENT_BRIDGE_MEMORY_LOW_PERCENT% of slice MemoryHigh)"
   file="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}/wp-coding-agents.slice"
-  content="$(printf '[Unit]\nDescription=Combined managed agent resource budget\n[Slice]\n%s\n' "$policy")"
+  content="$(printf '[Unit]\nDescription=Combined managed agent resource budget\n[Slice]\n%s\n' "$policy"; [ -z "$protection" ] || printf '%s\n' "$protection")"
   if [ ! -f "$file" ] || [ "$(<"$file")" != "$content" ]; then
     run_cmd mkdir -p "$(dirname "$file")" || return $?
     write_file "$file" "$content" || return $?
@@ -174,6 +206,22 @@ host_resource_policy_reconcile() {
     write_file "$file" "$content" || return $?
     changed=true
   fi
+  for ancestor in wp.slice wp-coding.slice; do
+    file="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}/$ancestor.d/wp-coding-agents-memory.conf"
+    if [ -z "$protection" ]; then
+      if [ -f "$file" ]; then
+        run_cmd rm -f "$file" || return $?
+        changed=true
+      fi
+      continue
+    fi
+    content="$(printf '[Slice]\n%s\n' "$protection")"
+    if [ ! -f "$file" ] || [ "$(<"$file")" != "$content" ]; then
+      run_cmd mkdir -p "$(dirname "$file")" || return $?
+      write_file "$file" "$content" || return $?
+      changed=true
+    fi
+  done
   while IFS= read -r unit; do
     [ -n "$unit" ] || continue
     case "$unit" in

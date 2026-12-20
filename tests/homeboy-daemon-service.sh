@@ -36,6 +36,14 @@ WP_CODING_AGENTS_HOMEBOY_MANAGED_BIN="$TMP/prefix/wp-coding-agents/bin/homeboy"
 mkdir -p "$SERVICE_HOME" "$HOMEBOY_DAEMON_SYSTEMD_DIR" "$(dirname "$WP_CODING_AGENTS_HOMEBOY_MANAGED_BIN")"
 
 # --- Rendering ---------------------------------------------------------------
+# Pin RAM, the slice policy, and PID 1's version independently of the test host.
+PROC_ROOT="$TMP/proc"
+mkdir -p "$PROC_ROOT"
+printf 'MemTotal: 16777216 kB\n' > "$PROC_ROOT/meminfo"
+export AGENT_MEMORY_HIGH_PERCENT=40 AGENT_MEMORY_MAX_PERCENT=55 AGENT_DAEMON_MEMORY_HIGH_PERCENT=45
+systemctl() {
+  case "$1" in show) printf '%s\n' "${FAKE_SYSTEMD_VERSION:-253.9}" ;; *) return 1 ;; esac
+}
 bridge_load roadie
 ROADIE_SYSTEM_PREFIX="$TMP/roadie-prefix"
 ROADIE_LOCK_PORT=29988
@@ -47,11 +55,14 @@ PATH="$TMP/node-bin:$PATH"
 # When systemd-analyze is available (#838), the rendered unit must parse with
 # every Environment= assignment intact — no "Invalid environment assignment".
 unit_parses_without_assignment_warnings() {
-  command -v systemd-analyze >/dev/null 2>&1 || return 0
+  command -v systemd-analyze >/dev/null 2>&1 || { echo 'SKIP: systemd-analyze not installed'; return 0; }
   local out
   printf '%s\n' "$1" > "$TMP/verify/homeboy-daemon.service"
   out="$(systemd-analyze verify "$TMP/verify/homeboy-daemon.service" 2>&1 || true)"
-  case "$out" in *"Invalid environment assignment"*) fail "systemd rejects the rendered environment: $out" ;; esac
+  case "$out" in
+    *'Invalid environment assignment'*|*'Failed to resolve unit specifiers'*|*'Executable name contains special characters'*)
+      fail "systemd rejects the rendered directives: $out" ;;
+  esac
 }
 unit="$(homeboy_daemon_render_systemd_service)"
 grep -Fqx "Environment=\"HOMEBOY_SESSION_SEND_COMMAND=$ROADIE_SYSTEM_PREFIX/bin/roadie send\"" <<< "$unit" || fail "unit does not carry the bridge session sender quoted for systemd"
@@ -85,6 +96,24 @@ grep -Fqx "Environment=\"HOMEBOY_DATA_DIR=/srv/workspace/.homeboy\"" <<< "$unit"
 unit="$(AGENT_TMPDIR=/srv/workspace/.tmp homeboy_daemon_render_systemd_service)"
 grep -Fqx "Environment=\"TMPDIR=/srv/workspace/.tmp\"" <<< "$unit" || fail "unit does not put agent scratch on the workspace volume"
 
+# --- Delegation and budget split -----------------------------------------------
+for version in 253.9 unknown; do
+  legacy_unit="$(FAKE_SYSTEMD_VERSION="$version" homeboy_daemon_render_systemd_service)"
+  grep -qx 'MemoryHigh=3092376452' <<< "$legacy_unit" || fail "legacy throttle missing on $version"
+  grep -Eq '^(Delegate|MemoryLow|ExecStartPre)|^Environment=HOMEBOY_(JOB_CGROUP_UNIT|RUNNER_RESOURCE_GUARD_RSS_BYTES|STATUS)=' <<< "$legacy_unit" && fail "delegation leaked onto $version"
+done
+unit="$(FAKE_SYSTEMD_VERSION=254 homeboy_daemon_render_systemd_service)"
+for line in 'Delegate=yes' 'DelegateSubgroup=daemon' 'KillMode=process' 'OOMPolicy=continue' \
+    'Environment=HOMEBOY_JOB_CGROUP_UNIT=homeboy-daemon.service' 'Environment=HOMEBOY_STATUS=1' \
+    'MemoryLow=1030792150' 'Environment=HOMEBOY_RUNNER_RESOURCE_GUARD_RSS_BYTES=2061584302'; do
+  grep -Fqx "$line" <<< "$unit" || fail "delegated unit missing $line"
+done
+! grep -Eq '^Memory(High|Max)=' <<< "$unit" || fail "delegated unit throttles or caps daemon and jobs together"
+grep -Eq '^ExecStartPre=.*daemon/memory.low.*1030792150$' <<< "$unit" || fail 'daemon leaf has no memory protection'
+unit_parses_without_assignment_warnings "$unit"
+unit="$(FAKE_SYSTEMD_VERSION=255.4-1 AGENT_DAEMON_MEMORY_HIGH_PERCENT=30 homeboy_daemon_render_systemd_service)"
+grep -Fqx 'Environment=HOMEBOY_RUNNER_RESOURCE_GUARD_RSS_BYTES=1374389534' <<< "$unit" || fail 'job cap ignored configured Cook share'
+
 # --- Applicability -------------------------------------------------------------
 homeboy_daemon_service_applicable && fail "unit applies before the managed binary exists"
 printf '#!/bin/sh\n' > "$WP_CODING_AGENTS_HOMEBOY_MANAGED_BIN"
@@ -95,6 +124,7 @@ EXTERNAL_WORDPRESS=true homeboy_daemon_service_applicable && fail "unit applies 
 SERVICE_USER=root homeboy_daemon_service_applicable && fail "unit applies without a service-owned binary"
 
 # --- Fakes: systemctl and daemon status ----------------------------------------
+unset -f systemctl
 # The fake daemon is described by FAKE_RUNNING, FAKE_FRESH, FAKE_JOBS, and
 # FAKE_DAEMON_PID; the unit by FAKE_UNIT_ACTIVE and FAKE_UNIT_PID.
 mkdir -p "$TMP/bin"
@@ -104,10 +134,13 @@ printf '%s\n' "$*" >> "$SYSTEMCTL_LOG"
 case "$1" in
   show)
     case "$*" in
+      *Version*) printf '%s\n' "${FAKE_SYSTEMD_VERSION:-253.9}" ;;
+      *InvocationID*) printf '%s\n' "${FAKE_INVOCATION:-}" ;;
       *MainPID*) printf '%s\n' "${FAKE_UNIT_PID:-0}" ;;
       *ActiveState*) printf 'active\n' ;;
       *) printf '\n' ;;
     esac ;;
+  daemon-reload) [ "${FAKE_RELOAD_FAILS:-false}" != true ] ;;
   is-active) [ "${FAKE_UNIT_ACTIVE:-false}" = true ] ;;
   is-enabled) printf 'enabled\n' ;;
   *) exit 0 ;;
@@ -207,6 +240,57 @@ PY
 reset; FAKE_UNIT_ACTIVE=true FAKE_UNIT_PID=4242 FAKE_JOBS=2
 homeboy_daemon_service_reconcile
 grep -qE '^(restart|daemon-reload)' "$SYSTEMCTL_LOG" && fail "converged busy daemon was restarted again"
+
+# --- Legacy delegation migration is deferred until workers drain --------------
+reset; FAKE_UNIT_ACTIVE=true FAKE_UNIT_PID=4242 FAKE_JOBS=2
+export FAKE_SYSTEMD_VERSION=255
+homeboy_daemon_service_reconcile
+! grep -q '^DelegateSubgroup=' "$unit_path" || fail 'busy legacy unit was converted'
+grep -qE '^(restart|daemon-reload|stop)' "$SYSTEMCTL_LOG" && fail 'busy legacy unit was interrupted'
+case "$LOGGED" in *'delegation upgrade deferred'*) : ;; *) fail 'missing migration deferral notice' ;; esac
+reset; FAKE_UNIT_ACTIVE=true FAKE_UNIT_PID=4242
+if FAKE_RELOAD_FAILS=true homeboy_daemon_service_reconcile; then
+  fail 'migration did not propagate daemon-reload failure'
+fi
+grep -qE '^(restart|stop)' "$SYSTEMCTL_LOG" && fail 'migration interrupted the daemon after a failed reload'
+! grep -q '^DelegateSubgroup=' "$unit_path" || fail 'failed reload left the delegated unit on disk'
+reset; FAKE_UNIT_ACTIVE=true FAKE_UNIT_PID=4242
+homeboy_daemon_service_reconcile
+grep -qx 'DelegateSubgroup=daemon' "$unit_path" || fail 'idle legacy unit was not converted'
+python3 - "$SYSTEMCTL_LOG" <<'PY'
+import pathlib, sys
+calls = pathlib.Path(sys.argv[1]).read_text().splitlines()
+assert calls.count('restart homeboy-daemon.service') == 1, calls
+assert calls.index('daemon-reload') < calls.index('restart homeboy-daemon.service'), calls
+PY
+[ -z "$STOPPED" ] || fail 'delegation migration stopped the daemon outside systemd'
+reset; FAKE_UNIT_ACTIVE=true FAKE_UNIT_PID=4242 FAKE_FRESH=false FAKE_JOBS=2
+homeboy_daemon_service_reconcile
+[ "$(grep -cx 'restart homeboy-daemon.service' "$SYSTEMCTL_LOG")" = 1 ] || fail 'delegated busy daemon did not converge onto the new binary'
+reset; FAKE_UNIT_ACTIVE=true FAKE_UNIT_PID=4242 FAKE_JOBS=2
+AGENT_DAEMON_MEMORY_HIGH_PERCENT=30 homeboy_daemon_service_reconcile
+! grep -qE '^(restart|daemon-reload|stop)' "$SYSTEMCTL_LOG" || fail 'reduced cap was applied to live jobs'
+case "$LOGGED" in *'budget reduction deferred'*) : ;; *) fail 'missing budget deferral notice' ;; esac
+
+# --- Verify: trust only the current invocation's explicit probe ---------------
+FAKE_INVOCATION=1234567890abcdef1234567890abcdef
+export FAKE_INVOCATION
+pass() { log "PASS $1"; }
+verification_warning() { log "WARN $1"; }
+skip() { log "SKIP $1"; }
+journalctl() {
+  [ "$*" = "--no-pager -o cat -u homeboy-daemon.service _SYSTEMD_INVOCATION_ID=$FAKE_INVOCATION" ] || return 1
+  printf '%s\n' "$PROBE_JOURNAL"
+}
+LOGGED="" PROBE_JOURNAL='[daemon] Jobs run in kernel-enforced cgroups under /sys/fs/cgroup/jobs'
+homeboy_daemon_verify_delegation "$unit_path"
+case "$LOGGED" in 'PASS '*'/sys/fs/cgroup/jobs'*) : ;; *) fail 'successful probe was not reported' ;; esac
+LOGGED="" PROBE_JOURNAL='[daemon] Job cgroups unavailable (permission denied); using the sampled process-tree guard'
+homeboy_daemon_verify_delegation "$unit_path"
+case "$LOGGED" in 'WARN '*permission\ denied*) : ;; *) fail 'fallback reason was not reported' ;; esac
+LOGGED="" PROBE_JOURNAL='[daemon] unrelated startup line'
+homeboy_daemon_verify_delegation "$unit_path"
+case "$LOGGED" in 'SKIP '*current\ invocation*) : ;; *) fail 'missing probe result was not skipped' ;; esac
 
 # --- Unknown daemon status is treated as busy -----------------------------------
 reset

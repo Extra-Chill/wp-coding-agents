@@ -329,9 +329,11 @@ USAGE:
                                 MemoryMax as a percentage of RAM (same as
                                 AGENT_MEMORY_HIGH_PERCENT / _MAX_PERCENT).
   ./upgrade.sh --agent-daemon-memory-high-percent <1-99>
-                                Homeboy daemon (Cook) MemoryHigh as a percent
-                                of the slice MemoryHigh (default 45; throttle
-                                only). Same as AGENT_DAEMON_MEMORY_HIGH_PERCENT.
+                                Cook memory allocation as a percent of slice
+                                MemoryHigh (default 45). On systemd >= 254,
+                                split between daemon protection and a jobs cap;
+                                otherwise a shared throttle. Same as
+                                AGENT_DAEMON_MEMORY_HIGH_PERCENT.
   ./upgrade.sh --agent-cpu-weight <1-10000>
                                 Agent slice CPUWeight (default 20; host
                                 services run at 100). Same as AGENT_CPU_WEIGHT.

@@ -534,12 +534,16 @@ _smart_update_systemd_unit() {
     return 0
   fi
 
-  cp "$unit_file" "${unit_file}.backup.$TIMESTAMP"
-  echo "$new_unit" > "$unit_file"
+  cp "$unit_file" "${unit_file}.backup.$TIMESTAMP" || return $?
+  echo "$new_unit" > "$unit_file" || return $?
   log "  Updated $unit_file (backup: ${unit_file}.backup.$TIMESTAMP)"
   log "  Diff:"
   diff -u "${unit_file}.backup.$TIMESTAMP" "$unit_file" 2>/dev/null | _redact_secret_diff | head -30 | sed 's/^/    /' || true
-  systemctl daemon-reload
+  if ! systemctl daemon-reload; then
+    cp "${unit_file}.backup.$TIMESTAMP" "$unit_file" || return $?
+    warn "  $label: daemon-reload failed; restored the previous unit file"
+    return 1
+  fi
   log "  systemctl daemon-reload complete"
   log "  NOTE: $label NOT restarted — run the restart command in the summary when ready"
   UPDATED_ITEMS+=("$label (daemon-reloaded, not restarted)")
