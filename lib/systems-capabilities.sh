@@ -21,6 +21,14 @@ systems_capabilities_profile_key() {
 systems_capabilities_profile_file() { printf '%s/%s.json' "$SYSTEMS_CAPABILITIES_PROFILE_ROOT" "$(systems_capabilities_profile_key)"; }
 systems_capabilities_logrotate_file() { printf '%s/wp-coding-agents-%s-debug-log' "$SYSTEMS_CAPABILITIES_LOGROTATE_DIR" "$(systems_capabilities_profile_key)"; }
 systems_capabilities_logrotate_timer_file() { printf '%s/logrotate.timer.d/wp-coding-agents.conf' "$SYSTEMS_CAPABILITIES_SYSTEMD_DIR"; }
+# Host-wide sampler: several site profiles on one VPS must not duplicate the
+# timer, log writer, or logrotate stanza.
+SYSTEMS_CAPABILITIES_SAMPLER_UNIT=wp-coding-agents-resource-sampler
+systems_capabilities_sampler_script() { printf '%s/resource-sampler.py' "$SYSTEMS_CAPABILITIES_LIB_DIR"; }
+systems_capabilities_sampler_log() { printf '/var/log/%s/samples.jsonl' "$SYSTEMS_CAPABILITIES_SAMPLER_UNIT"; }
+systems_capabilities_sampler_unit_file() { printf '%s/%s.%s' "$SYSTEMS_CAPABILITIES_SYSTEMD_DIR" "$SYSTEMS_CAPABILITIES_SAMPLER_UNIT" "$1"; }
+systems_capabilities_sampler_logrotate_file() { printf '%s/%s' "$SYSTEMS_CAPABILITIES_LOGROTATE_DIR" "$SYSTEMS_CAPABILITIES_SAMPLER_UNIT"; }
+
 systems_capabilities_retired_sudoers_file() { printf '%s/wp-coding-agents-dmc-process-inspect-%s' "$SYSTEMS_CAPABILITIES_SUDOERS_DIR" "$(systems_capabilities_profile_key)"; }
 
 systems_capabilities_workspace_roots() {
@@ -59,7 +67,7 @@ systems_capabilities_profile_content() {
 }
 
 systems_capabilities_declared_log_paths() {
-  printf '%s\n' "$SITE_PATH/wp-content/debug.log"
+  printf '%s\n' "$SITE_PATH/wp-content/debug.log" "$(systems_capabilities_sampler_log)"
   declare -F source_policy_log_paths >/dev/null 2>&1 && source_policy_log_paths || true
 }
 
@@ -231,6 +239,77 @@ Persistent=true
 EOF
 }
 
+systems_capabilities_sampler_service_content() {
+  cat <<EOF
+[Unit]
+Description=Sample host and per-service cgroup v2 resources
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 "$(systems_capabilities_sampler_script)" --log $(systems_capabilities_sampler_log) --state %t/$SYSTEMS_CAPABILITIES_SAMPLER_UNIT/previous.json
+RuntimeDirectory=$SYSTEMS_CAPABILITIES_SAMPLER_UNIT
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+LogsDirectory=$SYSTEMS_CAPABILITIES_SAMPLER_UNIT
+LogsDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectControlGroups=yes
+TimeoutStartSec=30s
+EOF
+}
+
+systems_capabilities_sampler_timer_content() {
+  cat <<EOF
+[Unit]
+Description=Sample managed VPS resources every minute
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=1s
+Unit=$SYSTEMS_CAPABILITIES_SAMPLER_UNIT.service
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+systems_capabilities_sampler_logrotate_content() {
+  cat <<EOF
+$(systems_capabilities_sampler_log) {
+    daily
+    maxsize 100M
+    rotate 7
+    maxage 7
+    compress
+    delaycompress
+    missingok
+    notifempty
+    nocopytruncate
+    su root root
+    create 0640 root root
+}
+EOF
+}
+
+systems_capabilities_sampler_write() {
+  systems_capabilities_write_exact "$(systems_capabilities_sampler_script)" "$(< "$SCRIPT_DIR/scripts/resource-sampler.py")" 0644
+  systems_capabilities_write_exact "$(systems_capabilities_sampler_unit_file service)" "$(systems_capabilities_sampler_service_content)" 0644
+  systems_capabilities_write_exact "$(systems_capabilities_sampler_unit_file timer)" "$(systems_capabilities_sampler_timer_content)" 0644
+  systems_capabilities_write_exact "$(systems_capabilities_sampler_logrotate_file)" "$(systems_capabilities_sampler_logrotate_content)" 0644
+}
+
+systems_capabilities_sampler_drift() {
+  local timer="$SYSTEMS_CAPABILITIES_SAMPLER_UNIT.timer"
+  systems_capabilities_drift "$(systems_capabilities_sampler_script)" "$(< "$SCRIPT_DIR/scripts/resource-sampler.py")" 0644 || printf '%s\n' sampler_script
+  systems_capabilities_drift "$(systems_capabilities_sampler_unit_file service)" "$(systems_capabilities_sampler_service_content)" 0644 || printf '%s\n' sampler_service
+  systems_capabilities_drift "$(systems_capabilities_sampler_unit_file timer)" "$(systems_capabilities_sampler_timer_content)" 0644 || printf '%s\n' sampler_timer
+  systems_capabilities_drift "$(systems_capabilities_sampler_logrotate_file)" "$(systems_capabilities_sampler_logrotate_content)" 0644 || printf '%s\n' sampler_logrotate
+  systemctl is-enabled --quiet "$timer" >/dev/null 2>&1 || printf '%s\n' sampler_timer_not_enabled
+  systemctl is-active --quiet "$timer" >/dev/null 2>&1 || printf '%s\n' sampler_timer_not_active
+}
+
 systems_capabilities_cleanup_retired_process_probe() {
   local paths=("$SYSTEMS_CAPABILITIES_LIB_DIR/dmc-process-inspect" "$SYSTEMS_CAPABILITIES_LIB_DIR/process-inspect" "$(systems_capabilities_retired_sudoers_file)" "$SYSTEMS_CAPABILITIES_SUDOERS_DIR/wp-coding-agents-process-inspect-$(systems_capabilities_profile_key)") path
   for path in "${paths[@]}"; do
@@ -361,7 +440,10 @@ systems_capabilities_status() {
   systems_capabilities_drift "$logrotate" "$(systems_capabilities_logrotate_content)" 0644 || missing+=(logrotate)
   systems_capabilities_drift "$logrotate_timer" "$(systems_capabilities_logrotate_timer_content)" 0644 || missing+=(logrotate_timer)
   systems_capabilities_drift "$journal" "$(systems_capabilities_journald_content)" 0644 || missing+=(journald)
-  local fpm_dir
+  local artifact fpm_dir
+  while IFS= read -r artifact; do
+    missing+=("$artifact")
+  done < <(systems_capabilities_sampler_drift)
   while IFS= read -r fpm_dir; do
     [ -n "$fpm_dir" ] || continue
     systems_capabilities_drift "$(systems_capabilities_php_fpm_opcache_file "$fpm_dir")" "$(systems_capabilities_php_fpm_opcache_content)" 0644 || missing+=("php_fpm_opcache_$(systems_capabilities_php_fpm_version "$fpm_dir")")
@@ -391,6 +473,7 @@ systems_capabilities_apply() {
     systems_capabilities_write_exact "$(systems_capabilities_logrotate_file)" "$(systems_capabilities_logrotate_content)" 0644
     systems_capabilities_write_exact "$(systems_capabilities_logrotate_timer_file)" "$(systems_capabilities_logrotate_timer_content)" 0644
     systems_capabilities_write_exact "$SYSTEMS_CAPABILITIES_BIN_DIR/wp-coding-agents-systems-capabilities" "$(cat "$SCRIPT_DIR/scripts/systems-capabilities-status.py")" 0755
+    systems_capabilities_sampler_write
     systems_capabilities_apply_php_fpm_opcache
     return 0
   fi
@@ -399,7 +482,10 @@ systems_capabilities_apply() {
     return 0
   fi
   log "Provisioning managed VPS systems capabilities..."
-  local journald_changed=false logrotate_timer_changed=false
+  local journald_changed=false logrotate_timer_changed=false sampler_timer_changed=false sampler_service_changed=false
+  local sampler_timer="$SYSTEMS_CAPABILITIES_SAMPLER_UNIT.timer"
+  systems_capabilities_drift "$(systems_capabilities_sampler_unit_file timer)" "$(systems_capabilities_sampler_timer_content)" 0644 || sampler_timer_changed=true
+  systems_capabilities_drift "$(systems_capabilities_sampler_unit_file service)" "$(systems_capabilities_sampler_service_content)" 0644 || sampler_service_changed=true
   systems_capabilities_drift "$SYSTEMS_CAPABILITIES_JOURNALD_FILE" "$(systems_capabilities_journald_content)" 0644 || journald_changed=true
   systems_capabilities_drift "$(systems_capabilities_logrotate_timer_file)" "$(systems_capabilities_logrotate_timer_content)" 0644 || logrotate_timer_changed=true
   systems_capabilities_write_exact "$(systems_capabilities_profile_file)" "$(systems_capabilities_profile_content)" 0640 "$(systems_capabilities_service_group)"
@@ -409,16 +495,21 @@ systems_capabilities_apply() {
   systems_capabilities_write_exact "$(systems_capabilities_logrotate_file)" "$(systems_capabilities_logrotate_content)" 0644
   systems_capabilities_write_exact "$(systems_capabilities_logrotate_timer_file)" "$(systems_capabilities_logrotate_timer_content)" 0644
   systems_capabilities_write_exact "$SYSTEMS_CAPABILITIES_BIN_DIR/wp-coding-agents-systems-capabilities" "$(cat "$SCRIPT_DIR/scripts/systems-capabilities-status.py")" 0755
+  systems_capabilities_sampler_write
   systems_capabilities_apply_php_fpm_opcache
   if [ "$journald_changed" = true ]; then
     systemctl restart systemd-journald
   fi
-  if [ "$logrotate_timer_changed" = true ]; then
+  if [ "$logrotate_timer_changed" = true ] || [ "$sampler_timer_changed" = true ] || [ "$sampler_service_changed" = true ]; then
     systemctl daemon-reload
   fi
   systemctl enable --now logrotate.timer
   if [ "$logrotate_timer_changed" = true ]; then
     systemctl restart logrotate.timer
+  fi
+  systemctl enable --now "$sampler_timer"
+  if [ "$sampler_timer_changed" = true ]; then
+    systemctl restart "$sampler_timer"
   fi
   systems_capabilities_status
 }

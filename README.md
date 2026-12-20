@@ -249,6 +249,10 @@ and weights only compete among siblings, so reconcile writes the same weight to
 `CPUQuota=` in percent of one CPU (400 is four cores); there is no quota by
 default. Both keys can be pinned in the host config.
 
+The opt-in `managed-vps` profile also keeps
+[per-service resource history](docs/managed-vps-resource-history.md) for diagnosing
+memory and swap growth after an incident.
+
 Inside the slice, each service gets its own memory policy so Cook bursts do
 not stall the chat bridge. `homeboy-daemon.service` (Cook execution) gets
 `MemoryHigh=` at 45% of the slice's `MemoryHigh`; it is a throttle only, with no
