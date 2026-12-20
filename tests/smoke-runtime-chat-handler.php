@@ -119,7 +119,7 @@ class FakeDb {
 	public function prepare( string $query, ...$args ): string { return json_encode( array( $query, $args ) ); }
 	public function query( string $prepared ): int|false {
 		[$sql, $a] = json_decode( $prepared, true );
-		if ( str_contains( $sql, 'wp_coding_agents_runtime_conversations' ) && str_starts_with( $sql, 'INSERT IGNORE' ) ) { foreach ( $this->maps as $m ) { if ( $m['session_id'] === $a[0] ) return 0; } $this->maps[] = array( 'id' => count( $this->maps ) + 1, 'session_id' => $a[0], 'runtime_id' => $a[1], 'runtime_conversation_id' => $a[2], 'created_at' => $a[3], 'updated_at' => $a[4] ); return 1; }
+		if ( str_contains( $sql, 'wp_coding_agents_runtime_conversations' ) && str_starts_with( $sql, 'INSERT IGNORE' ) ) { foreach ( $this->maps as $m ) { if ( $m['session_id'] === $a[0] ) return 0; } $this->maps[] = array( 'id' => count( $this->maps ) + 1, 'session_id' => $a[0], 'runtime_id' => $a[1], 'created_at' => $a[2], 'updated_at' => $a[3] ); return 1; }
 		if ( str_starts_with( $sql, 'INSERT IGNORE' ) ) { foreach ( $this->rows as $r ) { if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] ) return 0; } $this->insert_id = count( $this->rows ) + 1; $this->rows[] = array( 'id' => $this->insert_id, 'source' => $a[0], 'external_id' => $a[1], 'runtime_id' => $a[2], 'envelope' => $a[3], 'status' => 'queued', 'attempts' => 0, 'available_at' => $a[4], 'lease_token' => null, 'lease_expires_at' => null ); return 1; }
 		if ( str_contains( $sql, "SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at") && str_contains( $sql, "lease_expires_at <") ) { foreach ( $this->rows as &$r ) if ( $r['status'] === 'leased' && $r['lease_expires_at'] < $a[1] ) { $r['status'] = 'queued'; $r['lease_token'] = null; $r['lease_expires_at'] = null; } return 1; }
 		if ( str_contains( $sql, "SET status = 'leased'" ) ) { preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', $sql, $owner ); foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[3] && $r['status'] === 'queued' && ( empty( $owner[1] ) || $r['runtime_id'] === $owner[1] ) ) { $r['status'] = 'leased'; $r['lease_token'] = $a[0]; $r['lease_expires_at'] = $a[1]; ++$r['attempts']; return 1; } return 0; }
@@ -130,7 +130,7 @@ class FakeDb {
 	public function get_var( string $prepared ): mixed { [$sql, $a] = json_decode( $prepared, true ); if ( str_starts_with( $sql, 'SHOW TABLES LIKE' ) ) return $a[0]; foreach ( $this->rows as $r ) if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] ) return $r['id']; return null; }
 	public function get_row( string $prepared, mixed $format ): ?array {
 		[$sql, $a] = json_decode( $prepared, true );
-		if ( str_contains( $sql, 'wp_coding_agents_runtime_conversations' ) ) { foreach ( $this->maps as $m ) if ( $m['session_id'] === $a[0] ) return array( 'runtime_id' => $m['runtime_id'], 'runtime_conversation_id' => $m['runtime_conversation_id'] ); return null; }
+		if ( str_contains( $sql, 'wp_coding_agents_runtime_conversations' ) ) { foreach ( $this->maps as $m ) if ( $m['session_id'] === $a[0] ) return array( 'runtime_id' => $m['runtime_id'] ); return null; }
 		if ( str_contains( $sql, "status = 'queued'") ) { preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', $sql, $owner ); foreach ( $this->rows as $r ) if ( $r['status'] === 'queued' && '' !== $r['runtime_id'] && ( empty( $owner[1] ) || $r['runtime_id'] === $owner[1] ) ) return array( 'id' => $r['id'] ); return null; }
 		foreach ( $this->rows as $r ) if ( $r['id'] === (int) $a[0] && $r['lease_token'] === $a[1] ) return array( 'id' => $r['id'], 'envelope' => $r['envelope'] );
 		return null;
@@ -177,7 +177,7 @@ $assert( 'the event carries the attachments', is_array( $envelope ) && array( ar
 $assert( 'the event hands the run claim token to the claiming runtime (agents-api#585)', is_array( $envelope ) && 'claim-token-0001' === $envelope['attributes']['claim_token'] );
 $assert( 'the runtime wake was scheduled for the configured runtime', false !== wp_next_scheduled( 'wp_coding_agents_runtime_wake', array( 'runtime-chat-1', 'inbound_event' ) ) );
 
-$assert( 'the first turn persisted the durable session-to-runtime-conversation mapping', 1 === count( $wpdb->maps ) && $session_id === $wpdb->maps[0]['session_id'] && 'runtime-chat-1' === $wpdb->maps[0]['runtime_id'] && $wpdb->maps[0]['runtime_conversation_id'] === $envelope['attributes']['runtime_conversation_id'] );
+$assert( 'the first turn persisted the durable session-to-runtime binding', 1 === count( $wpdb->maps ) && $session_id === $wpdb->maps[0]['session_id'] && 'runtime-chat-1' === $wpdb->maps[0]['runtime_id'] );
 
 $replay = call_user_func( $handler, array_merge( $turn, array( 'session_id' => $session_id ) ) );
 $assert( 'a replayed run_id stays a single durable event', is_array( $replay ) && 1 === count( $wpdb->rows ) && true === $replay['metadata']['wp_coding_agents']['duplicate'] );
@@ -185,12 +185,12 @@ $assert( 'a replayed run_id stays a single durable event', is_array( $replay ) &
 $second = call_user_func( $handler, array( 'agent' => 'site-agent', 'message' => 'and run the tests', 'run_id' => 'run_0002', 'session_id' => $session_id, '_agents_run_claim_token' => str_repeat( 'x', 192 ) ) );
 $second_envelope = json_decode( $wpdb->rows[1]['envelope'] ?? '', true );
 $assert( 'an oversized claim token is dropped rather than failing the durable turn', is_array( $second_envelope ) && ! isset( $second_envelope['attributes']['claim_token'] ) );
-$assert( 'a continuing turn reuses the persisted mapping', is_array( $second ) && 2 === count( $wpdb->rows ) && 1 === count( $wpdb->maps ) && $session_id === $second['session_id'] && is_array( $second_envelope ) && $wpdb->maps[0]['runtime_conversation_id'] === $second_envelope['attributes']['runtime_conversation_id'] && ! isset( $second_envelope['attachments'] ) );
+$assert( 'a continuing turn reuses the persisted mapping', is_array( $second ) && 2 === count( $wpdb->rows ) && 1 === count( $wpdb->maps ) && $session_id === $second['session_id'] && is_array( $second_envelope ) && $session_id === $second_envelope['conversation_id'] && 'runtime-chat-1' === $second_envelope['runtime_id'] && ! isset( $second_envelope['attachments'] ) );
 
 $unmapped = call_user_func( $handler, array( 'agent' => 'site-agent', 'message' => 'hello', 'run_id' => 'run_0003', 'session_id' => 'session-with-no-mapping' ) );
 $assert( 'a continuing session without a mapping fails closed', is_wp_error( $unmapped ) && 'wp_coding_agents_runtime_chat_unmapped' === $unmapped->get_error_code() && 2 === count( $wpdb->rows ) );
 
-$wpdb->maps[] = array( 'id' => 98, 'session_id' => 'session-owned-elsewhere', 'runtime_id' => 'runtime-foreign', 'runtime_conversation_id' => 'rc-foreign', 'created_at' => current_time( 'mysql', true ), 'updated_at' => current_time( 'mysql', true ) );
+$wpdb->maps[] = array( 'id' => 98, 'session_id' => 'session-owned-elsewhere', 'runtime_id' => 'runtime-foreign', 'created_at' => current_time( 'mysql', true ), 'updated_at' => current_time( 'mysql', true ) );
 $foreign = call_user_func( $handler, array( 'agent' => 'site-agent', 'message' => 'hello', 'run_id' => 'run_0004', 'session_id' => 'session-owned-elsewhere' ) );
 $assert( 'a session mapped to a different runtime fails closed', is_wp_error( $foreign ) && 'wp_coding_agents_runtime_chat_unmapped' === $foreign->get_error_code() && 2 === count( $wpdb->rows ) );
 
@@ -288,12 +288,13 @@ foreach ( $prepared_turns as $label => $case ) {
 		);
 		continue;
 	}
+	$event = json_decode( $wpdb->rows[ $event_count ]['envelope'] ?? '', true );
 	$assert(
 		$label,
 		is_array( $prepared ) && $context_id === $prepared['session_id'] && false === $prepared['completed']
 			&& true === $prepared['metadata']['wp_coding_agents']['pending'] && $event_count + 1 === count( $wpdb->rows )
 			&& is_array( $after ) && 'runtime-chat-1' === $after['runtime_id']
-			&& $after['runtime_conversation_id'] === $prepared['metadata']['wp_coding_agents']['runtime_conversation_id']
+			&& $context_id === ( $event['conversation_id'] ?? null )
 			&& ( 'create' === $expected ? null === $before : $before === $after )
 	);
 }

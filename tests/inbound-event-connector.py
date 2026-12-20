@@ -31,7 +31,7 @@ def claim(message_ts, thread_ts, event_type="message", actor="U123"):
     return {"id": 9, "lease_token": "lease-9", "event": {"source": "slack", "external_id": "event-" + message_ts, "type": event_type, "conversation_id": "C123:" + thread_ts, "runtime_id": "runtime", "message": MESSAGE, "attributes": {"team_id": "T123", "channel_id": "C123", "actor_id": actor, "message_ts": message_ts, "thread_ts": thread_ts}}}
 
 def wp_claim(run_id, event_type="chat_message", attachments=None):
-    event = {"source": "agents-chat", "external_id": "turn-" + run_id, "type": event_type, "conversation_id": "wpca-1", "runtime_id": "runtime", "message": MESSAGE, "attributes": {"agent": "franklin", "run_id": run_id, "actor_user_id": "7", "runtime_conversation_id": "rc-1", "claim_token": "tok-1"}}
+    event = {"source": "agents-chat", "external_id": "turn-" + run_id, "type": event_type, "conversation_id": "wpca-1", "runtime_id": "runtime", "message": MESSAGE, "attributes": {"agent": "franklin", "run_id": run_id, "actor_user_id": "7", "claim_token": "tok-1"}}
     if attachments is not None:
         event["attachments"] = attachments
     return {"id": 11, "lease_token": "lease-11", "event": event}

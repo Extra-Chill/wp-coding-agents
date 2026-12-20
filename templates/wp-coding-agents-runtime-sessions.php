@@ -3,32 +3,22 @@
  * Plugin Name: wp-coding-agents - runtime sessions
  * Description: Persists runtime session files in the site's Agents API conversation store. Managed by wp-coding-agents.
  *
- * `wp coding-agents session push <conversation>` reads the runtime's session
- * file on stdin and upserts it into one conversation session owned by the
- * current user and keyed by `<conversation>` in a site-local runtime table.
- * `wp coding-agents session pull <conversation>` writes the stored file back
- * to stdout, byte for byte, or exits with status 3 when there is none.
- *
- * The raw file is opaque: it is gzip-compressed, base64-encoded and kept in
- * the runtime table with its SHA-256. Plain user and assistant text from Pi
- * JSONL message entries is projected into the store's `messages` so other
- * clients can read the history. Session metadata publishes `runtime_conversation`
- * but no longer holds the file. Agents API still hides the legacy private key.
- *
- * After syncing this plugin, setup and upgrade run `wp coding-agents session
- * migrate` in bounded background batches on sites with the Agents API table
- * store. A later run picks up unfinished work. Completed sites skip the
- * metadata scan. Migration covers all users on the selected site. List and
- * pull include unmigrated table-store conversations, and push moves the
- * conversation it updates.
+ * Push and pull the opaque runtime file by Agents API session ID. The
+ * runtime table keeps the file; the conversation store keeps projected text.
+ * Legacy IDs and metadata are migrated only by the bounded CLI job.
  */
 
 declare( strict_types = 1 );
 
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Owner_Access;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Named_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_row_owner;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -40,9 +30,13 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 		public const MAX_ENCODED_BYTES = 12582912;
 		private const PAGE_SIZE = 50;
 		private const TABLE_SUFFIX = 'wp_coding_agents_runtime_sessions';
-		private const SCHEMA_VERSION = 1;
+		private const SCHEMA_VERSION = 2;
 		private const SCHEMA_OPTION = 'wp_coding_agents_runtime_sessions_schema';
 		private const MIGRATED_OPTION = 'wp_coding_agents_runtime_sessions_migrated';
+		private const CURSOR_OPTION = 'wp_coding_agents_runtime_sessions_migration_cursor';
+		// Removed metadata key, read only by the migration.
+		private const OLD_METADATA_KEY = 'runtime_' . 'conversation';
+		private const HAS_PAYLOAD_KEY = 'wp_coding_agents_has_runtime_file';
 
 		private static bool $resolving_host_store = false;
 
@@ -51,23 +45,24 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 			add_filter( 'agents_conversation_session_private_metadata_keys', static function ( $keys ): array {
 				$keys = is_array( $keys ) ? $keys : array();
 				$keys[] = self::META_KEY;
+				$keys[] = self::HAS_PAYLOAD_KEY;
 				return $keys;
 			} );
 			if ( defined( 'WP_CLI' ) && WP_CLI ) {
-				$conversation = array( 'type' => 'positional', 'name' => 'conversation', 'description' => 'Runtime conversation ID.' );
+				$session_id = array( 'type' => 'positional', 'name' => 'session-id', 'description' => 'Agents API session ID.' );
 				WP_CLI::add_command( 'coding-agents session push', array( self::class, 'cli_push' ), array(
 					'shortdesc' => 'Store the runtime session file read from stdin.',
-					'synopsis'  => array( $conversation, array( 'type' => 'flag', 'name' => 'porcelain', 'optional' => true, 'description' => 'Print only the session ID.' ) ),
+					'synopsis'  => array( $session_id, array( 'type' => 'flag', 'name' => 'porcelain', 'optional' => true, 'description' => 'Print only the session ID.' ) ),
 				) );
 				WP_CLI::add_command( 'coding-agents session pull', array( self::class, 'cli_pull' ), array(
 					'shortdesc' => 'Write the stored runtime session file to stdout; exit 3 when none is stored.',
-					'synopsis'  => array( $conversation ),
+					'synopsis'  => array( $session_id ),
 				) );
 				WP_CLI::add_command( 'coding-agents session list', array( self::class, 'cli_list' ), array(
 					'shortdesc' => 'Print the ID of each conversation with a stored runtime session, one per line.',
 				) );
 				WP_CLI::add_command( 'coding-agents session migrate', array( self::class, 'cli_migrate' ), array(
-					'shortdesc' => 'Move a batch of legacy runtime payloads out of session metadata for this site.',
+					'shortdesc' => 'Migrate a batch of runtime sessions to their canonical IDs.',
 					'synopsis'  => array( array( 'type' => 'assoc', 'name' => 'batch', 'optional' => true, 'default' => self::PAGE_SIZE, 'description' => 'Maximum legacy sessions to move (default 50).' ) ),
 				) );
 			}
@@ -90,7 +85,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 			$result = self::push( (string) ( $args[0] ?? '' ), false === $raw ? '' : $raw );
 			if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); }
 			if ( ! empty( $assoc['porcelain'] ) ) { WP_CLI::line( $result['session_id'] ); return; }
-			WP_CLI::success( sprintf( '%s session %s for conversation %s.', $result['created'] ? 'Created' : 'Updated', $result['session_id'], $args[0] ) );
+			WP_CLI::success( sprintf( '%s session %s.', $result['created'] ? 'Created' : 'Updated', $result['session_id'] ) );
 		}
 
 		public static function cli_pull( array $args ): void {
@@ -104,111 +99,145 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 		}
 
 		public static function cli_list(): void {
-			$conversations = self::conversations();
-			if ( is_wp_error( $conversations ) ) { WP_CLI::error( $conversations->get_error_message() ); }
-			foreach ( $conversations as $conversation ) { WP_CLI::line( $conversation ); }
+			$ids = self::session_ids();
+			if ( is_wp_error( $ids ) ) { WP_CLI::error( $ids->get_error_message() ); }
+			foreach ( $ids as $id ) { WP_CLI::line( $id ); }
 		}
 
 		public static function cli_migrate( array $args, array $assoc ): void {
 			if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) { return; }
 			$batch = filter_var( $assoc['batch'] ?? self::PAGE_SIZE, FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 1 ) ) );
 			if ( false === $batch ) { WP_CLI::error( '--batch must be a positive integer.' ); }
-			if ( 'done' === get_option( self::MIGRATED_OPTION ) ) {
+			$store = class_exists( WP_Agent_Conversation_Sessions::class ) ? WP_Agent_Conversation_Sessions::get_store() : null;
+			if ( ! $store instanceof WP_Agent_Table_Conversation_Store ) {
+				WP_CLI::error( 'Runtime sessions left unmigrated: migration requires the Agents API table store.' );
+			}
+			if ( self::SCHEMA_VERSION === (int) get_option( self::MIGRATED_OPTION ) ) {
 				WP_CLI::line( 'Migrated: 0. Remaining: 0.' );
 				return;
 			}
-			$store = class_exists( WP_Agent_Conversation_Sessions::class ) ? WP_Agent_Conversation_Sessions::get_store() : null;
-			if ( ! $store instanceof WP_Agent_Table_Conversation_Store ) { WP_CLI::error( 'Migration requires the Agents API table store.' ); }
 			if ( ! self::install() ) { WP_CLI::error( self::database_error()->get_error_message() ); }
 
 			global $wpdb;
-			$where = "workspace_type = 'site' AND workspace_id = %s AND owner_type = 'user' AND " . self::legacy_field( 'session' ) . ' IS NOT NULL';
 			$table = $store->table_name();
+			$mapped = self::has_legacy_column();
+			if ( '' !== $wpdb->last_error ) { WP_CLI::error( self::database_error()->get_error_message() ); }
 			$site = (string) get_current_blog_id();
-			// Fetch only IDs as a batch; at most one raw blob is loaded into PHP at a time.
-			$ids = $wpdb->get_col( $wpdb->prepare( "SELECT id FROM %i WHERE {$where} ORDER BY id LIMIT %d", $table, $site, $batch ) );
+			// Keep the old column until every row that needs it has been moved.
+			$join = $mapped ? $wpdb->prepare( 'LEFT JOIN %i AS r ON r.session_id = s.session_id', self::table() ) : '';
+			$where = "s.workspace_type = 'site' AND s.workspace_id = %s AND (" . self::legacy_field( '$.' . self::META_KEY . '.session' ) . ' IS NOT NULL OR '
+				. self::legacy_field( '$.' . self::OLD_METADATA_KEY ) . ' IS NOT NULL' . ( $mapped ? ' OR (r.session_id IS NOT NULL AND (HEX(r.conversation) <> HEX(s.session_id) OR ' . self::legacy_field( '$.' . self::HAS_PAYLOAD_KEY ) . ' IS NULL))' : '' ) . ')';
+			$cursor = (int) get_option( self::CURSOR_OPTION, 0 );
+			// Fetch only IDs; load at most one legacy blob at a time.
+			$ids = $wpdb->get_col( $wpdb->prepare( "SELECT s.id FROM %i AS s {$join} WHERE {$where} AND s.id > %d ORDER BY s.id LIMIT %d", $table, $site, $cursor, $batch ) );
 			if ( '' !== $wpdb->last_error ) { WP_CLI::error( self::database_error()->get_error_message() ); }
 			$moved = 0;
 			foreach ( $ids as $id ) {
-				if ( self::migrate_row( $table, (int) $id ) ) {
-					++$moved;
+				$result = self::migrate_row( $table, (int) $id, $mapped );
+				if ( is_wp_error( $result ) ) {
+					WP_CLI::warning( $result->get_error_message() );
 				} else {
-					WP_CLI::warning( "Could not migrate Agents API row {$id}; its metadata was left intact." );
+					++$moved;
 				}
+				$cursor = (int) $id;
 			}
-			$remaining = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE {$where}", $table, $site ) );
+			$remaining = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i AS s {$join} WHERE {$where}", $table, $site ) );
 			if ( null === $remaining ) { WP_CLI::error( self::database_error()->get_error_message() ); }
-			// Agents API may still have posts to import in subsequent CLI invocations.
-			if ( 0 === (int) $remaining && 'done' === get_option( WP_Agent_Table_Conversation_Store::MIGRATION_OPTION ) ) {
-				update_option( self::MIGRATED_OPTION, 'done', false );
+			if ( 0 === (int) $remaining ) {
+				delete_option( self::CURSOR_OPTION );
+				if ( $mapped && ! self::upgrade_schema() ) { WP_CLI::error( self::database_error()->get_error_message() ); }
+				// Agents API may still have posts to import in later CLI invocations.
+				if ( 'done' === get_option( WP_Agent_Table_Conversation_Store::MIGRATION_OPTION ) ) {
+					update_option( self::MIGRATED_OPTION, self::SCHEMA_VERSION, false );
+				}
+			} elseif ( count( $ids ) === $batch ) {
+				update_option( self::CURSOR_OPTION, $cursor, false );
+			} else {
+				delete_option( self::CURSOR_OPTION );
+				WP_CLI::error( sprintf( 'Migrated: %d. Remaining: %d. Some sessions could not be migrated; see warnings from this batch or earlier batches.', $moved, $remaining ) );
 			}
 			WP_CLI::line( sprintf( 'Migrated: %d. Remaining: %d.', $moved, $remaining ) );
-			if ( $moved !== count( $ids ) ) { WP_CLI::error( 'Some legacy sessions could not be migrated.' ); }
 		}
 
-		private static function migrate_row( string $table, int $id ): bool {
+		private static function migrate_row( string $table, int $id, bool $mapped ): true|WP_Error {
 			global $wpdb;
-			$row = $wpdb->get_row( $wpdb->prepare( 'SELECT owner_key, session_id, metadata FROM %i WHERE id = %d', $table, $id ), ARRAY_A );
-			if ( ! is_array( $row ) ) { return '' === $wpdb->last_error; }
+			$row = $wpdb->get_row( $wpdb->prepare( 'SELECT session_id, owner_key, created_gmt, metadata FROM %i WHERE id = %d', $table, $id ), ARRAY_A );
+			if ( ! is_array( $row ) ) { return '' === $wpdb->last_error ? true : self::database_error(); }
+			$old_id = $row['session_id'];
 			$metadata = json_decode( $row['metadata'], true );
-			$stored = $metadata[ self::META_KEY ] ?? null;
-			if ( ! isset( $stored['session'] ) ) { return true; } // A push or another migration already cleaned it up.
-			$conversation = $stored['conversation'] ?? '';
-			$user_id = (int) $row['owner_key'];
-			if ( ! is_string( $conversation ) || ! self::valid_conversation( $conversation ) || $user_id <= 0 || ! is_string( $stored['session'] ) ) { return false; }
-			$linked = self::find( $user_id, $conversation );
-			if ( is_wp_error( $linked ) ) { return false; }
-			if ( null === $linked ) {
-				if ( ! self::save_payload( $user_id, $conversation, $row['session_id'], $stored, false ) ) { return false; }
-			} elseif ( $row['session_id'] !== $linked['session_id'] ) {
-				return false; // Never discard a blob belonging to a conflicting session.
+			$legacy = $metadata[ self::META_KEY ] ?? null;
+			$runtime = $wpdb->get_row( $wpdb->prepare( 'SELECT session_id' . ( $mapped ? ', conversation' : '' ) . ' FROM %i WHERE session_id = %s', self::table(), $old_id ), ARRAY_A );
+			if ( '' !== $wpdb->last_error ) { return self::database_error(); }
+			$session_id = $runtime['conversation'] ?? $legacy['conversation'] ?? $old_id;
+			$failed = new WP_Error( 'wp_coding_agents_session_migration_failed', "Could not migrate Agents API row {$id}; it was left unmigrated." );
+			if ( ! is_array( $metadata ) || ! is_string( $session_id ) || ! self::valid_id( $session_id ) ) { return $failed; }
+			if ( null === $runtime && null !== $legacy && ( ! is_string( $legacy['conversation'] ?? null ) || ! is_string( $legacy['session'] ?? null ) ) ) { return $failed; }
+			$rename = $session_id !== $old_id;
+			if ( $rename ) {
+				$taken = $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM %i WHERE session_id = %s AND id <> %d', $table, $session_id, $id ) );
+				if ( '' !== $wpdb->last_error ) { return self::database_error(); }
+				if ( null !== $taken ) { return new WP_Error( 'wp_coding_agents_session_id_taken', "Skipping Agents API row {$id}: target session ID {$session_id} is already taken." ); }
 			}
-			// Don't rewrite the transcript or its timestamps. Compare the old metadata
-			// so an overlapping push or metadata update isn't overwritten.
-			$small = wp_json_encode( self::small_metadata( $metadata, $conversation ) );
-			return false !== $small && 1 === $wpdb->query( $wpdb->prepare(
-				'UPDATE %i SET metadata = %s WHERE id = %d AND metadata = %s',
-				$table, $small, $id, $row['metadata']
-			) );
+			unset( $metadata[ self::META_KEY ], $metadata[ self::OLD_METADATA_KEY ] );
+			if ( null !== $runtime || null !== $legacy ) { $metadata[ self::HAS_PAYLOAD_KEY ] = self::payload_marker( $session_id, $row['created_gmt'] ); }
+			$small = wp_json_encode( $metadata );
+			if ( false === $small || false === $wpdb->query( 'START TRANSACTION' ) ) { return $failed; }
+			$committed = false;
+			try {
+				// The numeric row ID (and therefore its messages) stays unchanged.
+				// Compare the metadata so a concurrent update is not overwritten.
+				if ( 1 !== $wpdb->query( $wpdb->prepare( 'UPDATE %i SET session_id = %s, metadata = %s WHERE id = %d AND session_id = %s AND metadata = %s', $table, $session_id, $small, $id, $old_id, $row['metadata'] ) ) ) { return $failed; }
+				if ( $rename && false === $wpdb->update( $table, array( 'parent_session_id' => $session_id ), array( 'parent_session_id' => $old_id ) ) ) { return $failed; }
+				if ( $rename && null !== $runtime && 1 !== $wpdb->update( self::table(), array( 'session_id' => $session_id ), array( 'session_id' => $old_id ) ) ) { return $failed; }
+				if ( null === $runtime && null !== $legacy ) {
+					if ( ! self::save_payload( $session_id, $legacy, $mapped ? (int) $row['owner_key'] : null, false ) ) { return $failed; }
+				}
+				if ( $rename && class_exists( WpCodingAgents_Inbound_Events::class, false ) ) {
+					$bindings = WpCodingAgents_Inbound_Events::conversations_table();
+					$exists = $bindings === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $bindings ) ) );
+					if ( '' !== $wpdb->last_error || ( $exists && false === $wpdb->update( $bindings, array( 'session_id' => $session_id ), array( 'session_id' => $old_id ) ) ) ) { return $failed; }
+				}
+				$committed = false !== $wpdb->query( 'COMMIT' );
+				return $committed ? true : $failed;
+			} finally {
+				if ( ! $committed ) { $wpdb->query( 'ROLLBACK' ); }
+			}
 		}
 
 		/** @return array{session_id:string,created:bool}|WP_Error */
-		public static function push( string $conversation, string $raw ) {
-			$context = self::context( $conversation );
+		public static function push( string $session_id, string $raw ) {
+			$context = self::context( $session_id );
 			if ( is_wp_error( $context ) ) { return $context; }
+			[ $store, $scope, $user_id ] = $context;
+			if ( ! $store instanceof WP_Agent_Named_Conversation_Store ) {
+				return new WP_Error( 'wp_coding_agents_session_no_named_store', 'The conversation store does not support named sessions.' );
+			}
+			$session = $store->get_session( $session_id, false );
+			if ( null !== $session && ! self::may_access( $store, $scope, $user_id, $session_id, $session, true ) ) { return self::forbidden(); }
 			if ( '' === $raw ) { return new WP_Error( 'wp_coding_agents_session_empty', 'No session data on stdin.' ); }
 			$compressed = gzencode( $raw, 9 );
 			$encoded = false === $compressed ? '' : base64_encode( $compressed );
 			if ( '' === $encoded ) { return new WP_Error( 'wp_coding_agents_session_encode_failed', 'Could not compress the session.' ); }
 			if ( strlen( $encoded ) > self::MAX_ENCODED_BYTES ) { return new WP_Error( 'wp_coding_agents_session_too_large', sprintf( 'Compressed session is %d bytes; the limit is %d.', strlen( $encoded ), self::MAX_ENCODED_BYTES ) ); }
-			[ $store, $scope, $user_id ] = $context;
-			$row = self::find( $user_id, $conversation );
-			if ( is_wp_error( $row ) ) { return $row; }
-			$session = null === $row ? null : $store->get_session( $row['session_id'], false );
-			if ( null !== $row && null === $session && $store instanceof WP_Agent_Table_Conversation_Store ) {
-				// Agents API deletion does not notify the runtime table. Remove an
-				// orphan only if the linked row is still absent in the active store.
-				global $wpdb;
-				$deleted = $wpdb->query( $wpdb->prepare(
-					'DELETE FROM %i WHERE user_id = %d AND session_id = %s AND NOT EXISTS (SELECT 1 FROM %i WHERE session_id = %s)',
-					self::table(), $user_id, $row['session_id'], $store->table_name(), $row['session_id']
-				) );
-				if ( 1 === $deleted ) { $row = null; }
+			if ( ! self::install() ) { return self::database_error(); }
+			if ( self::SCHEMA_VERSION !== (int) get_option( self::SCHEMA_OPTION ) ) {
+				return new WP_Error( 'wp_coding_agents_session_migration_required', 'Run the runtime session migration before saving sessions.' );
 			}
-			if ( null === $row ) { $session = self::find_legacy( $store, $scope, $user_id, $conversation ); }
-			if ( is_wp_error( $session ) ) { return $session; }
-			if ( ( null !== $row || null !== $session ) && ! self::owns_session( $session, $scope, $user_id ) ) {
-				return new WP_Error( 'wp_coding_agents_session_write_failed', 'The linked conversation session is missing or has a different owner.' );
+			$created = false;
+			if ( null === $session ) {
+				$owner = array( 'type' => 'user', 'key' => (string) $user_id );
+				$created = $session_id === $store->create_named_session( $session_id, $scope, $owner );
+				// A concurrent first push may have created the session. Authorize the winner.
+				$session = WP_Agent_Conversation_Sessions::get_owned_session( $store, $session_id, $scope, $owner );
+				if ( $session_id !== ( $session['session_id'] ?? null ) ) { return self::forbidden(); }
 			}
-			$metadata = self::small_metadata( $session['metadata'] ?? array(), $conversation );
-			$messages = self::project( $raw );
-			$created = null === $session;
-			$session_id = $created ? $store->create_session( $scope, $user_id, '', $metadata ) : (string) $session['session_id'];
 			$stored = array( 'encoding' => 'gzip+base64', 'bytes' => strlen( $raw ), 'sha256' => hash( 'sha256', $raw ), 'session' => $encoded );
-			if ( '' === $session_id || ! self::save_payload( $user_id, $conversation, $session_id, $stored, null !== $row ) ) {
-				if ( $created && '' !== $session_id ) { $store->delete_session( $session_id ); }
+			if ( ! self::save_payload( $session_id, $stored, null, true ) ) {
 				return new WP_Error( 'wp_coding_agents_session_write_failed', 'The runtime table did not save the session.' );
 			}
+			$messages = self::project( $raw );
+			$metadata = $session['metadata'] ?? array();
+			$metadata[ self::HAS_PAYLOAD_KEY ] = self::payload_marker( $session_id, $session['created_at'] ?? '' );
 			if ( ! $store->update_session( $session_id, $messages, $metadata ) ) {
 				return new WP_Error( 'wp_coding_agents_session_write_failed', 'The conversation store did not save the session.' );
 			}
@@ -217,69 +246,44 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 		}
 
 		/** @return string|WP_Error */
-		public static function pull( string $conversation ) {
-			$context = self::context( $conversation );
+		public static function pull( string $session_id ) {
+			$context = self::context( $session_id );
 			if ( is_wp_error( $context ) ) { return $context; }
 			[ $store, $scope, $user_id ] = $context;
-			$stored = self::find( $user_id, $conversation, true );
-			if ( is_wp_error( $stored ) ) { return $stored; }
-			if ( null === $stored ) {
-				$session = self::find_legacy( $store, $scope, $user_id, $conversation );
-				if ( is_wp_error( $session ) ) { return $session; }
-				$stored = $session['metadata'][ self::META_KEY ] ?? null;
-			} elseif ( ! self::owns_session( $store->get_session( $stored['session_id'], false ), $scope, $user_id ) ) {
-				$stored = null;
-			}
-			if ( ! is_array( $stored ) || ! is_string( $stored['session'] ?? null ) ) {
-				return new WP_Error( 'wp_coding_agents_session_not_found', sprintf( 'No stored session for conversation %s.', $conversation ) );
-			}
+			$session = $store->get_session( $session_id, false );
+			$missing = new WP_Error( 'wp_coding_agents_session_not_found', sprintf( 'No stored runtime file for session %s.', $session_id ) );
+			if ( null === $session ) { return $missing; }
+			if ( ! self::may_access( $store, $scope, $user_id, $session_id, $session, false ) ) { return self::forbidden(); }
+			// A deleted and recreated session cannot restore the previous session's file.
+			if ( ! self::has_payload( $session ) ) { return $missing; }
+			global $wpdb;
+			if ( ! self::install() ) { return self::database_error(); }
+			$stored = $wpdb->get_row( $wpdb->prepare( 'SELECT sha256, session FROM %i WHERE session_id = %s', self::table(), $session_id ), ARRAY_A );
+			if ( '' !== $wpdb->last_error ) { return self::database_error(); }
+			if ( null === $stored ) { return $missing; }
 			$compressed = base64_decode( $stored['session'], true );
 			$raw = false === $compressed ? false : gzdecode( $compressed );
-			if ( false === $raw || ! hash_equals( (string) ( $stored['sha256'] ?? '' ), hash( 'sha256', $raw ) ) ) {
-				return new WP_Error( 'wp_coding_agents_session_corrupt', sprintf( 'Stored session for conversation %s failed its integrity check.', $conversation ) );
+			if ( false === $raw || ! hash_equals( $stored['sha256'], hash( 'sha256', $raw ) ) ) {
+				return new WP_Error( 'wp_coding_agents_session_corrupt', sprintf( 'Stored file for session %s failed its integrity check.', $session_id ) );
 			}
 			return $raw;
 		}
 
-		/**
-		 * The current user's conversations with a stored session.
-		 *
-		 * @return list<string>|WP_Error
-		 */
-		public static function conversations() {
+		/** @return list<string>|WP_Error */
+		public static function session_ids() {
 			$context = self::context();
 			if ( is_wp_error( $context ) ) { return $context; }
+			[ $store, $scope, $user_id ] = $context;
 			global $wpdb;
 			if ( ! self::install() ) { return self::database_error(); }
-			[ $store, $scope, $user_id ] = $context;
-			$where = 'WHERE runtime.user_id = %d';
-			$params = array( self::table(), $user_id );
-			if ( $store instanceof WP_Agent_Table_Conversation_Store ) {
-				$where .= ' AND EXISTS (SELECT 1 FROM %i AS transcript WHERE transcript.session_id = runtime.session_id)';
-				$params[] = $store->table_name();
-			}
-			if ( ! $store instanceof WP_Agent_Table_Conversation_Store || 'done' === get_option( self::MIGRATED_OPTION ) ) {
-				$conversations = $wpdb->get_col( $wpdb->prepare( "SELECT runtime.conversation FROM %i AS runtime {$where} ORDER BY runtime.updated_at DESC, runtime.id DESC", ...$params ) );
-				return '' === $wpdb->last_error ? $conversations : self::database_error();
-			}
-
-			// Read both sources in one snapshot so migration cannot move an ID between reads.
-			$sql = "SELECT conversation FROM (
-				SELECT runtime.conversation, runtime.updated_at AS updated_at, runtime.id AS row_id, 1 AS is_runtime FROM %i AS runtime {$where}
-				UNION ALL
-				SELECT " . self::legacy_field( 'conversation' ) . ' AS conversation, updated_gmt AS updated_at, id AS row_id, 0 AS is_runtime
-				FROM %i WHERE workspace_type = %s AND workspace_id = %s AND owner_type = %s AND owner_key = %s AND ' . self::legacy_field( 'session' ) . ' IS NOT NULL
-			) AS sessions ORDER BY updated_at DESC, is_runtime DESC, row_id DESC';
-			array_push( $params, $store->table_name(), $scope->workspace_type, $scope->workspace_id, 'user', (string) $user_id );
-			$ids = $wpdb->get_col( $wpdb->prepare( $sql, ...$params ) );
+			$ids = $wpdb->get_col( $wpdb->prepare( 'SELECT session_id FROM %i ORDER BY updated_at DESC, id DESC', self::table() ) );
 			if ( '' !== $wpdb->last_error ) { return self::database_error(); }
-			$conversations = array();
+			$visible = array();
 			foreach ( $ids as $id ) {
-				// MySQL returns JSON strings with quotes; SQLite returns the bare value.
-				if ( is_string( $id ) && str_starts_with( $id, '"' ) ) { $id = json_decode( $id, true ); }
-				if ( is_string( $id ) && self::valid_conversation( $id ) ) { $conversations[] = $id; }
+				$session = $store->get_session( $id, false );
+				if ( null !== $session && self::has_payload( $session ) && self::may_access( $store, $scope, $user_id, $id, $session, false ) ) { $visible[] = $id; }
 			}
-			return array_values( array_unique( $conversations, SORT_STRING ) );
+			return $visible;
 		}
 
 		/**
@@ -309,12 +313,12 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 		}
 
 		/** @return array{0:WP_Agent_Conversation_Store,1:WP_Agent_Workspace_Scope,2:int}|WP_Error */
-		private static function context( ?string $conversation = null ) {
-			if ( null !== $conversation && ! self::valid_conversation( $conversation ) ) {
-				return new WP_Error( 'wp_coding_agents_session_invalid_conversation', 'Conversation ID must be 1-191 characters of letters, digits, ".", "_", ":" or "-".' );
+		private static function context( ?string $session_id = null ) {
+			if ( null !== $session_id && ! self::valid_id( $session_id ) ) {
+				return new WP_Error( 'wp_coding_agents_session_invalid_id', 'Session ID must be 1-191 characters of letters, digits, ".", "_", ":" or "-".' );
 			}
 			$user_id = get_current_user_id();
-			if ( $user_id <= 0 ) { return new WP_Error( 'wp_coding_agents_session_no_user', 'Run as the owning user (--user=<user>).' ); }
+			if ( $user_id <= 0 ) { return new WP_Error( 'wp_coding_agents_session_no_user', 'Run as the current user (--user=<user>).' ); }
 			if ( ! class_exists( WP_Agent_Conversation_Sessions::class ) ) { return new WP_Error( 'wp_coding_agents_session_no_agents_api', 'Agents API is not loaded on this site.' ); }
 			$store = WP_Agent_Conversation_Sessions::get_store();
 			if ( ! $store instanceof WP_Agent_Conversation_Store ) { return new WP_Error( 'wp_coding_agents_session_no_store', 'No Agents API conversation store is registered on this site.' ); }
@@ -328,13 +332,12 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 
 		private static function install(): bool {
 			global $wpdb;
-			if ( (int) get_option( self::SCHEMA_OPTION, 0 ) >= self::SCHEMA_VERSION ) { return true; }
+			// Both versions can be read by session ID; only the migration upgrades v1.
+			if ( (int) get_option( self::SCHEMA_OPTION, 0 ) > 0 ) { return true; }
 			$table = self::table();
 			$charset = $wpdb->get_charset_collate();
 			$sql = "CREATE TABLE {$table} (
 				id bigint unsigned NOT NULL AUTO_INCREMENT,
-				user_id bigint unsigned NOT NULL,
-				conversation varbinary(191) NOT NULL,
 				session_id varchar(191) NOT NULL,
 				encoding varchar(32) NOT NULL,
 				bytes bigint unsigned NOT NULL,
@@ -343,108 +346,91 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 				created_at datetime NOT NULL,
 				updated_at datetime NOT NULL,
 				PRIMARY KEY  (id),
-				UNIQUE KEY user_conversation (user_id,conversation),
 				UNIQUE KEY session_id (session_id)
 			) {$charset};";
 			require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 			dbDelta( $sql );
 			if ( $table !== $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) { return false; }
-			update_option( self::SCHEMA_OPTION, self::SCHEMA_VERSION, false );
-			return true;
+			if ( ! self::has_legacy_column() && '' === $wpdb->last_error ) { update_option( self::SCHEMA_OPTION, self::SCHEMA_VERSION, false ); }
+			return '' === $wpdb->last_error;
 		}
 
 		private static function database_error(): WP_Error {
 			return new WP_Error( 'wp_coding_agents_session_db_error', 'Could not query the runtime session database.' );
 		}
 
-		/** @return array<string,mixed>|WP_Error|null */
-		private static function find( int $user_id, string $conversation, bool $payload = false ) {
+		private static function has_legacy_column(): bool {
 			global $wpdb;
-			if ( ! self::install() ) { return self::database_error(); }
-			$columns = $payload ? 'session_id, sha256, session' : 'session_id';
-			// A hex literal compares as bytes on both MySQL and SQLite.
-			$hex = bin2hex( $conversation );
-			$row = $wpdb->get_row( $wpdb->prepare( "SELECT {$columns} FROM %i WHERE user_id = %d AND conversation = X'{$hex}'", self::table(), $user_id ), ARRAY_A );
-			return '' === $wpdb->last_error ? $row : self::database_error();
+			return 'conversation' === $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM %i LIKE 'conversation'", self::table() ) );
 		}
 
-		private static function save_payload( int $user_id, string $conversation, string $session_id, array $stored, bool $update ): bool {
+		private static function upgrade_schema(): bool {
+			global $wpdb;
+			if ( false === $wpdb->query( $wpdb->prepare( 'ALTER TABLE %i DROP INDEX user_conversation, DROP COLUMN conversation, DROP COLUMN user_id', self::table() ) ) ) { return false; }
+			update_option( self::SCHEMA_OPTION, self::SCHEMA_VERSION, false );
+			return true;
+		}
+
+		private static function save_payload( string $session_id, array $stored, ?int $legacy_user_id, bool $overwrite ): bool {
 			global $wpdb;
 			$now = gmdate( 'Y-m-d H:i:s' );
 			$data = array(
+				'session_id' => $session_id,
 				'encoding'   => (string) ( $stored['encoding'] ?? 'gzip+base64' ),
 				'bytes'      => (int) ( $stored['bytes'] ?? 0 ),
 				'sha256'     => (string) ( $stored['sha256'] ?? '' ),
 				'session'    => $stored['session'],
 				'updated_at' => $now,
+				'created_at' => $now,
 			);
-			$key = array( 'user_id' => $user_id, 'conversation' => $conversation, 'session_id' => $session_id );
-			// Never replace a mapping on a unique-key conflict (including concurrent first pushes).
-			return $update
-				? false !== $wpdb->update( self::table(), $data, array( 'session_id' => $session_id, 'user_id' => $user_id ) )
-				: 1 === $wpdb->insert( self::table(), $data + $key + array( 'created_at' => $now ) );
+			if ( null !== $legacy_user_id ) {
+				$data['conversation'] = $session_id;
+				$data['user_id'] = $legacy_user_id;
+			}
+			if ( ! $overwrite ) { return 1 === $wpdb->insert( self::table(), $data ); }
+			// One upsert handles concurrent first writes without deleting the transcript.
+			return false !== $wpdb->query( $wpdb->prepare(
+				'INSERT INTO %i (session_id, encoding, bytes, sha256, session, updated_at, created_at) VALUES (%s, %s, %d, %s, %s, %s, %s)
+				ON DUPLICATE KEY UPDATE encoding = VALUES(encoding), bytes = VALUES(bytes), sha256 = VALUES(sha256), session = VALUES(session), updated_at = VALUES(updated_at)',
+				self::table(), ...array_values( $data )
+			) );
 		}
 
-		private static function valid_conversation( string $conversation ): bool {
-			return 1 === preg_match( '/^[A-Za-z0-9][A-Za-z0-9._:-]{0,190}$/D', $conversation );
+		private static function valid_id( string $session_id ): bool {
+			// Keep accepting the full range of IDs from the old runtime store.
+			return 1 === preg_match( '/^[A-Za-z0-9._:-]{1,191}$/D', $session_id );
 		}
 
-		private static function owns_session( ?array $session, WP_Agent_Workspace_Scope $scope, int $user_id ): bool {
-			return $user_id === (int) ( $session['user_id'] ?? 0 ) && $scope->workspace_type === ( $session['workspace_type'] ?? null ) && $scope->workspace_id === ( $session['workspace_id'] ?? null );
+		private static function payload_marker( string $session_id, string $created_at ): string {
+			// Agents API accepts client metadata, so a client-set flag is not enough.
+			return wp_hash( $session_id . '|' . $created_at, 'wp-coding-agents-runtime-file' );
 		}
 
-		private static function small_metadata( array $metadata, string $conversation ): array {
-			unset( $metadata[ self::META_KEY ] );
-			$metadata['runtime_conversation'] = $conversation;
-			return $metadata;
+		private static function has_payload( array $session ): bool {
+			$marker = $session['metadata'][ self::HAS_PAYLOAD_KEY ] ?? null;
+			return is_string( $marker ) && hash_equals( self::payload_marker( $session['session_id'], $session['created_at'] ?? '' ), $marker );
+		}
+
+		private static function forbidden(): WP_Error {
+			return new WP_Error( 'wp_coding_agents_session_forbidden', 'The current user cannot access this session.' );
+		}
+
+		private static function may_access( WP_Agent_Conversation_Store $store, WP_Agent_Workspace_Scope $scope, int $user_id, string $session_id, array $session, bool $write ): bool {
+			if ( $session_id !== ( $session['session_id'] ?? null ) ) { return false; }
+			$user = array( 'type' => 'user', 'key' => (string) $user_id );
+			if ( null !== WP_Agent_Conversation_Sessions::get_owned_session( $store, $session_id, $scope, $user ) ) { return true; }
+			$owner = agents_conversation_sessions_row_owner( $session );
+			if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE !== ( $owner['type'] ?? null ) ) { return false; }
+			$owned = WP_Agent_Conversation_Sessions::get_owned_session( $store, $session_id, $scope, $owner );
+			if ( null === $owned ) { return false; }
+			$principal = WP_Agent_Execution_Principal::user_session( $user_id, 'wp-coding-agents', WP_Agent_Execution_Principal::REQUEST_CONTEXT_CLI );
+			$access = new WP_Agent_Channel_Owner_Access();
+			return $write ? $access->can_append( $principal, $owner, $owned ) : $access->can_read( $principal, $owner, $owned );
 		}
 
 		/** Both MySQL/MariaDB and WordPress's SQLite integration store metadata as JSON text. */
-		private static function legacy_field( string $key ): string {
-			return "JSON_EXTRACT(CASE WHEN JSON_VALID(metadata) THEN metadata ELSE '{}' END, '$." . self::META_KEY . ".{$key}')";
-		}
-
-		/** @return array<string,mixed>|WP_Error|null */
-		private static function find_legacy( WP_Agent_Conversation_Store $store, WP_Agent_Workspace_Scope $scope, int $user_id, string $conversation ) {
-			if ( $store instanceof WP_Agent_Table_Conversation_Store ) {
-				$state = get_option( self::MIGRATED_OPTION );
-				if ( 'done' === $state ) { return null; }
-				global $wpdb;
-				// A fresh site needs no migration. Check once, after Agents API has
-				// finished importing any posts, so new conversations stay keyed there too.
-				if ( false === $state && 'done' === get_option( WP_Agent_Table_Conversation_Store::MIGRATION_OPTION ) ) {
-					$legacy = $wpdb->get_var( $wpdb->prepare(
-						"SELECT 1 FROM %i WHERE workspace_type = 'site' AND workspace_id = %s AND owner_type = 'user' AND " . self::legacy_field( 'session' ) . ' IS NOT NULL LIMIT 1',
-						$store->table_name(), $scope->workspace_id
-					) );
-					if ( '' !== $wpdb->last_error ) { return self::database_error(); }
-					// A CLI migration racing this probe may already have marked it done.
-					add_option( self::MIGRATED_OPTION, null === $legacy ? 'done' : 'pending', '', false );
-					if ( null === $legacy ) { return null; }
-				}
-				$session_id = $wpdb->get_var( $wpdb->prepare(
-					'SELECT session_id FROM %i WHERE workspace_type = %s AND workspace_id = %s AND owner_type = %s AND owner_key = %s AND HEX(' . self::legacy_field( 'conversation' ) . ') = HEX(JSON_EXTRACT(%s, \'$\')) AND ' . self::legacy_field( 'session' ) . ' IS NOT NULL ORDER BY updated_gmt DESC, id DESC LIMIT 1',
-					$store->table_name(), $scope->workspace_type, $scope->workspace_id, 'user', (string) $user_id, wp_json_encode( $conversation )
-				) );
-				if ( '' !== $wpdb->last_error ) { return self::database_error(); }
-				$session = null === $session_id ? null : $store->get_session( $session_id, false );
-				return self::owns_session( $session, $scope, $user_id ) ? $session : null;
-			}
-			// Custom and posts stores have no portable metadata query.
-
-			foreach ( self::sessions( $store, $scope, $user_id ) as $session ) {
-				if ( $conversation === ( $session['metadata'][ self::META_KEY ]['conversation'] ?? null ) ) { return $session; }
-			}
-			return null;
-		}
-
-		/** @return Generator<array<string,mixed>> Each of the user's sessions in the scope, a page at a time. */
-		private static function sessions( WP_Agent_Conversation_Store $store, WP_Agent_Workspace_Scope $scope, int $user_id ): Generator {
-			for ( $offset = 0; ; $offset += self::PAGE_SIZE ) {
-				$sessions = $store->list_sessions( $scope, $user_id, array( 'limit' => self::PAGE_SIZE, 'offset' => $offset ) );
-				yield from $sessions;
-				if ( count( $sessions ) < self::PAGE_SIZE ) { return; }
-			}
+		private static function legacy_field( string $path ): string {
+			return "JSON_EXTRACT(CASE WHEN JSON_VALID(s.metadata) THEN s.metadata ELSE '{}' END, '{$path}')";
 		}
 	}
 }

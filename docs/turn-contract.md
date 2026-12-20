@@ -11,7 +11,7 @@ This is the interface wp-coding-agents defines for running agent turns. A caller
 
 ## Conversation IDs
 
-A conversation ID is 1–191 characters of letters, digits, `.`, `_`, `:` or `-`, the same rule as wca's runtime session store ([runtime sessions](runtime-sessions.md)). The implementation keeps one session per conversation ID.
+The conversation ID is the Agents API session ID. Pass it through unchanged from the caller to the runtime and the [session store](runtime-sessions.md). For an A2A caller it is `message.contextId`; for an Agents API chat event it is `conversation_id`. A2A accepts up to 128 characters (letters, digits, `.`, `_`, `:` or `-`); the runtime store also accepts longer legacy IDs up to 191 characters.
 
 ## `GET /v1/status`
 
@@ -71,6 +71,8 @@ Implementations may add fields to records, but never new `type` values. Callers 
 
 When a turn arrives for a conversation that already has one running, the implementation delivers the new message into the running turn, the same way a user typing mid-turn would. It then answers the new request at once with a single `{"type":"turn_result","status":"steered","reply":""}`. The running turn's own result and reply cover both messages. If the running turn is ending and can no longer take a message, the new request waits for it and then runs as a turn of its own.
 
+In a shared conversation, the authenticated speaker is the acting user for their turn, while the agent remains the runtime principal. The hosted caller must only steer a running turn with a message from the same speaker or one with equivalent turn authority. A message from a speaker with different authority must wait for a new turn under that speaker's authority. The `wca-turn/1` endpoint does not compare speaker authority itself.
+
 A caller that must not start a new turn sends `steer: true`:
 - If the conversation has a running turn that can take a message, the message is delivered into it, and the response is the usual `200` stream with the single record `{"type":"turn_result","status":"steered","reply":""}`.
 - Otherwise, including when the running turn is ending and can no longer take a message, the response is `409` with `{"error":"no_running_turn"}`, and nothing runs, restores or saves.
@@ -90,9 +92,9 @@ An implementation keeps each conversation's session in its own format, as an opa
 
 | Command | Contract |
 |---|---|
-| restore `<conversation>` | Writes the stored session to stdout. Exit `3`: none stored, so the conversation is new. Any other non-zero exit: the store failed. |
-| save `<conversation>` | Reads the session from stdin and stores it. |
-| list *(optional)* | Prints the IDs of every stored conversation, one per line. |
+| restore `<session-id>` | Writes the session file to stdout. Exit `3`: no file to restore. Access denied and other store failures return a different non-zero exit. |
+| save `<session-id>` | Reads the file from stdin and saves it under that ID. If the session does not exist, wca creates it under exactly that ID, owned by the current user in the site workspace. |
+| list *(optional)* | Prints accessible session IDs with saved files, one per line. Not an authorization check. |
 
 - **Restore:** before a conversation's first turn, when there is no local session, the implementation runs restore. Exit `3` starts a new conversation. Any other failure ends the turn with `error`, before anything is sent to the model. When list is configured, the implementation runs it once at startup, and a conversation missing from that list needs no restore.
 - **Save:** after every turn that wrote to the session, whatever its status, the implementation saves the session. The save runs after `turn_result` is written, so it never delays the reply. The conversation shows `saving: true` until it finishes. Saves of one conversation run one at a time, latest last. A failed save is retried at the next save or flush. On SIGTERM, the implementation finishes pending saves before it exits.
