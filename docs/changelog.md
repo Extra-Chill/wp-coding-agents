@@ -1,5 +1,31 @@
 # Changelog
 
+## [5.0.7] - 2026-12-20
+
+### Changed
+- Update homeboy to 0.559.3
+  - eliminate the gate containment test PID race
+
+## [5.0.6] - 2026-12-20
+
+### Changed
+- Update homeboy to 0.559.2
+  - skip changed-since-base gates during Cook base-gate admission
+  - one restart-survival verdict from the daemon job ledger
+  - stop scanning settled history during idle maintenance
+
+## [5.0.5] - 2026-12-20
+
+### Fixed
+- preserve shared conversation history on runtime session push
+
+## [5.0.4] - 2026-12-20
+
+### Changed
+- Update homeboy to 0.559.1
+  - name the gate CPU reserve when it holds Lab admission
+  - Restore recovery when moved-target verification is blocked
+
 ## [5.0.3] - 2026-12-20
 
 ### Changed

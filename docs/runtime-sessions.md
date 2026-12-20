@@ -21,15 +21,18 @@ reaches the site (`wp-control`, or `site-exec wp …`). A conversation has one
 identifier: its Agents API session ID.
 
 ```bash
-wp --user=agent coding-agents session push <session-id> [--porcelain] < session.jsonl
+wp --user=agent coding-agents session push <session-id> [--agent=<slug>] [--porcelain] < session.jsonl
 wp --user=agent coding-agents session pull <session-id> > session.jsonl
 wp --user=agent coding-agents session list
 ```
 
 - `push` saves stdin under the supplied session ID. If that ID does not exist,
   it creates it verbatim, owned by the current user in the site's workspace.
-  The store must support named sessions (as the Agents API table and posts
-  stores do). `--porcelain` prints only the supplied session ID.
+  Push requires Agents API 0.32.0 or later and a store that supports named
+  sessions and summary updates (such as the table and posts stores).
+  Pass `--agent=<slug>` when the runtime knows the answering agent, for
+  example from a chat turn's `agent` attribute. `--porcelain` prints only
+  the supplied session ID.
 - `pull` writes the stored file to stdout byte for byte. Exit `3` means no
   session exists under that ID or an accessible session has no runtime file.
   A denied read or any other failure exits `1`, without writing a file.
@@ -61,8 +64,10 @@ sessions to their former runtime keys (including hosted `u<user>-<hash>` keys),
 preserving the transcript and parent references. It moves legacy metadata
 payloads into the runtime table and removes the old metadata alias. There is
 no fallback lookup by a previous ID and unmigrated payloads are not listed
-or restored. The old schema is retained, and saves against it are refused,
-until migration can drop the mapping columns and index. If a target ID is
+or restored. Only this job upgrades v1 and v2 to v3: it adds a nullable cursor
+column if needed, preserves any saved cursor when renaming a session, and
+removes the old mapping columns and index once all rows have moved. Push
+refuses saves against the old schema. If a target ID is
 already taken, the job reports and skips that row without replacing either
 session. Resolve the conflict before retrying. Non-table stores are reported
 as unmigrated.
@@ -100,10 +105,16 @@ so.
 - Agents API keeps a private saved-file marker so a newly recreated session
   does not restore a leftover file for the previous session. The legacy
   `wp_coding_agents_runtime` key stays private until migration.
-- The session's `messages` hold a projection: the plain text of Pi `message`
-  entries with role `user` or `assistant`, in file order, as
-  `{ "role", "content" }`. Thinking, tool calls and tool results are left out.
-  Any client can read them, for example with `agents/get-conversation-session`.
+- Push appends only new projected Pi messages in file order without replacing
+  the shared transcript or other agents' messages. The projection includes
+  plain user and assistant text, not thinking, tool calls or tool results.
+  User messages are attributed to the pushing WordPress user; assistant
+  messages use the supplied agent slug, if any. Clients can read the messages
+  with `agents/get-conversation-session`.
+- Push checkpoints `pushed_messages` by session ID after each batch of up to
+  100 messages so a retry can resume. For a legacy file with no saved cursor,
+  the existing transcript length is the baseline. A shorter projection
+  resets the cursor to its new length without truncating the transcript.
 - On creation the title is the first 80 characters of the first message.
 
 An inbound Agents API chat event carries the session ID in `conversation_id`.

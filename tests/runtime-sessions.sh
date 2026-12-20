@@ -122,6 +122,7 @@ if ( isset( $args[3] ) ) {
 }
 PHP
 # Recreate the v1 runtime schema, including a table payload linked to a UUID.
+# Use text for the legacy ID in SQLite: its strict BLOB columns reject WPDB strings.
 cat > "$TMP/seed-v1.php" <<'PHP'
 <?php
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
@@ -134,7 +135,7 @@ $scope = WP_Agent_Workspace_Scope::from_parts( 'site', (string) get_current_blog
 $session = $store->get_session( 'conv-legacy' );
 $old_id = wp_generate_uuid4();
 $metadata = wp_json_encode( array( 'runtime_conversation' => 'conv-legacy', 'unrelated' => 'preserved' ) );
-if ( false === $wpdb->query( "ALTER TABLE {$table} ADD COLUMN user_id bigint unsigned NOT NULL DEFAULT 0, ADD COLUMN conversation varbinary(191) NOT NULL DEFAULT ''" ) ||
+if ( false === $wpdb->query( "ALTER TABLE {$table} DROP COLUMN pushed_messages, ADD COLUMN user_id bigint unsigned NOT NULL DEFAULT 0, ADD COLUMN conversation varchar(191) NOT NULL DEFAULT ''" ) ||
      1 !== $wpdb->update( $table, array( 'session_id' => $old_id, 'user_id' => get_current_user_id(), 'conversation' => 'conv-legacy' ), array( 'session_id' => 'conv-legacy' ) ) ||
      false === $wpdb->query( "ALTER TABLE {$table} ADD UNIQUE KEY user_conversation (user_id, conversation)" ) ||
      1 !== $wpdb->update( $store->table_name(), array( 'session_id' => $old_id, 'metadata' => $metadata ), array( 'session_id' => $session['session_id'] ) ) ) {
@@ -156,6 +157,7 @@ wp --user=other eval-file "$TMP/seed-legacy.php" "$FIXTURE" legacy-other '2020-0
 [ "$(wp coding-agents session migrate --batch=1 2> "$TMP/collision.err")" = 'Migrated: 0. Remaining: 3.' ]
 grep -Fq 'target session ID conv-legacy is already taken' "$TMP/collision.err"
 [ "$(wp coding-agents session migrate --batch=2)" = 'Migrated: 2. Remaining: 1.' ]
+[ "$(wp option get wp_coding_agents_runtime_sessions_schema)" = '1' ]
 cat > "$TMP/delete-session.php" <<'PHP'
 <?php
 if ( ! AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions::get_store()->delete_session( $args[0] ) ) {
@@ -184,12 +186,13 @@ if ( null !== $store->get_session( $args[0] ) || null !== $store->get_session( $
 }
 global $wpdb;
 $columns = $wpdb->get_col( "SHOW COLUMNS FROM {$wpdb->prefix}wp_coding_agents_runtime_sessions" );
-if ( in_array( 'conversation', $columns, true ) || in_array( 'user_id', $columns, true ) ) {
-    WP_CLI::error( 'Legacy mapping columns were not dropped.' );
+if ( in_array( 'conversation', $columns, true ) || in_array( 'user_id', $columns, true ) || ! in_array( 'pushed_messages', $columns, true ) ) {
+    WP_CLI::error( 'Expected a cursor column and no legacy mapping columns.' );
 }
 PHP
 wp eval-file "$TMP/check-rename.php" "$old_id" "$legacy_migrate"
-[ "$(wp option get wp_coding_agents_runtime_sessions_migrated)" = '2' ]
+[ "$(wp option get wp_coding_agents_runtime_sessions_schema)" = '3' ]
+[ "$(wp option get wp_coding_agents_runtime_sessions_migrated)" = '3' ]
 step 'bounded migration skips collisions, renames both legacy formats, preserves messages and parents, and drops the old mapping'
 # A legacy-only row must not be listed once the site is marked done.
 wp --user=agent eval-file "$TMP/seed-legacy.php" "$FIXTURE" legacy-ignored '2020-01-04 00:00:00' >/dev/null
@@ -226,7 +229,7 @@ installed="$(EXTERNAL_WORDPRESS=true WORDPRESS_MOUNT="$SITE" WORDPRESS_PATH="$SI
 cmp "$SCRIPT_DIR/templates/wp-coding-agents-runtime-sessions.php" "$SITE/wp-content/mu-plugins/wp-coding-agents-runtime-sessions.php"
 touch "$TMP/allow-migration"
 for ((attempt = 0; attempt < 100; attempt++)); do
-  [ "$(wp option get wp_coding_agents_runtime_sessions_migrated 2>/dev/null)" != '2' ] || break
+  [ "$(wp option get wp_coding_agents_runtime_sessions_migrated 2>/dev/null)" != '3' ] || break
   sleep 0.05
 done
 [ "$attempt" -lt 100 ] || { echo 'FAIL: background migration did not complete'; exit 1; }
@@ -264,7 +267,13 @@ wp --user=agent coding-agents session pull conv-962 > "$TMP/pulled.jsonl"
 cmp "$FIXTURE" "$TMP/pulled.jsonl"
 step "pull is byte-identical ($(wc -c < "$FIXTURE") bytes)"
 
-# 3. A second push updates the same session.
+# 3. A second push updates the same session, using the transcript as the baseline for a legacy null cursor.
+# shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+wp eval '
+global $wpdb;
+if ( 1 !== $wpdb->update( $wpdb->prefix . "wp_coding_agents_runtime_sessions", array( "pushed_messages" => null ), array( "session_id" => "conv-962" ) ) ) {
+    WP_CLI::error( "Could not seed a legacy null cursor." );
+}'
 { cat "$FIXTURE"; printf '%s\n' '{"type":"message","id":"ffff0001","parentId":"0216e280","timestamp":"2026-12-05T16:20:00.000Z","message":{"role":"user","content":"Thanks!","timestamp":1796487600000}}'; } > "$TMP/grown.jsonl"
 second="$(wp --user=agent coding-agents session push conv-962 --porcelain < "$TMP/grown.jsonl")"
 [ "$first" = "$second" ] || { echo "FAIL: second push created $second instead of updating $first"; exit 1; }
@@ -394,6 +403,125 @@ wp eval-file "$TMP/delete-session.php" conv-962
 replacement="$(wp --user=agent coding-agents session push conv-962 --porcelain < "$FIXTURE")"
 [ "$replacement" = "$first" ]
 wp --user=agent coding-agents session pull conv-962 | cmp "$FIXTURE" -
+wp --user=agent eval-file "$TMP/get-session.php" "$replacement" | python3 -c 'import json, sys; assert len(json.load(sys.stdin)["session"]["messages"]) == 7'
 step 'push can reuse the conversation ID after its Agents API session is deleted'
+
+# A different agent may append between saves of the same Pi conversation.
+cat > "$TMP/multi-agent.jsonl" <<'JSONL'
+{"type":"message","message":{"role":"user","content":"Ask the runtime"}}
+{"type":"message","message":{"role":"assistant","content":"Runtime reply"}}
+JSONL
+shared="$(wp --user=agent coding-agents session push shared --agent=runtime-agent --porcelain < "$TMP/multi-agent.jsonl")"
+cat > "$TMP/append-other-agent.php" <<'PHP'
+<?php
+$store = AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions::get_store();
+if ( ! $store->append_messages( $args[0], array( array(
+    'role' => 'assistant',
+    'content' => 'Other agent reply',
+    'metadata' => array( 'agent_slug' => 'other-agent' ),
+) ) ) ) {
+    WP_CLI::error( 'Could not append the other agent reply.' );
+}
+PHP
+[ "$shared" = shared ]
+wp --user=agent eval-file "$TMP/append-other-agent.php" "$shared"
+
+# Simulate main's v2 layout: the transcript has three messages, but the cursor is two.
+# The next push must use that cursor after the runtime and Agents API rows move.
+cat > "$TMP/seed-v2.php" <<'PHP'
+<?php
+global $wpdb;
+$table = $wpdb->prefix . "wp_coding_agents_runtime_sessions";
+if ( false === $wpdb->query( "ALTER TABLE {$table} ADD COLUMN user_id bigint unsigned NOT NULL DEFAULT 0, ADD COLUMN conversation varchar(191) NOT NULL DEFAULT ''" ) ||
+     false === $wpdb->query( "UPDATE {$table} SET conversation = session_id" ) ||
+     1 !== $wpdb->update( $table, array( "session_id" => "old-shared", "user_id" => get_current_user_id(), "conversation" => "shared" ), array( "session_id" => "shared", "pushed_messages" => 2 ) ) ||
+     false === $wpdb->query( "ALTER TABLE {$table} ADD UNIQUE KEY user_conversation (user_id, conversation)" ) ||
+     1 !== $wpdb->update( $wpdb->prefix . "agents_api_sessions", array( "session_id" => "old-shared", "metadata" => wp_json_encode( array( "runtime_conversation" => "shared" ) ) ), array( "session_id" => "shared" ) ) ) {
+    WP_CLI::error( "Could not seed a v2 session with a saved cursor." );
+}
+update_option( "wp_coding_agents_runtime_sessions_schema", 2 );
+delete_option( "wp_coding_agents_runtime_sessions_migrated" );
+PHP
+wp --user=agent eval-file "$TMP/seed-v2.php"
+if wp --user=agent coding-agents session push old-shared < "$TMP/multi-agent.jsonl" > "$TMP/needs-migration.out" 2>&1; then
+  echo 'FAIL: push accepted an unmigrated v2 schema'; exit 1
+fi
+grep -Fq 'Run the runtime session migration' "$TMP/needs-migration.out"
+[ "$(wp option get wp_coding_agents_runtime_sessions_schema)" = '2' ]
+[ "$(wp coding-agents session migrate --batch=1)" = 'Migrated: 1. Remaining: 0.' ]
+[ "$(wp option get wp_coding_agents_runtime_sessions_schema)" = '3' ]
+wp --user=agent coding-agents session pull shared | cmp "$TMP/multi-agent.jsonl" -
+step 'v2 migration renames the session and preserves its saved file and cursor'
+
+cat >> "$TMP/multi-agent.jsonl" <<'JSONL'
+{"type":"message","message":{"role":"user","content":"Ask again"}}
+{"type":"message","message":{"role":"assistant","content":"Second runtime reply"}}
+JSONL
+[ "$(wp --user=agent coding-agents session push shared --agent=runtime-agent --porcelain < "$TMP/multi-agent.jsonl")" = "$shared" ]
+wp --user=agent eval-file "$TMP/get-session.php" "$shared" > "$TMP/shared.json"
+agent_id="$(wp user get agent --field=ID)"
+agent_name="$(wp user get agent --field=display_name)"
+python3 - "$TMP/shared.json" "$agent_id" "$agent_name" <<'PY'
+import json, sys
+session = json.load(open(sys.argv[1]))["session"]
+assert session["title"] == "Ask the runtime"
+assert session["session_id"] == "shared"
+assert "runtime_conversation" not in session["metadata"]
+messages = session["messages"]
+assert [(m["role"], m["content"], m["metadata"].get("agent_slug")) for m in messages] == [
+    ("user", "Ask the runtime", None),
+    ("assistant", "Runtime reply", "runtime-agent"),
+    ("assistant", "Other agent reply", "other-agent"),
+    ("user", "Ask again", None),
+    ("assistant", "Second runtime reply", "runtime-agent"),
+]
+for m in (messages[0], messages[3]):
+    assert m["metadata"]["author_id"] == sys.argv[2]
+    assert m["metadata"]["author_display_name"] == sys.argv[3]
+    assert m["metadata"]["author_is_bot"] is False
+PY
+step 'push appends newly projected messages with authors and preserves the other agent reply'
+
+# Shrinking the projection keeps history and lets the next save append again.
+head -n 1 "$TMP/multi-agent.jsonl" > "$TMP/reset.jsonl"
+wp --user=agent coding-agents session push shared --porcelain < "$TMP/reset.jsonl" > /dev/null
+printf '%s\n' '{"type":"message","message":{"role":"assistant","content":"Reply after reset"}}' >> "$TMP/reset.jsonl"
+wp --user=agent coding-agents session push shared --porcelain < "$TMP/reset.jsonl" > /dev/null
+wp --user=agent eval-file "$TMP/get-session.php" "$shared" > "$TMP/reset-session.json"
+python3 - "$TMP/shared.json" "$TMP/reset-session.json" <<'PY'
+import json, sys
+before, after = (json.load(open(path))["session"]["messages"] for path in sys.argv[1:])
+assert after[:-1] == before
+assert after[-1]["content"] == "Reply after reset"
+assert "agent_slug" not in (after[-1].get("metadata") or {})
+PY
+step 'a shorter projection preserves history and resets the cursor'
+
+# Force the second append to fail, check the persisted checkpoint, then retry.
+python3 - > "$TMP/batch.jsonl" <<'PY'
+import json
+for i in range(101):
+    print(json.dumps({"type": "message", "message": {"role": "user", "content": f"Batch message {i}"}}))
+PY
+cat > "$SITE/wp-content/mu-plugins/fail-second-append.php" <<'PHP'
+<?php
+add_filter( 'query', static function ( $sql ) {
+    if ( str_starts_with( $sql, 'INSERT INTO' ) && str_contains( $sql, 'agents_api_session_messages' ) && str_contains( $sql, 'Batch message 100' ) ) {
+        return 'INSERT INTO missing_test_table VALUES (1)';
+    }
+    return $sql;
+} );
+PHP
+if wp --user=agent coding-agents session push resume-batch < "$TMP/batch.jsonl" > "$TMP/batch-failure.out" 2>&1; then
+  echo 'FAIL: push did not report the failed append'; exit 1
+fi
+grep -Fq 'did not append the session messages' "$TMP/batch-failure.out"
+rm "$SITE/wp-content/mu-plugins/fail-second-append.php"
+# shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+[ "$(wp eval 'global $wpdb; echo $wpdb->get_var( $wpdb->prepare( "SELECT pushed_messages FROM %i WHERE session_id = %s", $wpdb->prefix . "wp_coding_agents_runtime_sessions", "resume-batch" ) );')" = '100' ]
+wp --user=agent coding-agents session push resume-batch --porcelain < "$TMP/batch.jsonl" > /dev/null
+wp eval 'echo wp_json_encode( AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions::get_store()->get_session( "resume-batch" ) );' \
+  | python3 -c 'import json, sys; assert [m["content"] for m in json.load(sys.stdin)["messages"]] == [f"Batch message {i}" for i in range(101)]'
+step 'a failed second append leaves a checkpoint and the retry appends only the remainder'
 
 echo 'PASS: runtime sessions round-trip through the site-local runtime table'
