@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.3.3] - 2026-12-21
+
+### Changed
+- Update homeboy to 0.561.3
+  - separate Cook gate queue time from command runtime
+  - rearm a failed unclaimed continuation whose candidate passed its gates
+  - gate pre-existing base test failures as a delta instead of aborting baseline_red
+
 ## [5.3.2] - 2026-12-21
 
 ### Changed
