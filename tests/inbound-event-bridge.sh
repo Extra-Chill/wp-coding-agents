@@ -13,10 +13,22 @@ source "$SCRIPT_DIR/lib/inbound-event-bridge.sh"
 source "$SCRIPT_DIR/lib/external-wordpress.sh"
 log() { :; }
 warn() { printf '%s\n' "$1" >&2; }
-inbound_event_bridge_install
-test -f "$TMP/wp-content/mu-plugins/wp-coding-agents-inbound-events.php"
-cmp -s "$SCRIPT_DIR/templates/wp-coding-agents-inbound-events.php" "$TMP/wp-content/mu-plugins/wp-coding-agents-inbound-events.php"
-php -l "$TMP/wp-content/mu-plugins/wp-coding-agents-inbound-events.php" >/dev/null
+MU="$TMP/wp-content/mu-plugins/wp-coding-agents-inbound-events.php"
+test ! -e "$SCRIPT_DIR/templates/wp-coding-agents-inbound-events.php"
+# Nothing installed: retirement writes nothing.
+inbound_event_bridge_retire
+test -z "$(ls -A "$TMP/wp-content/mu-plugins")"
+# Dry run keeps a leftover copy and writes nothing.
+printf '<?php\n' >"$MU"
+DRY_RUN=true inbound_event_bridge_retire >/dev/null
+test -f "$MU"
+test "$(ls -A "$TMP/wp-content/mu-plugins")" = "wp-coding-agents-inbound-events.php"
+# A real run removes the leftover mu-plugin and writes nothing else.
+inbound_event_bridge_retire
+test ! -e "$MU"
+test -z "$(ls -A "$TMP/wp-content/mu-plugins")"
+# The bridge now ships in the integration plugin.
+php -l "$SCRIPT_DIR/carried-plugins/wp-coding-agents-integration/src/RuntimeBridge.php" >/dev/null
 export EXTERNAL_WORDPRESS=true RUNTIME_PROJECT_ROOT="$TMP/runtime"
 inbound_event_connector_install
 test -x "$TMP/runtime/.wp-coding-agents/bin/inbound-event-connector"

@@ -66,7 +66,7 @@ class FakeDb {
 	}
 }
 $wpdb = new FakeDb();
-require __DIR__ . '/../templates/wp-coding-agents-inbound-events.php';
+require __DIR__ . '/../carried-plugins/wp-coding-agents-integration/src/RuntimeBridge.php';
 $failures = array(); $assert = static function( string $name, bool $ok ) use ( &$failures ): void { echo ($ok ? 'PASS' : 'FAIL') . ": $name\n"; if ( ! $ok ) $failures[] = $name; };
 $event = array( 'source' => 'signed-source', 'external_id' => 'event-1', 'type' => 'message', 'conversation_id' => 'conversation-1', 'runtime_id' => 'runtime-opaque-1', 'message' => 'hello', 'attributes' => array() );
 $normalized = WpCodingAgents_Inbound_Events::normalize( $event );
