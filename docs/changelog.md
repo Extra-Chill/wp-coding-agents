@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.3.2] - 2026-12-21
+
+### Changed
+- Update homeboy to 0.561.2
+  - report live Cook publication as queued or in progress, not unattempted
+  - cap local execution and explain admission holds
+
 ## [5.3.1] - 2026-12-21
 
 ### Changed
