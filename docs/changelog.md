@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.4.1] - 2026-12-21
+
+### Changed
+- Update homeboy to 0.561.6
+  - delete drain intake and state.drain now that upgrades restart and re-adopt
+  - reclaim Lab workspaces on the host that materialized them, reporting owner and inodes
+  - keep gate logs and continuation workers off reclaimed temp roots
+
 ## [5.4.0] - 2026-12-21
 
 ### Added
