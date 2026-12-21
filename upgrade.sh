@@ -832,7 +832,7 @@ sync_cli_transport_runtime() {
 
   log "Phase 2b: Syncing CLI dispatch transport..."
   cli_transport_install
-  inbound_event_bridge_install
+  inbound_event_bridge_retire
   runtime_sessions_install
   runtime_model_retire
   runtime_guard_sync

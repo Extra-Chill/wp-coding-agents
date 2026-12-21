@@ -28,6 +28,11 @@ require_once __DIR__ . '/src/PluginUpdates.php';
 require_once __DIR__ . '/src/SiteAgentSetup.php';
 require_once __DIR__ . '/src/Onboarding.php';
 
+// A leftover mu-plugin copy of the runtime bridge loads first; skip ours entirely so old and new code never mix.
+if (!\class_exists('WpCodingAgents_Inbound_Events', false)) {
+	require_once __DIR__ . '/src/RuntimeBridge.php';
+}
+
 /**
  * Declare child-process support only after the installed host probe succeeds.
  */

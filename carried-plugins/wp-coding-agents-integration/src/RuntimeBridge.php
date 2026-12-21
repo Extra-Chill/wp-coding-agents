@@ -1,7 +1,8 @@
 <?php
 /**
- * Plugin Name: wp-coding-agents - inbound event bridge
- * Description: Durable, provider-neutral ingress queue for signed inbound events. Managed by wp-coding-agents.
+ * Runtime bridge: durable, provider-neutral ingress queue for signed inbound
+ * events, shipped in the wp-coding-agents-integration plugin. The plugin skips
+ * this file when a retired mu-plugin copy already defined these classes.
  *
  * Adapters register through `wp_coding_agents_inbound_event_adapters`. Each
  * adapter receives a WP_REST_Request and must authenticate it before returning

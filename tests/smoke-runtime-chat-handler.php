@@ -185,7 +185,7 @@ class FakeDb {
 	public function get_results( string $sql, mixed $format ): array { return str_contains( $sql, 'wp_coding_agents_runtime_agents' ) ? array_values( array_filter( $this->agents, static fn( $agent ) => 1 === $agent['active'] ) ) : array(); }
 }
 $wpdb = new FakeDb();
-require __DIR__ . '/../templates/wp-coding-agents-inbound-events.php';
+require __DIR__ . '/../carried-plugins/wp-coding-agents-integration/src/RuntimeBridge.php';
 $failures = array(); $assert = static function( string $name, bool $ok ) use ( &$failures ): void { echo ($ok ? 'PASS' : 'FAIL') . ": $name\n"; if ( ! $ok ) $failures[] = $name; };
 
 // Installer-written config: agent slugs mapped to opaque runtime IDs.
