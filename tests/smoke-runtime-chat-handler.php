@@ -119,6 +119,7 @@ function get_option( string $key, mixed $default = false ): mixed { global $opti
 function update_option( string $key, mixed $value, mixed $autoload = null ): bool { global $options; $options[ $key ] = $value; return true; }
 function dbDelta( string $sql ): void {}
 function get_current_user_id(): int { global $current_user_id; return $current_user_id; }
+function current_user_can( string $capability ): bool { global $current_user_id; return 'manage_options' === $capability && in_array( $current_user_id, array( 7, 8 ), true ); }
 function get_current_blog_id(): int { return 42; }
 function add_action( string $hook, callable $callback, int $priority = 10, int $accepted = 1 ): void {}
 function do_action( string $hook, mixed ...$args ): void { global $actions; $actions[] = array( $hook, $args ); }
@@ -354,6 +355,10 @@ $ability = static function( string $name, array $input ) use ( &$abilities ): mi
 // Each request registers stored agents with Agents API on wp_agents_api_init.
 $next_request = static function() use ( &$registered_agents ): void { $registered_agents = array(); WpCodingAgents_Runtime_Pull::register_agents(); };
 $assert( 'the runtime abilities are exposed over the Abilities REST API', array( 'wp-coding-agents/register-runtime-agent', 'wp-coding-agents/claim-runtime-turn', 'wp-coding-agents/ack-runtime-turn' ) === array_keys( $abilities ) && true === $abilities['wp-coding-agents/claim-runtime-turn']['meta']['show_in_rest'] );
+$current_user_id = 9;
+$subscriber = $ability( 'register-runtime-agent', array( 'agent_slug' => 'studio-test', 'label' => 'Studio Test' ) );
+$assert( 'registering a site-wide agent needs the runtime agent capability', is_wp_error( $subscriber ) && ! isset( $wpdb->agents['studio-test'] ) );
+$current_user_id = 7;
 $registered = $ability( 'register-runtime-agent', array( 'agent_slug' => 'studio-test', 'label' => 'Studio Test' ) );
 $next_request();
 $assert( 'a user registers an agent with a runtime ID namespaced to that user', array( 'agent_slug' => 'studio-test', 'runtime_id' => 'user-7-studio-test' ) === $registered && wp_has_agent( 'studio-test' ) && in_array( 'user-7-studio-test', WpCodingAgents_Runtime_Chat::configured_runtime_ids(), true ) );

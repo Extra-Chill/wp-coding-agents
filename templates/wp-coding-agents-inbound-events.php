@@ -764,7 +764,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 					'description' => $description,
 					'category' => 'wp-coding-agents',
 					'input_schema' => array( 'type' => 'object', 'required' => $required, 'properties' => $properties, 'additionalProperties' => false ),
-					'permission_callback' => array( self::class, 'authenticated' ),
+					'permission_callback' => array( self::class, 'register_agent' === $callback ? 'can_register' : 'authenticated' ),
 					'execute_callback' => array( self::class, $callback ),
 					'meta' => array( 'show_in_rest' => true ),
 				) );
@@ -772,6 +772,11 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 		}
 
 		public static function authenticated(): bool { return get_current_user_id() > 0; }
+
+		/** Registered agents are visible site-wide, so registering one needs a site-level capability. */
+		public static function can_register(): bool {
+			return self::authenticated() && current_user_can( (string) apply_filters( 'wp_coding_agents_runtime_agent_capability', 'manage_options' ) );
+		}
 
 		public static function register_agents(): void {
 			foreach ( self::registrations() as $row ) {
