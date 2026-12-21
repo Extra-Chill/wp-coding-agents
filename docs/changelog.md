@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.1.9] - 2026-12-21
+
+### Changed
+- Update homeboy to 0.560.3
+  - remove base gates; verify ordinary gates only on the candidate
+
 ## [5.1.8] - 2026-12-21
 
 ### Changed
