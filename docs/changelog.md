@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.1.10] - 2026-12-21
+
+### Changed
+- Update homeboy to 0.560.4
+  - reclaim idle shared Cargo targets without lifecycle metadata
+  - verify Lab Git materialization modes at harvest
+  - deduplicate control-plane ledger payloads
+
 ## [5.1.9] - 2026-12-21
 
 ### Changed
