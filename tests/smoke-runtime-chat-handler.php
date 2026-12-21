@@ -4,8 +4,8 @@
  *
  * Asserts the deliverable contract: a configured agent's chat turn enqueues
  * exactly one durable inbound event and returns a pending run, an unconfigured
- * agent is untouched, the WP-session-to-runtime-conversation mapping persists
- * and fails closed when missing, turns require explicit ability permission,
+ * agent is untouched, owned sessions can be shared by several runtimes,
+ * turns require explicit ability permission,
  * and claim/ack scoping by runtime_id holds.
  */
 declare( strict_types=1 );
@@ -56,6 +56,11 @@ namespace AgentsAPI\AI {
 
 	class WP_Agent_Chat_Run_Control {
 		public static mixed $queue_result = null;
+		public static array $runs = array();
+
+		public static function get_run( string $run_id, mixed $workspace, mixed $owner ): ?array {
+			return self::$runs[ $run_id ] ?? null;
+		}
 		public static array $queue_calls = array();
 		public static ?FakeConversationStore $store = null;
 
@@ -119,7 +124,7 @@ class FakeDb {
 	public function prepare( string $query, ...$args ): string { return json_encode( array( $query, $args ) ); }
 	public function query( string $prepared ): int|false {
 		[$sql, $a] = json_decode( $prepared, true );
-		if ( str_contains( $sql, 'wp_coding_agents_runtime_conversations' ) && str_starts_with( $sql, 'INSERT IGNORE' ) ) { foreach ( $this->maps as $m ) { if ( $m['session_id'] === $a[0] ) return 0; } $this->maps[] = array( 'id' => count( $this->maps ) + 1, 'session_id' => $a[0], 'runtime_id' => $a[1], 'created_at' => $a[2], 'updated_at' => $a[3] ); return 1; }
+		if ( str_contains( $sql, 'wp_coding_agents_runtime_conversations' ) && str_starts_with( $sql, 'INSERT IGNORE' ) ) { foreach ( $this->maps as $m ) { if ( $m['session_id'] === $a[0] && $m['runtime_id'] === $a[1] ) return 0; } $this->maps[] = array( 'id' => count( $this->maps ) + 1, 'session_id' => $a[0], 'runtime_id' => $a[1], 'created_at' => $a[2], 'updated_at' => $a[3] ); return 1; }
 		if ( str_starts_with( $sql, 'INSERT IGNORE' ) ) { foreach ( $this->rows as $r ) { if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] ) return 0; } $this->insert_id = count( $this->rows ) + 1; $this->rows[] = array( 'id' => $this->insert_id, 'source' => $a[0], 'external_id' => $a[1], 'runtime_id' => $a[2], 'envelope' => $a[3], 'status' => 'queued', 'attempts' => 0, 'available_at' => $a[4], 'lease_token' => null, 'lease_expires_at' => null ); return 1; }
 		if ( str_contains( $sql, "SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at") && str_contains( $sql, "lease_expires_at <") ) { foreach ( $this->rows as &$r ) if ( $r['status'] === 'leased' && $r['lease_expires_at'] < $a[1] ) { $r['status'] = 'queued'; $r['lease_token'] = null; $r['lease_expires_at'] = null; } return 1; }
 		if ( str_contains( $sql, "SET status = 'leased'" ) ) { preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', $sql, $owner ); foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[3] && $r['status'] === 'queued' && ( empty( $owner[1] ) || $r['runtime_id'] === $owner[1] ) ) { $r['status'] = 'leased'; $r['lease_token'] = $a[0]; $r['lease_expires_at'] = $a[1]; ++$r['attempts']; return 1; } return 0; }
@@ -130,7 +135,7 @@ class FakeDb {
 	public function get_var( string $prepared ): mixed { [$sql, $a] = json_decode( $prepared, true ); if ( str_starts_with( $sql, 'SHOW TABLES LIKE' ) ) return $a[0]; foreach ( $this->rows as $r ) if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] ) return $r['id']; return null; }
 	public function get_row( string $prepared, mixed $format ): ?array {
 		[$sql, $a] = json_decode( $prepared, true );
-		if ( str_contains( $sql, 'wp_coding_agents_runtime_conversations' ) ) { foreach ( $this->maps as $m ) if ( $m['session_id'] === $a[0] ) return array( 'runtime_id' => $m['runtime_id'] ); return null; }
+		if ( str_contains( $sql, 'wp_coding_agents_runtime_conversations' ) ) { foreach ( $this->maps as $m ) if ( $m['session_id'] === $a[0] && $m['runtime_id'] === $a[1] ) return array( 'runtime_id' => $m['runtime_id'] ); return null; }
 		if ( str_contains( $sql, "status = 'queued'") ) { preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', $sql, $owner ); foreach ( $this->rows as $r ) if ( $r['status'] === 'queued' && '' !== $r['runtime_id'] && ( empty( $owner[1] ) || $r['runtime_id'] === $owner[1] ) ) return array( 'id' => $r['id'] ); return null; }
 		foreach ( $this->rows as $r ) if ( $r['id'] === (int) $a[0] && $r['lease_token'] === $a[1] ) return array( 'id' => $r['id'], 'envelope' => $r['envelope'] );
 		return null;
@@ -141,9 +146,11 @@ $wpdb = new FakeDb();
 require __DIR__ . '/../templates/wp-coding-agents-inbound-events.php';
 $failures = array(); $assert = static function( string $name, bool $ok ) use ( &$failures ): void { echo ($ok ? 'PASS' : 'FAIL') . ": $name\n"; if ( ! $ok ) $failures[] = $name; };
 
-// Installer-written config: one agent slug mapped to one opaque runtime ID.
-add_filter( 'wp_coding_agents_inbound_event_adapter_config', static function( array $config, string $adapter ): array {
-	$config['runtime-chat'] = array( 'agents' => array( 'site-agent' => 'runtime-chat-1' ) );
+// Installer-written config: agent slugs mapped to opaque runtime IDs.
+$retired_runtime_configured = true;
+add_filter( 'wp_coding_agents_inbound_event_adapter_config', static function( array $config, string $adapter ) use ( &$retired_runtime_configured ): array {
+	$config['runtime-chat'] = array( 'agents' => array( 'site-agent' => 'runtime-chat-1', 'second-agent' => 'runtime-chat-2' ) );
+	if ( $retired_runtime_configured ) { $config['runtime-chat']['agents']['retired-agent'] = 'runtime-foreign'; }
 	return $config;
 }, 10, 2 );
 
@@ -188,11 +195,15 @@ $assert( 'an oversized claim token is dropped rather than failing the durable tu
 $assert( 'a continuing turn reuses the persisted mapping', is_array( $second ) && 2 === count( $wpdb->rows ) && 1 === count( $wpdb->maps ) && $session_id === $second['session_id'] && is_array( $second_envelope ) && $session_id === $second_envelope['conversation_id'] && 'runtime-chat-1' === $second_envelope['runtime_id'] && ! isset( $second_envelope['attachments'] ) );
 
 $unmapped = call_user_func( $handler, array( 'agent' => 'site-agent', 'message' => 'hello', 'run_id' => 'run_0003', 'session_id' => 'session-with-no-mapping' ) );
-$assert( 'a continuing session without a mapping fails closed', is_wp_error( $unmapped ) && 'wp_coding_agents_runtime_chat_unmapped' === $unmapped->get_error_code() && 2 === count( $wpdb->rows ) );
+$assert( 'a missing canonical session fails closed', is_wp_error( $unmapped ) && 'wp_coding_agents_runtime_chat_unmapped' === $unmapped->get_error_code() && 2 === count( $wpdb->rows ) );
 
 $wpdb->maps[] = array( 'id' => 98, 'session_id' => 'session-owned-elsewhere', 'runtime_id' => 'runtime-foreign', 'created_at' => current_time( 'mysql', true ), 'updated_at' => current_time( 'mysql', true ) );
-$foreign = call_user_func( $handler, array( 'agent' => 'site-agent', 'message' => 'hello', 'run_id' => 'run_0004', 'session_id' => 'session-owned-elsewhere' ) );
-$assert( 'a session mapped to a different runtime fails closed', is_wp_error( $foreign ) && 'wp_coding_agents_runtime_chat_unmapped' === $foreign->get_error_code() && 2 === count( $wpdb->rows ) );
+WP_Agent_Chat_Run_Control::$runs['run_0004'] = array( 'session_id' => 'session-owned-elsewhere', 'metadata' => array( 'agent' => 'retired-agent' ) );
+$retired_cancel = array( 'run_id' => 'run_0004', 'session_id' => 'session-owned-elsewhere' );
+$previously_configured = apply_filters( 'wp_agent_chat_run_cancel_handler', null, $retired_cancel );
+$retired_runtime_configured = false;
+$foreign = WpCodingAgents_Runtime_Chat::handle_cancel( $retired_cancel );
+$assert( 'an existing binding for a no-longer-configured runtime is refused', is_callable( $previously_configured ) && is_wp_error( $foreign ) && 'wp_coding_agents_runtime_chat_unmapped' === $foreign->get_error_code() && 2 === count( $wpdb->rows ) );
 
 $current_user_id = 0;
 $anonymous = call_user_func( $handler, array_merge( $turn, array( 'run_id' => 'run_0005' ) ) );
@@ -214,6 +225,7 @@ $assert( 'a turn without a dispatcher-assigned run_id fails closed', is_wp_error
 
 // Cancellation flows through the same queue, scoped to durably mapped sessions.
 $assert( 'cancellation of an unmapped session is untouched', null === apply_filters( 'wp_agent_chat_run_cancel_handler', null, array( 'run_id' => 'run_0001', 'session_id' => 'session-with-no-mapping' ) ) && null === apply_filters( 'wp_agent_chat_run_cancel_handler', null, array( 'run_id' => 'run_0004', 'session_id' => 'session-owned-elsewhere' ) ) );
+WP_Agent_Chat_Run_Control::$runs['run_0001'] = array( 'session_id' => $session_id, 'metadata' => array( 'agent' => 'site-agent' ) );
 $cancel_handler = apply_filters( 'wp_agent_chat_run_cancel_handler', null, array( 'run_id' => 'run_0001', 'session_id' => $session_id ) );
 $assert( 'cancellation of a mapped session gets the runtime cancel handler', is_callable( $cancel_handler ) );
 $cancelled = call_user_func( $cancel_handler, array( 'run_id' => 'run_0001', 'session_id' => $session_id ) );
@@ -225,7 +237,7 @@ $assert( 'cancellation enqueues a chat_cancel event on the same conversation and
 // queued-input contract, and wakes the claiming runtime with a chat_input
 // event addressed to the same run — so the original run resumes.
 $assert( 'queueing against an unmapped session is untouched', null === apply_filters( 'wp_agent_chat_message_queue_handler', null, array( 'session_id' => 'session-with-no-mapping', 'message' => 'blue' ) ) && null === apply_filters( 'wp_agent_chat_message_queue_handler', null, array( 'session_id' => 'session-owned-elsewhere', 'message' => 'blue' ) ) );
-$queue_handler = apply_filters( 'wp_agent_chat_message_queue_handler', null, array( 'session_id' => $session_id, 'message' => 'blue' ) );
+$queue_handler = apply_filters( 'wp_agent_chat_message_queue_handler', null, array( 'agent' => 'site-agent', 'session_id' => $session_id, 'message' => 'blue' ) );
 $assert( 'queueing against a mapped session gets the runtime queue handler', is_callable( $queue_handler ) );
 
 \AgentsAPI\AI\WP_Agent_Chat_Run_Control::$queue_result = array( 'run_id' => 'run_0001', 'session_id' => $session_id, 'status' => 'queued', 'queued_message_id' => 'queued_abc', 'position' => 1 );
@@ -241,7 +253,7 @@ $anonymous_answer = call_user_func( $queue_handler, array( 'session_id' => $sess
 $assert( 'an anonymous answer fails closed without queueing', is_wp_error( $anonymous_answer ) && 'wp_coding_agents_runtime_chat_forbidden' === $anonymous_answer->get_error_code() && 1 === count( \AgentsAPI\AI\WP_Agent_Chat_Run_Control::$queue_calls ) && 4 === count( $wpdb->rows ) );
 $current_user_id = 7;
 \AgentsAPI\AI\WP_Agent_Chat_Run_Control::$queue_result = new WP_Error( 'agents_chat_run_not_found', 'No chat run was found for the requested session owner.' );
-$missing_target = call_user_func( $queue_handler, array( 'session_id' => $session_id, 'message' => 'blue' ) );
+$missing_target = call_user_func( $queue_handler, array( 'agent' => 'site-agent', 'session_id' => $session_id, 'message' => 'blue' ) );
 $assert( 'a canonical queue refusal propagates without waking the runtime', is_wp_error( $missing_target ) && 'agents_chat_run_not_found' === $missing_target->get_error_code() && 4 === count( $wpdb->rows ) );
 
 // Claim/ack scoping by runtime_id holds for chat-origin events.
@@ -262,42 +274,58 @@ $started = WP_Agent_Chat_Run_Control::start_run( $principal_turn['run_id'], is_a
 $assert( 'session creation uses the resolved workspace and principal, not the acting WP user', is_array( $started ) && 'running' === $started['status'] );
 
 // A2A prepares an owned named session before the first runtime turn.
-$history = array( array( 'role' => 'user', 'content' => 'Earlier turn' ) );
+$user_message = array( 'role' => 'user', 'content' => 'Earlier turn' );
+$reply = array( 'role' => 'assistant', 'content' => 'Earlier answer' );
+$history = array( $user_message, $reply + array( 'metadata' => array( 'agent_slug' => 'events-reviewer', 'private' => 'omitted' ) ) );
+$stored_history = array_merge( array( $user_message, array( 'role' => 'user', 'content' => $turn['message'], 'metadata' => array( '_agents_chat_ingress_id' => 'ingress-current' ) ) ), array_slice( $history, 1 ) );
+$expected_history = array( $user_message, $reply + array( 'agent_slug' => 'events-reviewer' ) );
 $prepared_turns = array(
-	'first turn maps a pre-created empty session' => array( 'ctx-client-chosen', array(), 'create' ),
-	'second turn reuses the same mapping' => array( 'ctx-client-chosen', $history, 'reuse' ),
-	'an unmapped session with messages still fails closed' => array( 'ctx-with-history', $history, 'reject' ),
+	'first turn maps a pre-created empty session' => array( 'ctx-client-chosen', array(), 'site-agent', 'runtime-chat-1', true, false ),
+	'first turn maps an existing non-empty session' => array( 'ctx-with-history', $stored_history, 'site-agent', 'runtime-chat-1', true, true ),
+	'a second runtime maps the same session independently' => array( 'ctx-with-history', $stored_history, 'second-agent', 'runtime-chat-2', true, true ),
+	'a continuing turn reuses its mapping and does not resend history' => array( 'ctx-with-history', $stored_history, 'site-agent', 'runtime-chat-1', false, false ),
 );
-foreach ( $prepared_turns as $label => $case ) {
-	list( $context_id, $messages, $expected ) = $case;
+$i = 0;
+foreach ( $prepared_turns as $label => [ $context_id, $messages, $agent, $runtime_id, $create, $carries_history ] ) {
 	$store->sessions[ $context_id ] = array(
 		'workspace' => WP_Agent_Workspace_Scope::from_parts( 'site', '42' ),
 		'owner' => array( 'type' => 'user', 'key' => '7' ),
 		'agent_slug' => 'site-agent',
 		'messages' => $messages,
 	);
-	$before = WpCodingAgents_Runtime_Chat::conversation_mapping( $context_id );
+	$before = WpCodingAgents_Runtime_Chat::conversation_mapping( $context_id, $runtime_id );
 	$event_count = count( $wpdb->rows );
-	$prepared = call_user_func( $handler, array_merge( $turn, array( 'session_id' => $context_id, 'run_id' => 'run_a2a_' . $expected, '_a2a_turn' => true ) ) );
-	$after = WpCodingAgents_Runtime_Chat::conversation_mapping( $context_id );
-	if ( 'reject' === $expected ) {
-		$assert(
-			$label,
-			is_wp_error( $prepared ) && 'wp_coding_agents_runtime_chat_unmapped' === $prepared->get_error_code()
-				&& 409 === $prepared->data['status'] && null === $after && $event_count === count( $wpdb->rows )
-		);
-		continue;
-	}
+	$map_count = count( $wpdb->maps );
+	$run_id = 'run_prepared_' . ++$i;
+	$input = array_merge( $turn, array( 'agent' => $agent, 'session_id' => $context_id, 'run_id' => $run_id, '_a2a_turn' => ! $messages, '_agents_routed_turn' => (bool) $messages ) );
+	$context = WP_Agent_Chat_Run_Control::context_from_input( $input );
+	$started = WP_Agent_Chat_Run_Control::start_run( $run_id, $context_id, array( 'agent' => $agent ), $context['workspace'], $context['owner'], $context['conversation_store'] );
+	$prepared = is_wp_error( $started ) ? $started : call_user_func( $handler, $input );
+	$after = WpCodingAgents_Runtime_Chat::conversation_mapping( $context_id, $runtime_id );
 	$event = json_decode( $wpdb->rows[ $event_count ]['envelope'] ?? '', true );
 	$assert(
 		$label,
 		is_array( $prepared ) && $context_id === $prepared['session_id'] && false === $prepared['completed']
 			&& true === $prepared['metadata']['wp_coding_agents']['pending'] && $event_count + 1 === count( $wpdb->rows )
-			&& is_array( $after ) && 'runtime-chat-1' === $after['runtime_id']
-			&& $context_id === ( $event['conversation_id'] ?? null )
-			&& ( 'create' === $expected ? null === $before : $before === $after )
+			&& $runtime_id === ( $after['runtime_id'] ?? null ) && $runtime_id === ( $event['runtime_id'] ?? null )
+			&& $context_id === ( $event['conversation_id'] ?? null ) && $turn['message'] === ( $event['message'] ?? null )
+			&& ( $create ? null === $before && $map_count + 1 === count( $wpdb->maps ) : $before === $after && $map_count === count( $wpdb->maps ) )
+			&& ( $carries_history ? $expected_history === ( $event['conversation_history'] ?? null ) : ! isset( $event['conversation_history'] ) )
 	);
 }
+
+$control = array( 'run_id' => 'run_prepared_3', 'session_id' => 'ctx-with-history' );
+WP_Agent_Chat_Run_Control::$runs['run_prepared_3'] = $control + array( 'metadata' => array( 'agent' => 'second-agent' ) );
+$cancel = apply_filters( 'wp_agent_chat_run_cancel_handler', null, $control );
+$cancelled = is_callable( $cancel ) ? $cancel( $control ) : null;
+$event = json_decode( $wpdb->rows[ count( $wpdb->rows ) - 1 ]['envelope'], true );
+$assert( 'cancellation resolves the run to the second runtime in a shared session', 'cancelling' === ( $cancelled['status'] ?? null ) && 'runtime-chat-2' === $event['runtime_id'] );
+$answer = array( 'agent' => 'site-agent', 'session_id' => $control['session_id'], 'message' => 'answer' );
+WP_Agent_Chat_Run_Control::$queue_result = $control + array( 'queued_message_id' => 'queued_second' );
+$queue = apply_filters( 'wp_agent_chat_message_queue_handler', null, $answer );
+$queued = is_callable( $queue ) ? $queue( $answer ) : null;
+$event = json_decode( $wpdb->rows[ count( $wpdb->rows ) - 1 ]['envelope'], true );
+$assert( 'queued input wakes the runtime of the run selected by the canonical queue', 'queued_second' === ( $queued['queued_message_id'] ?? null ) && 'chat_input' === $event['type'] && 'runtime-chat-2' === $event['runtime_id'] );
 
 exit( $failures ? 1 : 0 );
 }

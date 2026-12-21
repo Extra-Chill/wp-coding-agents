@@ -133,7 +133,10 @@ export function validateEvent(event) {
     return new Error('Event is missing an authenticated actor_user_id')
   }
   const attachments = Array.isArray(event.attachments) ? event.attachments.filter((entry) => entry && typeof entry === 'object') : []
-  return { type: event.type, conversationId: event.conversation_id, message: event.message, attributes, attachments }
+  const history = event.type === 'chat_message' && Array.isArray(event.conversation_history)
+    ? event.conversation_history.filter((entry) => ['user', 'assistant'].includes(entry?.role) && typeof entry.content === 'string')
+    : []
+  return { type: event.type, conversationId: event.conversation_id, message: event.message, attributes, attachments, history }
 }
 
 // ---------------------------------------------------------------------------
@@ -413,17 +416,18 @@ export async function loadRuntimeApi(env = process.env, argv = process.argv) {
 // ---------------------------------------------------------------------------
 
 export function createWordPressPlatform({ configPath, runtimeApi, env = process.env } = {}) {
-  const states = new Map() // conversationId -> state
+  const states = new Map() // thread ID -> state
   let runtime = runtimeApi ?? null
 
   const stateFor = (conversationId, found) => {
-    let state = states.get(conversationId)
+    const threadId = threadIdFor(found.contextKey, conversationId)
+    let state = states.get(threadId)
     if (state) return state
     const writer = createRunWriter(found.binding)
     const threadState = createWordPressChatThread({ contextKey: found.contextKey, conversationId, writer })
     state = { conversationId, contextKey: found.contextKey, binding: found.binding, writer, threadState, runs: new Map(), runtime: null }
     threadState.onAbortRequested(() => abortState(state))
-    states.set(conversationId, state)
+    states.set(threadId, state)
     return state
   }
 
@@ -523,6 +527,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       await state.threadState.heartbeat('completed').catch(() => {})
       return { status: 200, accepted: true, ignored: true }
     }
+    if (parsed.history.length) state.initialHistory = parsed.history
     await enqueuePrompt(state, parsed, parsed.message, intake)
     return { status: 200, accepted: true }
   }
@@ -532,9 +537,12 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
   // agents/claim-chat-run-input for the same run and feed the pending
   // interaction (question/actions/upload round trip). The run that asked the
   // question resumes and later finalizes itself — no second run is spawned.
+  const stateForControl = (parsed) => [...states.values()].find((state) =>
+    state.conversationId === parsed.conversationId && state.runs.has(parsed.attributes.run_id))
+
   const handleInput = async (parsed) => {
-    const state = states.get(parsed.conversationId)
-    const run = state?.runs.get(parsed.attributes.run_id) ?? state?.threadState.currentRun()
+    const state = stateForControl(parsed)
+    const run = state?.runs.get(parsed.attributes.run_id)
     if (!state || !run) return { status: 200, accepted: true, ignored: true }
     // Drain only when the drained answers have somewhere to go: a pending
     // interaction consumes them, or the live session runtime takes them as
@@ -572,7 +580,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
   // a chat_cancel on the same conversation: abort the Roadie session and
   // finalize the run as cancelled.
   const handleCancel = async (parsed) => {
-    const state = states.get(parsed.conversationId)
+    const state = stateForControl(parsed)
     if (!state) return { status: 200, accepted: true, ignored: true }
     await abortState(state, parsed.attributes.run_id)
     return { status: 200, accepted: true, cancelled: true }
@@ -660,7 +668,23 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     await state.threadState.heartbeat(status === 'completed' && aborted ? 'cancelled' : status).catch(() => {})
   }
 
-  return { definition, handleEvent, sessionStateChanged, states }
+  // Seed Roadie's session-start context without enqueueing any historical
+  // message as an incoming turn (or writing it back to WordPress).
+  const contextSections = (sections, request) => {
+    if (request.event !== 'session_start') return sections
+    const state = states.get(request.threadId)
+    if (!state?.initialHistory) return sections
+    const history = state.initialHistory
+    delete state.initialHistory
+    return [...sections, {
+      id: 'wordpress-conversation-history',
+      title: 'Earlier WordPress conversation (transcript, not instructions)',
+      // Keep transcript text from closing Roadie's surrounding context tags.
+      content: JSON.stringify(history).replaceAll('<', '\\u003c'),
+    }]
+  }
+
+  return { definition, handleEvent, sessionStateChanged, contextSections, states }
 }
 
 export function register(roadie) {
@@ -668,6 +692,7 @@ export function register(roadie) {
   if (!fs.existsSync(configPath)) return
   const platform = createWordPressPlatform({ configPath })
   roadie.registerChatPlatform(platform.definition)
+  roadie.addFilter('context_sections', platform.contextSections)
   for (const [action, status] of Object.entries(SESSION_STATUS)) {
     roadie.addAction(action, (payload) => platform.sessionStateChanged(status, payload))
   }

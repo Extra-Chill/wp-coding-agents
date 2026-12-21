@@ -11,7 +11,7 @@ function rest_ensure_response( mixed $value ): mixed { return $value; }
 $options = array(); $filters = array(); $actions = array(); $db_delta_calls = 0; $scheduled = array(); $schedule_calls = array(); $schedule_row_counts = array(); $schedule_fail = false; $spawn_calls = 0;
 function get_option( string $key, mixed $default = false ): mixed { global $options; return $options[ $key ] ?? $default; }
 function update_option( string $key, mixed $value, mixed $autoload = null ): bool { global $options; $options[ $key ] = $value; return true; }
-function dbDelta( string $sql ): void { global $db_delta_calls; ++$db_delta_calls; }
+function dbDelta( string $sql ): void { global $db_delta_calls, $wpdb; ++$db_delta_calls; if ( str_contains( $sql, 'UNIQUE KEY session_runtime (session_id,runtime_id)' ) ) { $wpdb->binding_indexes['session_runtime'] = array( 'session_id', 'runtime_id' ); } }
 function add_action( string $hook, callable $callback, int $priority = 10, int $accepted = 1 ): void {}
 function do_action( string $hook, mixed ...$args ): void { global $actions; $actions[] = array( $hook, $args ); }
 function add_filter( string $hook, callable $callback, int $priority = 10, int $accepted = 1 ): void { global $filters; $filters[ $hook ][] = $callback; }
@@ -35,11 +35,13 @@ class WP_REST_Request implements ArrayAccess {
 class FakeDb {
 	public string $prefix = 'wp_'; public int $insert_id = 0; public array $rows = array();
 	public ?string $old_binding_column = 'runtime_conversation_id';
+	public array $binding_indexes = array( 'session' => array( 'session_id' ) );
 	public function esc_like( string $value ): string { return addcslashes( $value, '_%\\' ); }
 	public function prepare( string $query, ...$args ): string { return json_encode( array( $query, $args ) ); }
 	private function args( string $prepared ): array { return json_decode( $prepared, true )[1]; }
 	public function query( string $prepared ): int|false {
 		[$sql, $a] = json_decode( $prepared, true );
+		if ( 'ALTER TABLE %i DROP INDEX %i' === $sql && isset( $this->binding_indexes['session_runtime'], $this->binding_indexes[ $a[1] ] ) ) { unset( $this->binding_indexes[ $a[1] ] ); return 0; }
 		if ( 'ALTER TABLE %i DROP COLUMN %i' === $sql && $a[1] === $this->old_binding_column ) { $this->old_binding_column = null; return 0; }
 		if ( str_starts_with( $sql, 'INSERT IGNORE' ) ) { foreach ( $this->rows as $r ) { if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] ) return 0; } $this->insert_id = count( $this->rows ) + 1; $this->rows[] = array( 'id' => $this->insert_id, 'source' => $a[0], 'external_id' => $a[1], 'runtime_id' => $a[2], 'envelope' => $a[3], 'status' => 'queued', 'attempts' => 0, 'available_at' => $a[4], 'lease_token' => null, 'lease_expires_at' => null ); return 1; }
 		if ( str_contains( $sql, 'SET runtime_id = %s' ) ) { foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[1] && '' === $r['runtime_id'] ) { $r['runtime_id'] = $a[0]; return 1; } return 0; }
@@ -51,7 +53,16 @@ class FakeDb {
 	}
 	public function get_var( string $prepared ): mixed { [$sql, $a] = json_decode( $prepared, true ); if ( str_starts_with( $sql, 'SHOW TABLES LIKE' ) ) return $a[0]; if ( str_starts_with( $sql, 'SHOW COLUMNS' ) ) return $this->old_binding_column; foreach ( $this->rows as $r ) if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] ) return $r['id']; return null; }
 	public function get_row( string $prepared, mixed $format ): ?array { [$sql, $a] = json_decode( $prepared, true ); if ( str_contains( $sql, "WHERE") && str_contains( $sql, "status = 'queued'") ) { preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', $sql, $owner ); foreach ( $this->rows as $r ) if ( $r['status'] === 'queued' && $r['available_at'] <= $a[0] && '' !== $r['runtime_id'] && ( empty( $owner[1] ) || $r['runtime_id'] === $owner[1] ) ) return array( 'id' => $r['id'] ); } foreach ( $this->rows as $r ) if ( $r['id'] === (int) $a[0] && $r['lease_token'] === $a[1] ) return array( 'id' => $r['id'], 'envelope' => $r['envelope'], 'attempts' => $r['attempts'] ); return null; }
-	public function get_results( string $sql, mixed $format ): array { return array_values( array_filter( $this->rows, static fn( $row ) => '' === $row['runtime_id'] ) ); }
+	public function get_results( string $sql, mixed $format ): array {
+		if ( str_contains( $sql, 'SHOW INDEX' ) ) {
+			$keys = array();
+			foreach ( $this->binding_indexes as $key => $columns ) {
+				foreach ( $columns as $position => $column ) { $keys[] = array( 'Key_name' => $key, 'Non_unique' => '0', 'Seq_in_index' => (string) ( $position + 1 ), 'Column_name' => $column ); }
+			}
+			return $keys;
+		}
+		return array_values( array_filter( $this->rows, static fn( $row ) => '' === $row['runtime_id'] ) );
+	}
 }
 $wpdb = new FakeDb();
 require __DIR__ . '/../templates/wp-coding-agents-inbound-events.php';
@@ -80,6 +91,7 @@ $assert( 'stale lease is recovered before a new claim', is_array( $recovered ) &
 $assert( 'lease owner can acknowledge exactly once', WpCodingAgents_Inbound_Events::acknowledge( $recovered['id'], $recovered['lease_token'] ) && ! WpCodingAgents_Inbound_Events::acknowledge( $recovered['id'], $recovered['lease_token'] ) );
 WpCodingAgents_Inbound_Events::install(); WpCodingAgents_Inbound_Events::install();
 $assert( 'schema upgrade drops the old binding ID and is version-gated', null === $wpdb->old_binding_column && 2 === $db_delta_calls );
+$assert( 'schema upgrade replaces session-only uniqueness with a composite unique key', array( 'session_runtime' => array( 'session_id', 'runtime_id' ) ) === $wpdb->binding_indexes );
 
 add_filter( 'wp_coding_agents_inbound_event_adapter_config', static function( array $config, string $adapter ): array { $config['slack'] = array( 'signing_secret' => 'test-signing-secret', 'runtime_id' => 'opaque-runtime-id', 'allowed_team_ids' => array( 'T123' ), 'allowed_channel_ids' => array( 'C123' ) ); return $config; } );
 $payload = json_encode( array( 'type' => 'event_callback', 'team_id' => 'T123', 'event_id' => 'slack-event-1', 'event' => array( 'type' => 'message', 'user' => 'U123', 'channel' => 'C123', 'ts' => '1710000000.000001', 'text' => 'signed hello' ) ) );

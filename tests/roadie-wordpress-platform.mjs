@@ -166,11 +166,12 @@ const readCalls = () => fs.readFileSync(calls, 'utf8').trim().split('\n').map(JS
 
 // register(roadie): the same path Discord and Slack use (roadie#297).
 const actions = {}
+const platformFilters = {}
 let definition
 plugin.register({
   registerChatPlatform(def) { definition = def },
   addAction(name, fn) { actions[name] = fn },
-  addFilter() {},
+  addFilter(name, fn) { platformFilters[name] = fn },
 })
 assert.equal(definition?.id, 'wordpress')
 // Only the session actions Roadie core actually emits are registered
@@ -223,11 +224,18 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assert.equal(stub.runtimes.size, 0)
 
   // --- A queued WP turn starts the Roadie session through the shared paths.
-  const turned = await post(turnEvent('run_1', 'tok_1'))
+  const history = [{ role: 'user', content: 'What changed?' }, { role: 'assistant', agent_slug: 'reviewer', content: 'The deploy script.' }]
+  const turned = await post({ ...turnEvent('run_1', 'tok_1'), conversation_history: history })
   assert.deepEqual([turned.status, turned.body.accepted], [200, true])
   const threadId = 'wordpress:site:wpca-1'
   const rt = stub.runtimes.get(threadId)
   assert(rt, 'turn created the thread session runtime')
+  assert.equal(rt.incoming.length, 1, 'history is not enqueued as new input')
+  const request = { event: 'session_start', threadId }
+  const [section] = platformFilters.context_sections([], request)
+  assert.equal(section.id, 'wordpress-conversation-history')
+  assert.deepEqual(JSON.parse(section.content), history)
+  assert.deepEqual(platformFilters.context_sections([], request), [], 'history seeds the runtime only once')
   assert.deepEqual(
     { prompt: rt.incoming[0].prompt, userId: rt.incoming[0].userId, actorPlatform: rt.incoming[0].actorPlatform, sourceThreadId: rt.incoming[0].sourceThreadId, mode: rt.incoming[0].mode },
     { prompt: 'deploy the fix', userId: '7', actorPlatform: 'wordpress', sourceThreadId: threadId, mode: 'direct' },

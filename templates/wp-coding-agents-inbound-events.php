@@ -7,7 +7,8 @@
  * adapter receives a WP_REST_Request and must authenticate it before returning
  * either a WP_Error, an immediate `response`, or a normalized event array:
  * source, external_id, type, conversation_id, runtime_id, message, attributes,
- * and optional attachments. Authentication material
+ * and optional attachments. Runtime chat turns may also carry conversation_history.
+ * Authentication material
  * remains in the request and is never passed to the queue or diagnostics.
  *
  * The `wp-coding-agents-runtime` dispatch connector (`wp_agent_dispatch_message_handler`)
@@ -26,7 +27,8 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		private const TABLE_SUFFIX = 'wp_coding_agents_inbound_events';
 		// Keep the existing table name: only the session-to-runtime routing remains.
 		private const BINDINGS_SUFFIX = 'wp_coding_agents_runtime_' . 'conversations';
-		private const SCHEMA_VERSION = 4;
+		private const SCHEMA_VERSION = 5;
+		private const MAX_ENVELOPE_BYTES = 8192;
 		private const SCHEMA_OPTION = 'wp_coding_agents_inbound_events_schema';
 		private const LEASE_SECONDS = 300;
 
@@ -47,7 +49,16 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			$charset = method_exists( $wpdb, 'get_charset_collate' ) ? $wpdb->get_charset_collate() : '';
 			$sql = "CREATE TABLE {$table} (id bigint unsigned NOT NULL AUTO_INCREMENT, source varchar(64) NOT NULL, external_id varchar(191) NOT NULL, runtime_id varchar(191) NOT NULL DEFAULT '', envelope longtext NOT NULL, status varchar(16) NOT NULL DEFAULT 'queued', attempts int unsigned NOT NULL DEFAULT 0, available_at datetime NOT NULL, lease_token varchar(64) NULL, lease_expires_at datetime NULL, created_at datetime NOT NULL, updated_at datetime NOT NULL, PRIMARY KEY (id), UNIQUE KEY source_external (source, external_id), KEY claim (runtime_id, status, available_at, lease_expires_at)) {$charset};";
 			$conversations = self::conversations_table();
-			$conversations_sql = "CREATE TABLE {$conversations} (id bigint unsigned NOT NULL AUTO_INCREMENT, session_id varchar(191) NOT NULL, runtime_id varchar(191) NOT NULL, created_at datetime NOT NULL, updated_at datetime NOT NULL, PRIMARY KEY (id), UNIQUE KEY session (session_id), KEY runtime (runtime_id)) {$charset};";
+			$conversations_sql = "CREATE TABLE {$conversations} (
+				id bigint unsigned NOT NULL AUTO_INCREMENT,
+				session_id varchar(191) NOT NULL,
+				runtime_id varchar(191) NOT NULL,
+				created_at datetime NOT NULL,
+				updated_at datetime NOT NULL,
+				PRIMARY KEY  (id),
+				UNIQUE KEY session_runtime (session_id,runtime_id),
+				KEY runtime (runtime_id)
+			) {$charset};";
 			if ( ! function_exists( 'dbDelta' ) ) { require_once ABSPATH . 'wp-admin/includes/upgrade.php'; }
 			dbDelta( $sql );
 			dbDelta( $conversations_sql );
@@ -55,6 +66,18 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 				$old_column = 'runtime_' . 'conversation_id';
 				$column = $wpdb->get_var( $wpdb->prepare( 'SHOW COLUMNS FROM %i LIKE %s', $conversations, $wpdb->esc_like( $old_column ) ) );
 				if ( ! empty( $wpdb->last_error ) || ( $old_column === $column && false === $wpdb->query( $wpdb->prepare( 'ALTER TABLE %i DROP COLUMN %i', $conversations, $old_column ) ) ) ) { return; }
+				// dbDelta adds new keys but never drops old ones. Keep the old key
+				// until the composite unique key is present; retry failed upgrades.
+				$keys = $wpdb->get_results( $wpdb->prepare( 'SHOW INDEX FROM %i WHERE Key_name IN (%s, %s)', $conversations, 'session', 'session_runtime' ), ARRAY_A );
+				if ( ! empty( $wpdb->last_error ) || ! is_array( $keys ) ) { return; }
+				$unique_columns = array();
+				$has_old_key = false;
+				foreach ( $keys as $key ) {
+					if ( 'session' === $key['Key_name'] ) { $has_old_key = true; }
+					if ( 'session_runtime' === $key['Key_name'] && 0 === (int) $key['Non_unique'] ) { $unique_columns[ (int) $key['Seq_in_index'] ] = $key['Column_name']; }
+				}
+				ksort( $unique_columns );
+				if ( array( 'session_id', 'runtime_id' ) !== array_values( $unique_columns ) || ( $has_old_key && false === $wpdb->query( $wpdb->prepare( 'ALTER TABLE %i DROP INDEX %i', $conversations, 'session' ) ) ) ) { return; }
 				self::backfill_runtime_ids();
 				update_option( self::SCHEMA_OPTION, self::SCHEMA_VERSION, false );
 			}
@@ -125,7 +148,7 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			return true;
 		}
 
-		/** @return array<string,string|array<string,string>>|WP_Error */
+		/** @return array<string,mixed>|WP_Error */
 		public static function normalize( array $event ) {
 			$normalized = array();
 			foreach ( array( 'source', 'external_id', 'type', 'conversation_id', 'runtime_id', 'message' ) as $key ) {
@@ -152,7 +175,27 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			}
 			if ( array() !== $clean_attachments ) { $normalized['attachments'] = $clean_attachments; }
 			$json = wp_json_encode( $normalized );
-			if ( false === $json || strlen( $json ) > 8192 ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event is too large.', array( 'status' => 400 ) ); }
+			if ( false === $json || strlen( $json ) > self::MAX_ENVELOPE_BYTES ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event is too large.', array( 'status' => 400 ) ); }
+			// Chat transcript context is separate from the prompt and uses only
+			// the remaining envelope budget. Keep the newest entries that fit.
+			$history = $event['conversation_history'] ?? null;
+			if ( 'agents-chat' === $normalized['source'] && 'chat_message' === $normalized['type'] && is_array( $history ) ) {
+				$budget = self::MAX_ENVELOPE_BYTES - strlen( $json ) - strlen( ',"conversation_history":[]' );
+				$recent = array();
+				foreach ( array_reverse( $history ) as $entry ) {
+					$role = $entry['role'] ?? null;
+					$content = $entry['content'] ?? null;
+					$slug = $entry['agent_slug'] ?? null;
+					if ( ! in_array( $role, array( 'user', 'assistant' ), true ) || ! is_string( $content ) || '' === trim( $content ) ) { continue; }
+					$item = array( 'role' => $role, 'content' => $content );
+					if ( 'assistant' === $role && is_string( $slug ) && '' !== $slug ) { $item['agent_slug'] = $slug; }
+					$encoded = wp_json_encode( $item );
+					if ( false === $encoded || strlen( $encoded ) + ( $recent ? 1 : 0 ) > $budget ) { continue; }
+					$budget -= strlen( $encoded ) + ( $recent ? 1 : 0 );
+					$recent[] = $item;
+				}
+				if ( $recent ) { $normalized['conversation_history'] = array_reverse( $recent ); }
+			}
 			return $normalized;
 		}
 
@@ -305,8 +348,8 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
  * user and is durably queued as one inbound event with conversation_id = the
  * WP session_id; the runtime claims it with the existing claim/ack contract.
  * A session-less turn creates an owned session in the agents-api store and
- * durably binds it to a runtime ID. A continuing session without
- * a runtime binding fails closed. Cancellation
+ * durably binds it to a runtime ID. A runtime joining an owned session
+ * gets its own binding and earlier transcript context on its first turn. Cancellation
  * flows through the same queue via `wp_agent_chat_run_cancel_handler`.
  *
  * Answers to a waiting run (#778): `agents/queue-chat-message` stores the
@@ -337,9 +380,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 		/** Claim cancellation only for sessions this layer durably mapped to a configured runtime. @param mixed $handler @return mixed */
 		public static function route_cancel( $handler, array $input ) {
 			if ( null !== $handler ) { return $handler; }
-			$session_id = self::text( $input['session_id'] ?? null );
-			$mapping = null === $session_id ? null : self::conversation_mapping( $session_id );
-			return is_array( $mapping ) && in_array( $mapping['runtime_id'], self::configured_runtime_ids(), true ) ? array( self::class, 'handle_cancel' ) : $handler;
+			return null !== self::control_mapping( $input ) ? array( self::class, 'handle_cancel' ) : $handler;
 		}
 
 		/** @return array<string,mixed>|WP_Error */
@@ -360,8 +401,6 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			} elseif ( strlen( $session_id ) > 191 ) {
 				return new WP_Error( 'wp_coding_agents_runtime_chat_invalid_turn', 'Runtime-backed chat requires a bounded session_id.', array( 'status' => 400 ) );
 			}
-			$mapping = self::ensure_conversation_mapping( $session_id, $runtime_id, $new_session, $input );
-			if ( is_wp_error( $mapping ) ) { return $mapping; }
 			$attachments = array();
 			foreach ( is_array( $input['attachments'] ?? null ) ? $input['attachments'] : array() as $attachment ) {
 				if ( is_array( $attachment ) && array() !== $attachment ) { $attachments[] = $attachment; }
@@ -372,7 +411,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			// abilities. It rides the durable event to the claiming runtime only.
 			$claim_token = self::text( $input['_agents_run_claim_token'] ?? null );
 			if ( null !== $claim_token && strlen( $claim_token ) <= 191 ) { $attributes['claim_token'] = $claim_token; }
-			$queued = WpCodingAgents_Inbound_Events::submit( array(
+			$event = WpCodingAgents_Inbound_Events::normalize( array(
 				'source' => self::SOURCE,
 				'external_id' => 'turn-' . $run_id,
 				'type' => 'chat_message',
@@ -382,7 +421,20 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				'attachments' => $attachments,
 				'attributes' => $attributes,
 			) );
-			if ( is_wp_error( $queued ) ) { return $queued; }
+			if ( is_wp_error( $event ) ) { return $event; }
+			$created = false;
+			$history = self::ensure_conversation_mapping( $session_id, $runtime_id, $new_session, $input, $created );
+			if ( is_wp_error( $history ) ) { return $history; }
+			$event['conversation_history'] = $history;
+			$queued = WpCodingAgents_Inbound_Events::submit( $event );
+			if ( is_wp_error( $queued ) ) {
+				// A failed enqueue must not consume the runtime's one-time context.
+				if ( $created ) {
+					global $wpdb;
+					$wpdb->delete( WpCodingAgents_Inbound_Events::conversations_table(), array( 'session_id' => $session_id, 'runtime_id' => $runtime_id ) );
+				}
+				return $queued;
+			}
 			// The event is durable; a failed wake is repaired by runtime polling, so the pending turn still returns.
 			return array(
 				'session_id' => $session_id,
@@ -429,9 +481,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 		/** Claim queued answers only for sessions this layer durably mapped to a configured runtime. @param mixed $handler @return mixed */
 		public static function route_queue( $handler, array $input ) {
 			if ( null !== $handler ) { return $handler; }
-			$session_id = self::text( $input['session_id'] ?? null );
-			$mapping = null === $session_id ? null : self::conversation_mapping( $session_id );
-			return is_array( $mapping ) && in_array( $mapping['runtime_id'], self::configured_runtime_ids(), true ) ? array( self::class, 'handle_queue' ) : $handler;
+			return null !== self::control_mapping( $input ) ? array( self::class, 'handle_queue' ) : $handler;
 		}
 
 		/**
@@ -449,8 +499,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			$actor = self::authenticated_actor( null );
 			if ( is_wp_error( $actor ) ) { return $actor; }
 			$session_id = self::text( $input['session_id'] ?? null );
-			$mapping = null === $session_id ? null : self::conversation_mapping( $session_id );
-			if ( ! is_array( $mapping ) || ! in_array( $mapping['runtime_id'], self::configured_runtime_ids(), true ) ) { return new WP_Error( 'wp_coding_agents_runtime_chat_unmapped', 'No durable runtime conversation mapping exists for this session.', array( 'status' => 409 ) ); }
+			if ( null === self::control_mapping( $input ) ) { return new WP_Error( 'wp_coding_agents_runtime_chat_unmapped', 'No durable runtime conversation mapping exists for this session.', array( 'status' => 409 ) ); }
 			if ( ! class_exists( '\AgentsAPI\AI\WP_Agent_Chat_Run_Control' ) ) { return new WP_Error( 'wp_coding_agents_runtime_chat_queue_unavailable', 'The agents-api queued-input contract is unavailable.', array( 'status' => 501 ) ); }
 			$context = \AgentsAPI\AI\WP_Agent_Chat_Run_Control::context_from_input( $input );
 			if ( is_wp_error( $context ) ) { return $context; }
@@ -463,6 +512,10 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			$run_id = self::text( $queued['run_id'] ?? null );
 			$queued_id = self::text( $queued['queued_message_id'] ?? null );
 			if ( null === $run_id || strlen( $run_id ) > 180 || null === $queued_id || strlen( $queued_id ) > 180 ) { return new WP_Error( 'wp_coding_agents_runtime_chat_queue_failed', 'The canonical queue returned no addressable run for the answer.' ); }
+			// A session-only request can target a different agent's active run.
+			// The canonical queue's resolved run, not the request agent, owns the wake.
+			$mapping = self::control_mapping( array( 'run_id' => $run_id ) + $input );
+			if ( null === $mapping ) { return $queued; }
 			$event = WpCodingAgents_Inbound_Events::submit( array(
 				'source' => self::SOURCE,
 				'external_id' => 'input-' . $queued_id,
@@ -486,8 +539,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			$run_id = self::text( $input['run_id'] ?? null );
 			$session_id = self::text( $input['session_id'] ?? null );
 			if ( null === $run_id || strlen( $run_id ) > 180 || null === $session_id || strlen( $session_id ) > 191 ) { return new WP_Error( 'wp_coding_agents_runtime_chat_invalid_cancel', 'Runtime-backed cancellation requires a bounded run_id and session_id.', array( 'status' => 400 ) ); }
-			$mapping = self::conversation_mapping( $session_id );
-			if ( ! is_array( $mapping ) || ! in_array( $mapping['runtime_id'], self::configured_runtime_ids(), true ) ) { return new WP_Error( 'wp_coding_agents_runtime_chat_unmapped', 'No durable runtime conversation mapping exists for this session.', array( 'status' => 409 ) ); }
+			$mapping = self::control_mapping( $input );
+			if ( null === $mapping ) { return new WP_Error( 'wp_coding_agents_runtime_chat_unmapped', 'No durable runtime conversation mapping exists for this session.', array( 'status' => 409 ) ); }
 			$queued = WpCodingAgents_Inbound_Events::submit( array(
 				'source' => self::SOURCE,
 				'external_id' => 'cancel-' . $run_id,
@@ -502,36 +555,89 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 		}
 
 		/** @return array{runtime_id:string}|null */
-		public static function conversation_mapping( string $session_id ): ?array {
+		private static function control_mapping( array $input ): ?array {
+			$session_id = self::text( $input['session_id'] ?? null );
+			if ( null === $session_id ) { return null; }
+			$agent = self::text( $input['agent'] ?? null );
+			$run_id = self::text( $input['run_id'] ?? null );
+			// Cancel requests carry a run ID but no agent. Prefer the canonical
+			// run's agent whenever the caller addresses a specific run.
+			if ( null !== $run_id && class_exists( WP_Agent_Chat_Run_Control::class ) ) {
+				$context = WP_Agent_Chat_Run_Control::context_from_input( $input );
+				if ( is_wp_error( $context ) ) { return null; }
+				try {
+					$run = WP_Agent_Chat_Run_Control::get_run( $run_id, $context['workspace'], $context['owner'] );
+				} catch ( \RuntimeException $error ) {
+					return null;
+				}
+				if ( $session_id !== ( $run['session_id'] ?? null ) ) { return null; }
+				$agent = self::text( $run['metadata']['agent'] ?? null );
+			}
+			$runtime_id = null === $agent ? null : self::agent_runtime( $agent );
+			return null !== $runtime_id && in_array( $runtime_id, self::configured_runtime_ids(), true ) ? self::conversation_mapping( $session_id, $runtime_id ) : null;
+		}
+
+		/** @return array{runtime_id:string}|null */
+		public static function conversation_mapping( string $session_id, string $runtime_id ): ?array {
 			global $wpdb;
-			$row = $wpdb->get_row( $wpdb->prepare( 'SELECT runtime_id FROM ' . WpCodingAgents_Inbound_Events::conversations_table() . ' WHERE session_id = %s', $session_id ), ARRAY_A );
-			return is_string( $row['runtime_id'] ?? null ) ? array( 'runtime_id' => $row['runtime_id'] ) : null;
+			$row = $wpdb->get_row( $wpdb->prepare( 'SELECT runtime_id FROM ' . WpCodingAgents_Inbound_Events::conversations_table() . ' WHERE session_id = %s AND runtime_id = %s', $session_id, $runtime_id ), ARRAY_A );
+			return $runtime_id === ( $row['runtime_id'] ?? null ) ? array( 'runtime_id' => $runtime_id ) : null;
 		}
 
 		/**
-		 * Map the first turn, including sessions prepared before dispatch by A2A.
+		 * Join on the first turn for this runtime and return its initial context.
+		 * Agents API claims the run and verifies canonical session ownership before dispatch.
 		 *
-		 * @param array<mixed> $input Canonical chat input used to resolve the conversation store.
-		 * @return array{runtime_id:string}|WP_Error
+		 * @return list<array<string,mixed>>|WP_Error
 		 */
-		private static function ensure_conversation_mapping( string $session_id, string $runtime_id, bool $new_session, array $input ) {
+		private static function ensure_conversation_mapping( string $session_id, string $runtime_id, bool $new_session, array $input, bool &$first_binding ) {
 			global $wpdb;
-			$existing = self::conversation_mapping( $session_id );
-			if ( null === $existing && ! $new_session && class_exists( WP_Agent_Chat_Run_Control::class ) ) {
+			$unmapped = new WP_Error( 'wp_coding_agents_runtime_chat_unmapped', 'No durable runtime conversation mapping exists for this session.', array( 'status' => 409 ) );
+			if ( ! in_array( $runtime_id, self::configured_runtime_ids(), true ) ) { return $unmapped; }
+			if ( null !== self::conversation_mapping( $session_id, $runtime_id ) ) { return array(); }
+			$history = array();
+			if ( ! $new_session ) {
+				if ( ! class_exists( WP_Agent_Chat_Run_Control::class ) ) { return $unmapped; }
 				$context = WP_Agent_Chat_Run_Control::context_from_input( $input );
-				$store = is_wp_error( $context ) ? null : $context['conversation_store'];
+				if ( is_wp_error( $context ) ) { return $context; }
+				$store = $context['conversation_store'];
 				$session = $store instanceof WP_Agent_Conversation_Store ? $store->get_session( $session_id ) : null;
-				$new_session = array() === ( $session['messages'] ?? null );
+				if ( ! is_array( $session['messages'] ?? null ) ) { return $unmapped; }
+				$history = self::conversation_history( $session['messages'], $input );
 			}
-			if ( null === $existing && $new_session ) {
-				$now = current_time( 'mysql', true );
-				$created = $wpdb->query( $wpdb->prepare( 'INSERT IGNORE INTO ' . WpCodingAgents_Inbound_Events::conversations_table() . ' (session_id, runtime_id, created_at, updated_at) VALUES (%s, %s, %s, %s)', $session_id, $runtime_id, $now, $now ) );
-				if ( false === $created ) { return new WP_Error( 'wp_coding_agents_runtime_chat_mapping_failed', 'Could not persist the runtime conversation mapping.' ); }
-				$existing = self::conversation_mapping( $session_id );
+			$now = current_time( 'mysql', true );
+			$created = $wpdb->query( $wpdb->prepare( 'INSERT IGNORE INTO ' . WpCodingAgents_Inbound_Events::conversations_table() . ' (session_id, runtime_id, created_at, updated_at) VALUES (%s, %s, %s, %s)', $session_id, $runtime_id, $now, $now ) );
+			if ( false === $created ) { return new WP_Error( 'wp_coding_agents_runtime_chat_mapping_failed', 'Could not persist the runtime conversation mapping.' ); }
+			if ( null === self::conversation_mapping( $session_id, $runtime_id ) ) { return $unmapped; }
+			$first_binding = 1 === $created;
+			return $first_binding ? $history : array();
+		}
+
+		/** @return list<array<string,mixed>> */
+		private static function conversation_history( array $messages, array $input ): array {
+			$history = array();
+			$check_ingress = ! empty( $input['_agents_routed_turn'] );
+			foreach ( array_reverse( $messages ) as $message ) {
+				$role = $message['role'] ?? null;
+				$content = $message['content'] ?? null;
+				if ( ! in_array( $role, array( 'user', 'assistant' ), true ) || 'text' !== ( $message['type'] ?? 'text' ) ) { continue; }
+				if ( is_array( $content ) ) {
+					$text_parts = array();
+					foreach ( $content as $part ) {
+						if ( 'text' === ( $part['type'] ?? null ) && is_string( $part['text'] ?? null ) ) { $text_parts[] = $part['text']; }
+					}
+					$content = implode( "\n", $text_parts );
+				}
+				if ( ! is_string( $content ) ) { continue; }
+				// Routed chat appends ingress before dispatch. Skip the latest
+				// matching ingress, but retain earlier replies in the same chain.
+				if ( $check_ingress && 'user' === $role ) {
+					$check_ingress = false;
+					if ( isset( $message['metadata']['_agents_chat_ingress_id'] ) && self::text( $content ) === self::text( $input['message'] ?? null ) ) { continue; }
+				}
+				$history[] = array( 'role' => $role, 'content' => $content, 'agent_slug' => $message['metadata']['agent_slug'] ?? null );
 			}
-			if ( ! is_array( $existing ) ) { return new WP_Error( 'wp_coding_agents_runtime_chat_unmapped', 'No durable runtime conversation mapping exists for this session.', array( 'status' => 409 ) ); }
-			if ( $existing['runtime_id'] !== $runtime_id ) { return new WP_Error( 'wp_coding_agents_runtime_chat_unmapped', 'The session is durably mapped to a different runtime.', array( 'status' => 409 ) ); }
-			return $existing;
+			return array_reverse( $history );
 		}
 
 		/**
@@ -590,7 +696,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
  *
  * A runtime listed in the `runtime-http` entry of the inbound adapter config
  * (option, constant, or filter) is driven by the site: each wake claims that runtime's
- * queued events, POSTs `{"message": …}` to its `turn_url` with a bearer token,
+ * queued events, POSTs `{"message": …}` (with optional `conversation_history`)
+ * to its `turn_url` with a bearer token,
  * and posts the reply (`reply.text`, or a string `reply`) back to the event's
  * source. For example:
  * `array( 'runtime-http' => array( 'runtimes' => array( '<runtime-id>' => array( 'turn_url' => 'https://…', 'bearer_token' => '…', 'timeout' => 240 ) ) ) )`.
@@ -631,10 +738,12 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Http', false ) ) {
 			$event = $claim['event'];
 			$message = trim( (string) preg_replace( '/^\s*(<@[A-Z0-9]+>\s*)+/', '', (string) ( $event['message'] ?? '' ) ) );
 			if ( '' === $message ) { WpCodingAgents_Inbound_Events::acknowledge( $claim['id'], $claim['lease_token'] ); return; }
+			$body = array( 'message' => $message );
+			if ( isset( $event['conversation_history'] ) ) { $body['conversation_history'] = $event['conversation_history']; }
 			$response = wp_remote_post( $runtime['turn_url'], array(
 				'timeout' => $runtime['timeout'],
 				'headers' => array( 'Authorization' => 'Bearer ' . $runtime['bearer_token'], 'Content-Type' => 'application/json' ),
-				'body' => wp_json_encode( array( 'message' => $message ) ),
+				'body' => wp_json_encode( $body ),
 			) );
 			$status = is_wp_error( $response ) ? 0 : (int) wp_remote_retrieve_response_code( $response );
 			if ( $status >= 200 && $status < 300 ) {
