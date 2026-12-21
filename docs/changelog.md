@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.1.8] - 2026-12-21
+
+### Changed
+- Update homeboy to 0.560.2
+  - hydrate only changed components in Lab review loops
+  - compress dependency cache publications without reflinks
+  - account for inode pressure and resume scratch retention
+  - share npm downloads across isolated gate homes
+  - exclude reaped job writes from daemon pressure attribution
+
 ## [5.1.7] - 2026-12-21
 
 ### Changed
