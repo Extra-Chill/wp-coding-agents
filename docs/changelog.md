@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.3.1] - 2026-12-21
+
+### Changed
+- Update homeboy to 0.561.1
+  - tolerate unknown child start identities in the job ledger
+
 ## [5.3.0] - 2026-12-21
 
 ### Added
