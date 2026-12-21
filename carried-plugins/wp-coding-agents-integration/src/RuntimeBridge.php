@@ -814,18 +814,9 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 			}
 		}
 
-		/** @return array<string,string> */
+		/** Active registrations decide routing, whoever registered the slug with Agents API first. @return array<string,string> */
 		public static function agents(): array {
-			if ( ! function_exists( 'wp_get_agents' ) ) { return array(); }
-			$agents = wp_get_agents();
-			$map = array();
-			foreach ( self::registrations() as $row ) {
-				$slug = $row['agent_slug'];
-				if ( isset( $agents[ $slug ] ) && $row['runtime_id'] === ( $agents[ $slug ]->get_meta()['wp_coding_agents_runtime_id'] ?? null ) ) {
-					$map[ $slug ] = $row['runtime_id'];
-				}
-			}
-			return $map;
+			return array_column( self::registrations(), 'runtime_id', 'agent_slug' );
 		}
 
 		private static function registrations(): array {
@@ -853,8 +844,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 					return new WP_Error( 'wp_coding_agents_runtime_invalid_registration', 'A canonical agent slug, label and bounded runtime ID are required.', array( 'status' => 400 ) );
 				}
 				$configured = WpCodingAgents_Runtime_Chat::configured_agents();
-				$registered = wp_get_agents()[ $slug ] ?? null;
-				if ( isset( $configured[ $slug ] ) || self::installer_runtime( $runtime_id ) || ( $existing && $runtime_id !== $existing['runtime_id'] ) || ( $registered && $runtime_id !== ( $registered->get_meta()['wp_coding_agents_runtime_id'] ?? null ) ) ) {
+				if ( isset( $configured[ $slug ] ) || self::installer_runtime( $runtime_id ) || ( $existing ? $runtime_id !== $existing['runtime_id'] : wp_has_agent( $slug ) ) ) {
 					return self::conflict();
 				}
 				if ( $existing ) {

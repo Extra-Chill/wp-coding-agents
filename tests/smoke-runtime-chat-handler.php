@@ -415,6 +415,34 @@ $assert( 'an empty queue answers empty after a bounded long-poll', array( 'statu
 $removed = $ability( 'register-runtime-agent', array( 'agent_slug' => 'studio-test', 'operation' => 'remove' ) );
 $next_request();
 $assert( 'removing the agent stops routing and claiming but keeps the runtime ID reserved', array( 'agent_slug' => 'studio-test', 'runtime_id' => 'user-7-studio-test' ) === $removed && ! wp_has_agent( 'studio-test' ) && null === apply_filters( 'wp_agent_chat_handler', null, $studio_turn ) && is_wp_error( $ability( 'claim-runtime-turn', array( 'runtime_id' => 'user-7-studio-test' ) ) ) && isset( $wpdb->agents['studio-test'] ) );
+
+// Data Machine registers its saved record for the slug as an ordinary agent before the bridge's callback (#1086).
+$saved_record_request = static function( string $slug ) use ( &$registered_agents ): void {
+	$registered_agents = array();
+	wp_register_agent( $slug, array( 'meta' => array( 'source_plugin' => 'data-machine', 'source_type' => 'persisted-agent', 'datamachine_owner_id' => 7 ) ) );
+	WpCodingAgents_Runtime_Pull::register_agents();
+};
+$studio = array( 'agent_slug' => 'studio-test', 'label' => 'Studio Test' );
+$studio_ids = array( 'agent_slug' => 'studio-test', 'runtime_id' => 'user-7-studio-test' );
+$saved_record_request( 'studio-test' );
+$assert( 'a removed registration does not route when a saved record keeps the slug registered', wp_has_agent( 'studio-test' ) && null === apply_filters( 'wp_agent_chat_handler', null, $studio_turn ) );
+foreach ( array( 're-registers a removed agent', 'registers, removes and registers again' ) as $i => $label ) {
+	if ( $i ) { $ability( 'register-runtime-agent', array( 'agent_slug' => 'studio-test', 'operation' => 'remove' ) ); }
+	$again = $ability( 'register-runtime-agent', $studio + array( 'runtime_id' => 'studio-test' ) );
+	$saved_record_request( 'studio-test' );
+	$studio_turn['run_id'] = 'run_studio_saved_' . $i;
+	$studio_handler = apply_filters( 'wp_agent_chat_handler', null, $studio_turn );
+	$pending = is_callable( $studio_handler ) ? $studio_handler( $studio_turn ) : null;
+	$assert( "the owner $label despite its saved record, and turns reach the runtime", $studio_ids === $again && 'pending' === ( $pending['status'] ?? null ) && 'user-7-studio-test' === $pending['metadata']['wp_coding_agents']['runtime_id'] );
+}
+$current_user_id = 8;
+$taken = $ability( 'register-runtime-agent', $studio );
+$current_user_id = 7;
+$assert( 'another user is still refused when a saved record exists', is_wp_error( $taken ) && 403 === $taken->data['status'] );
+$saved_record_request( 'unrelated-agent' );
+$unrelated = $ability( 'register-runtime-agent', array( 'agent_slug' => 'unrelated-agent', 'label' => 'Unrelated' ) );
+$assert( 'a slug used by an unrelated agent is still refused', is_wp_error( $unrelated ) && 'wp_coding_agents_runtime_registration_conflict' === $unrelated->get_error_code() && ! isset( $wpdb->agents['unrelated-agent'] ) );
+
 // Exercise the runtime from the routed handler boundary. Agents API owns
 // mention selection and passes the selected agent, ingress and claim here.
 $options['wp_coding_agents_inbound_event_adapter_config']['runtime-a2a']['runtimes']['a2a-helper'] = array(
