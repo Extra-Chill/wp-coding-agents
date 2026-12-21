@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.1.7] - 2026-12-21
+
+### Changed
+- Update homeboy to 0.560.1
+  - let queued jobs survive refresh restarts
+  - mirror agent-task artifact refs before terminal registration
+
 ## [5.1.6] - 2026-12-21
 
 ### Changed
