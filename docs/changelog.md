@@ -1,5 +1,20 @@
 # Changelog
 
+## [5.1.6] - 2026-12-21
+
+### Changed
+- Update homeboy to 0.560.0
+  - fetch staged source directly from origin
+  - land published PRs with --ship
+  - store cancel request and live-cancel custody as one typed field
+  - use Git trees for exec patch capture
+  - reuse immutable Cargo cache files
+  - plan dependency setup without running providers
+  - avoid scanning protected job payloads during retention
+  - bound controller scratch sizing and resume retention
+  - stop SSH workspace prune from mistaking its wrapper for an owner
+  - make cook-batch plan-only results explicit
+
 ## [5.1.5] - 2026-12-20
 
 ### Changed
