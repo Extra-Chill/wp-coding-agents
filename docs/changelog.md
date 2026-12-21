@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.1.13] - 2026-12-21
+
+### Changed
+- Update homeboy to 0.561.0
+  - enforce per-job CPU grants on Lab
+  - recover Cook candidates that conflict with a moved target
+
 ## [5.1.12] - 2026-12-21
 
 ### Changed
