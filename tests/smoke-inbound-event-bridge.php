@@ -90,7 +90,7 @@ $recovered = WpCodingAgents_Inbound_Events::claim();
 $assert( 'stale lease is recovered before a new claim', is_array( $recovered ) && 3 === $wpdb->rows[0]['attempts'] );
 $assert( 'lease owner can acknowledge exactly once', WpCodingAgents_Inbound_Events::acknowledge( $recovered['id'], $recovered['lease_token'] ) && ! WpCodingAgents_Inbound_Events::acknowledge( $recovered['id'], $recovered['lease_token'] ) );
 WpCodingAgents_Inbound_Events::install(); WpCodingAgents_Inbound_Events::install();
-$assert( 'schema upgrade drops the old binding ID and is version-gated', null === $wpdb->old_binding_column && 2 === $db_delta_calls );
+$assert( 'schema upgrade drops the old binding ID and is version-gated', null === $wpdb->old_binding_column && 3 === $db_delta_calls );
 $assert( 'schema upgrade replaces session-only uniqueness with a composite unique key', array( 'session_runtime' => array( 'session_id', 'runtime_id' ) ) === $wpdb->binding_indexes );
 
 add_filter( 'wp_coding_agents_inbound_event_adapter_config', static function( array $config, string $adapter ): array { $config['slack'] = array( 'signing_secret' => 'test-signing-secret', 'runtime_id' => 'opaque-runtime-id', 'allowed_team_ids' => array( 'T123' ), 'allowed_channel_ids' => array( 'C123' ) ); return $config; } );
