@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.1.14] - 2026-12-21
+
+### Fixed
+- let runtime-backed agents join existing conversations
+
 ## [5.1.13] - 2026-12-21
 
 ### Changed
