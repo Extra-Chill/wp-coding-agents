@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.1.11] - 2026-12-21
+
+### Changed
+- Update homeboy to 0.560.5
+  - promotion progress and replacement-gate fences as typed fields
+  - upgrade restarts and re-adopts work instead of draining until idle
+  - explain controller-behind admission waits
+
 ## [5.1.10] - 2026-12-21
 
 ### Changed
