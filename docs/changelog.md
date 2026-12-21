@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.3.0] - 2026-12-21
+
+### Added
+- let remote A2A agents take runtime-backed conversation turns
+
 ## [5.2.0] - 2026-12-21
 
 ### Added
