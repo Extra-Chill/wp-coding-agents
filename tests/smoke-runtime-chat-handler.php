@@ -79,7 +79,7 @@ namespace AgentsAPI\AI {
 			if ( null === $session || $session['workspace'] != $workspace || $session['owner'] !== $owner ) {
 				return new \WP_Error( 'agents_chat_run_owner_forbidden', 'The canonical conversation session is not owned by this workspace principal.' );
 			}
-			return array( 'run_id' => $run_id, 'session_id' => $session_id, 'status' => 'running' );
+			return self::$runs[ $run_id ] = array( 'run_id' => $run_id, 'session_id' => $session_id, 'status' => 'running', 'metadata' => $metadata );
 		}
 		public static function queue_message( array $input, mixed $workspace = null, mixed $owner = null, mixed $store = null ): mixed {
 			self::$queue_calls[] = array( 'input' => $input, 'owner' => $owner );
@@ -105,7 +105,6 @@ $options = array(); $filters = array(); $actions = array(); $scheduled = array()
 class FakeChatAbility {
 	public function check_permissions( mixed $input = null ): mixed { return $GLOBALS['chat_permission']; }
 }
-function wp_get_ability( string $name ): ?FakeChatAbility { return 'agents/chat' === $name && $GLOBALS['chat_ability_registered'] ? new FakeChatAbility() : null; }
 $abilities = array(); $registered_agents = array();
 function wp_register_ability_category( string $slug, array $args ): void {}
 function wp_register_ability( string $name, array $args ): void { global $abilities; $abilities[ $name ] = $args; }
@@ -115,14 +114,38 @@ function wp_get_agents(): array { global $registered_agents; return $registered_
 function wp_has_agent( string $slug ): bool { global $registered_agents; return isset( $registered_agents[ $slug ] ); }
 function sanitize_title( string $title ): string { return strtolower( (string) preg_replace( '/[^A-Za-z0-9_-]+/', '-', trim( $title ) ) ); }
 function sanitize_text_field( string $text ): string { return trim( strip_tags( $text ) ); }
+class FakeRunWriteAbility {
+	public function __construct( private string $name ) {}
+	public function execute( array $input ): array|WP_Error {
+		$run = &WP_Agent_Chat_Run_Control::$runs[ $input['run_id'] ];
+		if ( $input['claim_token'] !== ( $run['metadata']['_claim_token'] ?? null ) ) { return new WP_Error( 'claim_forbidden' ); }
+		if ( 'agents/set-chat-run-status' === $this->name ) {
+			$run['status'] = $input['status'];
+		} else {
+			foreach ( $input['messages'] as $message ) {
+				$message['metadata']['agent_slug'] = $run['metadata']['agent'];
+				WP_Agent_Chat_Run_Control::$store->sessions[ $run['session_id'] ]['messages'][] = $message;
+			}
+		}
+		return $run;
+	}
+}
+function wp_get_ability( string $name ): FakeChatAbility|FakeRunWriteAbility|null {
+	if ( 'agents/chat' === $name ) { return $GLOBALS['chat_ability_registered'] ? new FakeChatAbility() : null; }
+	return in_array( $name, array( 'agents/append-chat-run-messages', 'agents/set-chat-run-status' ), true ) ? new FakeRunWriteAbility( $name ) : null;
+}
+function wp_parse_url( string $url, int $component ): mixed { return parse_url( $url, $component ); }
+function wp_remote_post( string $url, array $args ): array|WP_Error { return apply_filters( 'pre_http_request', false, $args, $url ); }
+function wp_remote_retrieve_response_code( array $response ): int { return $response['response']['code']; }
+function wp_remote_retrieve_body( array $response ): string { return $response['body']; }
 function get_option( string $key, mixed $default = false ): mixed { global $options; return $options[ $key ] ?? $default; }
 function update_option( string $key, mixed $value, mixed $autoload = null ): bool { global $options; $options[ $key ] = $value; return true; }
 function dbDelta( string $sql ): void {}
 function get_current_user_id(): int { global $current_user_id; return $current_user_id; }
 function current_user_can( string $capability ): bool { global $current_user_id; return 'manage_options' === $capability && in_array( $current_user_id, array( 7, 8 ), true ); }
 function get_current_blog_id(): int { return 42; }
-function add_action( string $hook, callable $callback, int $priority = 10, int $accepted = 1 ): void {}
-function do_action( string $hook, mixed ...$args ): void { global $actions; $actions[] = array( $hook, $args ); }
+function add_action( string $hook, callable $callback, int $priority = 10, int $accepted = 1 ): void { $GLOBALS['action_callbacks'][ $hook ][] = $callback; }
+function do_action( string $hook, mixed ...$args ): void { global $actions; $actions[] = array( $hook, $args ); foreach ( $GLOBALS['action_callbacks'][ $hook ] ?? array() as $callback ) { $callback( ...$args ); } }
 function add_filter( string $hook, callable $callback, int $priority = 10, int $accepted = 1 ): void { global $filters; $filters[ $hook ][] = $callback; }
 function apply_filters( string $hook, mixed $value, mixed ...$args ): mixed { global $filters; foreach ( $filters[ $hook ] ?? array() as $callback ) $value = $callback( $value, ...$args ); return $value; }
 function wp_next_scheduled( string $hook, array $args = array() ): int|false { global $scheduled; foreach ( $scheduled as $event ) if ( $event['hook'] === $hook && $event['args'] === $args ) return $event['timestamp']; return false; }
@@ -392,6 +415,51 @@ $assert( 'an empty queue answers empty after a bounded long-poll', array( 'statu
 $removed = $ability( 'register-runtime-agent', array( 'agent_slug' => 'studio-test', 'operation' => 'remove' ) );
 $next_request();
 $assert( 'removing the agent stops routing and claiming but keeps the runtime ID reserved', array( 'agent_slug' => 'studio-test', 'runtime_id' => 'user-7-studio-test' ) === $removed && ! wp_has_agent( 'studio-test' ) && null === apply_filters( 'wp_agent_chat_handler', null, $studio_turn ) && is_wp_error( $ability( 'claim-runtime-turn', array( 'runtime_id' => 'user-7-studio-test' ) ) ) && isset( $wpdb->agents['studio-test'] ) );
+// Exercise the runtime from the routed handler boundary. Agents API owns
+// mention selection and passes the selected agent, ingress and claim here.
+$options['wp_coding_agents_inbound_event_adapter_config']['runtime-a2a']['runtimes']['a2a-helper'] = array(
+	'endpoint' => 'https://second.example/a2a',
+	'auth' => array( 'bearer_token' => 'remote-bearer' ),
+);
+add_filter( 'wp_coding_agents_inbound_event_adapter_config', static function( array $config ): array {
+	$config['runtime-chat']['agents']['remote-helper'] = 'a2a-helper';
+	return $config;
+} );
+$remote_sessions = array();
+$requests = array();
+add_filter( 'pre_http_request', static function( mixed $preempt, array $args, string $url ) use ( &$remote_sessions, &$requests ): array {
+	$request = json_decode( $args['body'], true );
+	$message = $request['params']['message'];
+	$requests[] = array( $request, $args['headers']['Authorization'], $url );
+	if ( isset( $message['parts'][1] ) ) {
+		$remote_sessions[ $message['contextId'] ] = $message['parts'][1]['data']['clientContext']['conversation_history'];
+	}
+	$context = $remote_sessions[ $message['contextId'] ] ?? array();
+	$text = isset( $context[1] ) ? 'I saw ' . $context[1]['agent_slug'] . ': ' . $context[1]['content'] : 'No prior context';
+	$parts = array( array( 'kind' => 'text', 'text' => $text ) );
+	$result = 1 === count( $requests )
+		? array( 'kind' => 'task', 'status' => array( 'state' => 'completed' ), 'artifacts' => array( array( 'parts' => $parts ) ) )
+		: array( 'kind' => 'message', 'role' => 'agent', 'parts' => $parts );
+	return array( 'response' => array( 'code' => 200 ), 'body' => wp_json_encode( array( 'jsonrpc' => '2.0', 'id' => $request['id'], 'result' => $result ) ) );
+}, 10, 3 );
+$context_id = 'ctx-with-history';
+$store->sessions[ $context_id ]['messages'] = $history;
+foreach ( array( 'What did the reviewer say?', 'Can you repeat it?' ) as $i => $prompt ) {
+	$run_id = 'run_remote_' . $i;
+	$claim_token = 'remote-run-claim-' . $i;
+	$store->sessions[ $context_id ]['messages'][] = array( 'role' => 'user', 'content' => $prompt, 'metadata' => array( '_agents_chat_ingress_id' => $run_id ) );
+	$input = array( 'agent' => 'remote-helper', 'message' => $prompt, 'session_id' => $context_id, 'run_id' => $run_id, '_agents_run_claim_token' => $claim_token, '_agents_routed_turn' => true );
+	WP_Agent_Chat_Run_Control::start_run( $run_id, $context_id, array( 'agent' => 'remote-helper', '_claim_token' => $claim_token ), null, array( 'type' => 'user', 'key' => '7' ), $store );
+	$remote_handler = apply_filters( 'wp_agent_chat_handler', null, $input );
+	$pending = is_callable( $remote_handler ) ? $remote_handler( $input ) : null;
+	WpCodingAgents_Inbound_Events::wake_runtime( 'a2a-helper', 'inbound_event' );
+	$reply = end( $store->sessions[ $context_id ]['messages'] );
+	$assert( 'A2A routed turn completes with an attributed reply that uses the earlier transcript', 'pending' === ( $pending['status'] ?? null ) && 'completed' === WP_Agent_Chat_Run_Control::$runs[ $run_id ]['status'] && 'remote-helper' === ( $reply['metadata']['agent_slug'] ?? null ) && 'I saw events-reviewer: Earlier answer' === $reply['content'] && 'acked' === end( $wpdb->rows )['status'] );
+	[ $request, $auth, $url ] = $requests[ $i ];
+	$wire_message = $request['params']['message'];
+	$assert( 'A2A receives the current prompt and context only on the first turn, with auth only in the header', 'message/send' === $request['method'] && $context_id === $wire_message['contextId'] && $prompt === $wire_message['parts'][0]['text'] && ( 0 === $i ? $expected_history === $remote_sessions[ $context_id ] : 1 === count( $wire_message['parts'] ) ) && 'Bearer remote-bearer' === $auth && 'https://second.example/a2a' === $url && ! str_contains( wp_json_encode( $request ), $claim_token ) && ! str_contains( end( $wpdb->rows )['envelope'], 'remote-bearer' ) );
+}
+$assert( 'A2A endpoint sees one conversation under the site contextId', array( $context_id ) === array_keys( $remote_sessions ) && $requests[0][0]['id'] !== $requests[1][0]['id'] );
 
 exit( $failures ? 1 : 0 );
 }

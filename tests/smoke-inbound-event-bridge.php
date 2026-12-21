@@ -19,7 +19,8 @@ function apply_filters( string $hook, mixed $value, mixed ...$args ): mixed { gl
 function wp_next_scheduled( string $hook, array $args = array() ): int|false { global $scheduled; foreach ( $scheduled as $event ) if ( $event['hook'] === $hook && $event['args'] === $args ) return $event['timestamp']; return false; }
 function wp_schedule_single_event( int $timestamp, string $hook, array $args = array(), bool $wp_error = false ): bool|WP_Error { global $scheduled, $schedule_calls, $schedule_row_counts, $schedule_fail, $wpdb; $schedule_calls[] = array( $hook, $args ); $schedule_row_counts[] = count( $wpdb->rows ); if ( $schedule_fail ) return new WP_Error( 'schedule_failed' ); $scheduled[] = compact( 'timestamp', 'hook', 'args' ); return true; }
 $http_calls = array(); $http_responses = array();
-function wp_remote_post( string $url, array $args ): array|WP_Error { global $http_calls, $http_responses; $http_calls[] = array( $url, $args ); foreach ( $http_responses as $prefix => $queue ) if ( str_starts_with( $url, $prefix ) ) return array_shift( $http_responses[ $prefix ] ) ?? array( 'code' => 200, 'body' => '{"ok":true}' ); return array( 'code' => 200, 'body' => '{"ok":true}' ); }
+function wp_parse_url( string $url, int $component ): mixed { return parse_url( $url, $component ); }
+function wp_remote_post( string $url, array $args ): array|WP_Error { global $http_calls, $http_responses; $http_calls[] = array( $url, $args ); $preempt = apply_filters( 'pre_http_request', false, $args, $url ); if ( false !== $preempt ) { return $preempt; } foreach ( $http_responses as $prefix => $queue ) if ( str_starts_with( $url, $prefix ) ) return array_shift( $http_responses[ $prefix ] ) ?? array( 'code' => 200, 'body' => '{"ok":true}' ); return array( 'code' => 200, 'body' => '{"ok":true}' ); }
 function wp_remote_retrieve_response_code( array $response ): int { return $response['code']; }
 function wp_remote_retrieve_body( array $response ): string { return $response['body']; }
 function spawn_cron( int $timestamp = 0 ): bool { global $spawn_calls; ++$spawn_calls; return true; }
@@ -180,6 +181,35 @@ $dispatch_cases = array(
 	'another connector is not claimed' => array( array( 'connector' => 'other-connector', 'recipient' => 'http-runtime', 'message' => 'hi' ), static fn( $r ) => 'unclaimed' === $r ),
 );
 foreach ( $dispatch_cases as $name => [ $input, $check ] ) { $assert( "Dispatch: $name", $check( $dispatch( $input ) ) ); }
+
+// Non-final A2A task messages are not replies; retry them on the same lease budget.
+$options['wp_coding_agents_inbound_event_adapter_config']['runtime-a2a']['runtimes']['a2a-long'] = array(
+	'endpoint' => 'https://remote.example/a2a',
+	'auth' => array( 'username' => 'remote-user', 'application_password' => 'app password' ),
+	'timeout' => 999,
+);
+$states = array( 'working', 'input-required' );
+add_filter( 'pre_http_request', static function( mixed $preempt, array $args, string $url ) use ( &$states ): mixed {
+	if ( 'https://remote.example/a2a' !== $url ) { return $preempt; }
+	$request = json_decode( $args['body'], true );
+	return array( 'code' => 200, 'body' => wp_json_encode( array(
+		'jsonrpc' => '2.0', 'id' => $request['id'], 'result' => array(
+			'kind' => 'task', 'status' => array( 'state' => array_shift( $states ), 'message' => array( 'parts' => array( array( 'kind' => 'text', 'text' => 'not a final answer' ) ) ) ),
+		),
+	) ) );
+}, 10, 3 );
+$http_calls = array();
+WpCodingAgents_Inbound_Events::submit( array_merge( $event, array(
+	'source' => 'agents-chat', 'external_id' => 'turn-long', 'type' => 'chat_message', 'runtime_id' => 'a2a-long',
+	'attributes' => array( 'run_id' => 'long', 'claim_token' => 'local-only' ),
+) ) );
+foreach ( array( 1, 2 ) as $attempt ) {
+	$key = array_key_last( $wpdb->rows );
+	$wpdb->rows[ $key ]['available_at'] = current_time( 'mysql', true );
+	WpCodingAgents_Runtime_Http::deliver( 'a2a-long' );
+	$assert( 'A2A non-final task releases its lease and backs off without posting a reply', 'queued' === $wpdb->rows[ $key ]['status'] && $attempt === $wpdb->rows[ $key ]['attempts'] && $wpdb->rows[ $key ]['available_at'] > current_time( 'mysql', true ) && false !== wp_next_scheduled( 'wp_coding_agents_runtime_wake', array( 'a2a-long', 'retry' ) ) && 'wp_coding_agents_inbound_event_queued' === end( $actions )[0] );
+}
+$assert( 'A2A retries keep the same turn ID, cap the timeout, and use application passwords only in the header', 2 === count( $http_calls ) && $http_calls[0][1]['body'] === $http_calls[1][1]['body'] && WpCodingAgents_Inbound_Events::lease_seconds() - 30 === $http_calls[0][1]['timeout'] && 'Basic ' . base64_encode( 'remote-user:apppassword' ) === $http_calls[0][1]['headers']['Authorization'] && ! str_contains( $wpdb->rows[ $key ]['envelope'], 'app password' ) && ! str_contains( $http_calls[0][1]['body'], 'local-only' ) );
 
 // The constant replaces the option per adapter (defined last so earlier cases stay constant-free).
 $options['wp_coding_agents_inbound_event_adapter_config'] = array( 'probe' => array( 'from' => 'option' ), 'probe-option' => array( 'from' => 'option' ) );

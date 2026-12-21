@@ -796,7 +796,26 @@ The runtime writes its reply with the claim-token-bound `agents/*` chat-run abil
 
 The optional signed Slack adapter is configured through the inbound adapter config filter or constant with a signing secret, runtime ID, and explicit `allowed_team_ids` plus `allowed_channel_ids` allowlists. Optional keys: `allowed_user_ids` limits who may drive the runtime, `bot_user_id` drops the `message` copy of a mention that Slack also sends as `app_mention`, and `bot_token` lets the site post replies.
 
-A runtime reached over HTTP is driven by the site itself. List it under the `runtime-http` entry (`array( 'runtime-http' => array( 'runtimes' => array( '<runtime-id>' => array( 'turn_url' => 'https://…', 'bearer_token' => '…' ) ) ) )`). Each wake claims that runtime's queued events, POSTs `{"message": …}` (with optional `conversation_history`) to `turn_url` with the bearer token, and posts the reply (`reply.text`) to the Slack thread with `chat.postMessage`; other sources receive it through the `wp_coding_agents_runtime_http_reply` action. 429, 5xx and transport failures retry with backoff up to five attempts, then the thread gets a short failure note. The turn timeout stays inside the claim lease so one event is never delivered twice.
+A runtime reached over HTTP is driven by the site itself. List it under the `runtime-http` entry (`array( 'runtime-http' => array( 'runtimes' => array( '<runtime-id>' => array( 'turn_url' => 'https://…', 'bearer_token' => '…' ) ) ) )`). Each wake claims that runtime's queued events and POSTs `{"message": …}` (with optional `conversation_history`) to `turn_url`. Replies are written to claimed chat runs, posted to Slack threads with `chat.postMessage`, or exposed to other integrations through `wp_coding_agents_runtime_http_reply`. Transport failures, HTTP 429 and 5xx back off for up to five attempts before posting a short failure note. The request timeout stays inside the claim lease.
+
+For a remote **A2A agent**, register a local agent slug (for example `remote-helper`) with Agents API and add `agent:remote-helper` to the conversation with `respond: mention`. Use a structured mention of `remote-helper` to select it. Configure the local slug and an HTTPS JSON-RPC endpoint from the remote Agent Card in the inbound adapter config:
+
+```php
+array(
+    'runtime-chat' => array( 'agents' => array( 'remote-helper' => 'remote-a2a' ) ),
+    'runtime-a2a'  => array( 'runtimes' => array(
+        'remote-a2a' => array(
+            'endpoint' => 'https://remote.example/a2a',
+            'auth'     => array( 'bearer_token' => getenv( 'REMOTE_AGENT_TOKEN' ) ),
+            'timeout'  => 240,
+        ),
+    ) ),
+)
+```
+
+For a WordPress endpoint, use `auth` with `username` and `application_password` instead if the remote site accepts WordPress application passwords. Keep these credentials in site config; they are sent only in the Authorization header. Use distinct runtime IDs for `runtime-http` and `runtime-a2a`.
+
+A2A sends `message/send` with the same site session ID as `contextId` on every turn. On the first turn it also sends attributed `conversation_history` in a data part under `clientContext`. The remote must consume that part as transcript context; WordPress peers running this bridge do so through Agents API's chat context registry. Only configure endpoints you trust to receive that transcript. A completed task's artifact text or final agent message is written through the local run claim and attributed to `remote-helper`. Non-final `submitted`, `working`, and `input-required` tasks use the same bounded retry policy; streaming, polling, and interactive continuations are not supported.
 
 ```bash
 bash tests/roadie-managed-env.sh
