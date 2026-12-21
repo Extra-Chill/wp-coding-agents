@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.4.0] - 2026-12-21
+
+### Added
+- ship the runtime bridge in the integration plugin
+
+### Changed
+- Update homeboy to 0.561.5
+  - publish cumulative changes after remediation
+  - expire passed runs and their artifacts after seven days
+
 ## [5.3.4] - 2026-12-21
 
 ### Changed
