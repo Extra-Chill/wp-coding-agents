@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.1.12] - 2026-12-21
+
+### Changed
+- Update @extrachill/roadie to 0.108.0
+  - coordinate Discord bot turns and add a policy provider
+
 ## [5.1.11] - 2026-12-21
 
 ### Changed
