@@ -23,7 +23,12 @@ printf '<?php\n' >"$MU"
 DRY_RUN=true inbound_event_bridge_retire >/dev/null
 test -f "$MU"
 test "$(ls -A "$TMP/wp-content/mu-plugins")" = "wp-coding-agents-inbound-events.php"
-# A real run removes the leftover mu-plugin and writes nothing else.
+# An installed plugin without the bridge keeps the mu-plugin.
+inbound_event_bridge_retire
+test -f "$MU"
+mkdir -p "$TMP/wp-content/plugins/wp-coding-agents-integration/src"
+touch "$TMP/wp-content/plugins/wp-coding-agents-integration/src/RuntimeBridge.php"
+# Once the plugin carries the bridge, a real run removes the leftover mu-plugin and writes nothing else.
 inbound_event_bridge_retire
 test ! -e "$MU"
 test -z "$(ls -A "$TMP/wp-content/mu-plugins")"

@@ -8,6 +8,8 @@ inbound_event_bridge_retire() {
   [ -n "${SITE_PATH:-}" ] || return 0
   file="$SITE_PATH/wp-content/mu-plugins/wp-coding-agents-inbound-events.php"
   [ -f "$file" ] || return 0
+  # Keep the mu-plugin until the installed plugin carries the bridge.
+  [ -f "$SITE_PATH/wp-content/plugins/wp-coding-agents-integration/src/RuntimeBridge.php" ] || return 0
   if [ "${DRY_RUN:-false}" = true ]; then
     echo -e "${BLUE:-}[dry-run]${NC:-} Would remove retired inbound event bridge mu-plugin at $file"
     return 0
