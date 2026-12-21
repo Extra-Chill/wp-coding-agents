@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.2.0] - 2026-12-21
+
+### Added
+- let remote runtimes register agents and claim turns over REST
+
 ## [5.1.14] - 2026-12-21
 
 ### Fixed
