@@ -40,11 +40,18 @@ def claim_error(value, runtime_id):
     if not has_lease(value) or set(value) - {"attempts"} != {"id", "lease_token", "event"}:
         return "invalid claim envelope"
     event = value["event"]
-    if not isinstance(event, dict) or set(event) - {"attachments"} != REQUIRED or not all(isinstance(event[key], str) and event[key] and len(event[key]) <= 65535 for key in REQUIRED - {"attributes"}):
+    if not isinstance(event, dict) or set(event) - {"attachments", "conversation_history"} != REQUIRED or not all(isinstance(event[key], str) and event[key] and len(event[key]) <= 65535 for key in REQUIRED - {"attributes"}):
         return "invalid event fields"
     attachments = event.get("attachments", [])
     if not isinstance(attachments, list) or len(attachments) > 8 or not all(isinstance(entry, dict) and entry for entry in attachments):
         return "invalid event attachments"
+    if "conversation_history" in event:
+        history = event["conversation_history"]
+        if (event["source"] != "agents-chat" or event["type"] != "chat_message" or not isinstance(history, list)
+                or not all(isinstance(entry, dict) and {"role", "content"} <= set(entry) <= {"role", "content", "agent_slug"}
+                           and entry["role"] in ("user", "assistant") and isinstance(entry["content"], str)
+                           and ("agent_slug" not in entry or isinstance(entry["agent_slug"], str)) for entry in history)):
+            return "invalid conversation history"
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", event["source"]) or len(event["external_id"]) > 191:
         return "invalid event identifiers"
     if event["runtime_id"] != runtime_id:

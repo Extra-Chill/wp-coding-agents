@@ -108,6 +108,7 @@ with tempfile.TemporaryDirectory() as temp:
     # signed with the WordPress-surface secret.
     env_wp = env | {"WP_CODING_AGENTS_INBOUND_WORDPRESS_ENABLED": "1", "WP_CODING_AGENTS_INBOUND_WORDPRESS_ENDPOINT": f"http://127.0.0.1:{server.server_port}/wordpress/events", "WP_CODING_AGENTS_INBOUND_WORDPRESS_SIGNING_SECRET_ENV": "TEST_WP_SECRET", "TEST_WP_SECRET": WP_SECRET}
     queued_claim = wp_claim("run_1", attachments=[{"type": "image", "url": "https://example.com/a.png"}])
+    queued_claim["event"]["conversation_history"] = [{"role": "assistant", "content": "Earlier reply", "agent_slug": "reviewer"}]
     queued_claim["attempts"] = 17
     state.write_text(json.dumps({"status": "claimed", "claim": queued_claim}))
     result = subprocess.run([str(connector), "--once"], env=env_wp, capture_output=True, text=True)
