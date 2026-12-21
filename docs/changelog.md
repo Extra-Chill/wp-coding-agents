@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.3.4] - 2026-12-21
+
+### Changed
+- Update homeboy to 0.561.4
+  - page Cook list, resolve Cook IDs across placements, always print the ID on --detach
+  - typed newer-store error, schema-aware upgrade guard, and runner doctor schema check
+
 ## [5.3.3] - 2026-12-21
 
 ### Changed
