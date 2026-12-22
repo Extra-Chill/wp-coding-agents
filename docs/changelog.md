@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.4.4] - 2026-12-22
+
+### Fixed
+- parse under the bash that ships with macOS
+
 ## [5.4.3] - 2026-12-22
 
 ### Fixed
