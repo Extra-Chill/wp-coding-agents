@@ -104,12 +104,10 @@ request with `lookupTimeoutMs`.
 
 The write goes through the context's `transport` instead when the event has no
 usable URL (an older plugin sends none), or when the request certainly did not
-run: connection refused, unknown host, or a 404 saying the route does not
-exist. Any other failure is an error and is not tried over the transport,
-because the site may already have applied the write. This includes a
-certificate Node does not trust (for a local certificate authority, set
-`NODE_EXTRA_CA_CERTS` in Roadie's environment) and a site that blocks REST
-requests without a login, which must allow this route.
+run: no connection (which includes a certificate Node does not trust), a 404
+saying the route does not exist, or a site that blocks REST requests without a
+login. Any other failure is an error and is not tried over the transport,
+because the site may already have applied the write.
 
 A turn whose final reply could not be saved ends as `failed`.
 

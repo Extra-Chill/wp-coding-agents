@@ -162,8 +162,9 @@ function usableWriteUrl(value) {
 
 /**
  * Post one write to the site. Resolves with the ability's result or refusal,
- * or with null when the write certainly did not run: no connection, no such
- * host, or no such route. Any other failure rejects, because the site may have
+ * or with null when the write certainly did not run: no connection (including
+ * an untrusted certificate), or a site that has no such route or refused the
+ * request before it. Any other failure rejects, because the site may have
  * applied the write. node:http follows no redirects, and `agent: false` avoids
  * reusing a connection the site is about to close.
  */
@@ -171,23 +172,28 @@ async function postAbility(url, ability, input, timeout) {
   const signal = AbortSignal.timeout(timeout)
   let status
   let text = ''
+  let connected = false
   try {
     const response = await new Promise((resolve, reject) => {
       const body = Buffer.from(JSON.stringify({ ability, input }))
       const headers = { 'content-type': 'application/json', accept: 'application/json', 'content-length': body.length }
-      const client = url.protocol === 'https:' ? https : http
-      client.request(url, { method: 'POST', agent: false, signal, headers }, resolve).on('error', reject).end(body)
+      const [client, ready] = url.protocol === 'https:' ? [https, 'secureConnect'] : [http, 'connect']
+      client.request(url, { method: 'POST', agent: false, signal, headers }, resolve)
+        .on('socket', (socket) => socket.once(ready, () => { connected = true }))
+        .on('error', reject)
+        .end(body)
     })
     status = response.statusCode
     response.setEncoding('utf8')
     for await (const chunk of response) text += chunk
   } catch (error) {
-    if (error.code === 'ECONNREFUSED' || error.syscall === 'getaddrinfo') return null
+    if (!connected) return null
     throw new Error(`${WRITE_FAILED}: ${signal.aborted ? `timed out after ${timeout}ms` : (error.code ?? error.message)}`, { cause: error })
   }
   let result = null
   try { result = parseResolverStdout(text) } catch {}
-  if (status === 404 && result?.code === 'rest_no_route') return null
+  // The route's own refusals carry `error`; a bare 401 or 403 came from in front of it.
+  if (!result?.error && (status === 401 || status === 403 || (status === 404 && result?.code === 'rest_no_route'))) return null
   if (result?.error?.code || (result && status >= 200 && status < 300)) return result
   throw new Error(`${WRITE_FAILED}: HTTP ${status}${typeof result?.code === 'string' ? ` (${result.code})` : ' without a JSON result'}`)
 }

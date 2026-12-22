@@ -479,15 +479,18 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve))
   const refusedUrl = `http://127.0.0.1:${closed.address().port}/`
   await new Promise((resolve) => closed.close(resolve))
-  respond = answer(404, { code: 'rest_no_route', message: 'No route was found.', data: { status: 404 } })
-  for (const [name, url, requests] of [
+  const missingRoute = answer(404, { code: 'rest_no_route', message: 'No route was found.', data: { status: 404 } })
+  for (const [name, url, requests, handler = missingRoute] of [
     ['connection refused', refusedUrl, 0],
     // A label over 63 characters never resolves, with or without a network.
     ['unknown host', `https://${'x'.repeat(64)}.invalid/`, 0],
+    ['failed TLS handshake', writeUrl.replace('http:', 'https:'), 0],
     ['missing route', writeUrl, 1],
+    ['REST closed to visitors', writeUrl, 1, answer(401, { code: 'rest_not_logged_in' })],
     ['plain http to another host', 'http://192.0.2.1/', 0],
   ]) {
     stage = `HTTP write fallback: ${name}`
+    respond = handler
     assert.deepEqual(await paths(() => writer.status({ ...run, writeUrl: url }, 'running')), { error: null, http: requests, transport: 1 }, name)
   }
 
