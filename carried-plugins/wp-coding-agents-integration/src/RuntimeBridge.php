@@ -21,6 +21,8 @@
  */
 
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
+use AgentsAPI\AI\WP_Agent_Message;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Events;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Principal_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
@@ -472,7 +474,10 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			$history = self::ensure_conversation_mapping( $session_id, $runtime_id, $new_session, $input, $created );
 			if ( is_wp_error( $history ) ) { return $history; }
 			$event['conversation_history'] = $history;
-			$queued = WpCodingAgents_Inbound_Events::submit( $event );
+			// Save before queueing, so the runtime's reply always follows the message.
+			// Routed chat already saved it.
+			$saved = empty( $input['_agents_routed_turn'] ) ? self::save_person_message( $input, $session_id, 'wca-turn-' . $run_id, $message, $actor, $run_id ) : true;
+			$queued = is_wp_error( $saved ) ? $saved : WpCodingAgents_Inbound_Events::submit( $event );
 			if ( is_wp_error( $queued ) ) {
 				// A failed enqueue must not consume the runtime's one-time context.
 				if ( $created ) {
@@ -489,6 +494,22 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				'status' => 'pending',
 				'metadata' => array( 'wp_coding_agents' => array( 'pending' => true, 'runtime_id' => $runtime_id, 'event_id' => $queued['id'], 'duplicate' => ! $queued['new'] ) ),
 			);
+		}
+
+		/**
+		 * Save what the person wrote, attributed to them. The store skips an ID it already has, so a retry adds nothing.
+		 *
+		 * @return true|WP_Error
+		 */
+		private static function save_person_message( array $input, string $session_id, string $id, string $text, int $user_id, string $run_id ) {
+			$context = WP_Agent_Chat_Run_Control::context_from_input( $input );
+			if ( is_wp_error( $context ) ) { return $context; }
+			$store = $context['conversation_store'];
+			$message = array( 'id' => $id ) + WP_Agent_Message::with_turn_author( WP_Agent_Message::text( 'user', $text ), '', $user_id );
+			if ( ! $store instanceof WP_Agent_Conversation_Store || ! WP_Agent_Conversation_Events::append( $store, $session_id, array( $message ), array( 'run_id' => $run_id ) ) ) {
+				return new WP_Error( 'wp_coding_agents_runtime_chat_message_not_saved', 'The conversation store did not save the message.' );
+			}
+			return true;
 		}
 
 		/** Write to the same claim-bound run abilities used by queue consumers. */
@@ -585,6 +606,9 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			// The canonical queue's resolved run, not the request agent, owns the wake.
 			$mapping = self::control_mapping( array( 'run_id' => $run_id ) + $input );
 			if ( null === $mapping ) { return $queued; }
+			$answer = self::text( $input['message'] ?? null );
+			// The answer is already queued, so a failed save must not stop it reaching the runtime.
+			if ( null !== $answer ) { self::save_person_message( $input, $session_id, 'wca-input-' . $queued_id, $answer, $actor, $run_id ); }
 			$event = WpCodingAgents_Inbound_Events::submit( array(
 				'source' => self::SOURCE,
 				'external_id' => 'input-' . $queued_id,
