@@ -4,10 +4,11 @@
 // the session runtime says lands in the WP run through the canonical
 // claim-token-bound write abilities (Automattic/agents-api#585):
 //
-//   agents/append-chat-run-messages   sendPart / sendMessage / sendNotice,
+//   agents/append-chat-run-messages   sendPart / sendMessage,
 //                                     input_required and approval_required
 //   agents/update-chat-run-message    editMessageText (streamed text edits)
-//   agents/append-chat-run-events     setPendingMarker, rename, lifecycle
+//   agents/append-chat-run-events     sendNotice, setPendingMarker, rename,
+//                                     lifecycle
 //   agents/set-chat-run-status        run status follows session state; the
 //                                     response carries `cancelled`, so every
 //                                     heartbeat doubles as abort observation
@@ -181,6 +182,7 @@ const asError = (error) => (error instanceof Error ? error : new Error(String(er
 // (agents-api#586); these are the terminal members. `input_required` is a
 // message *type*, never a run status: a run waiting on an answer stays
 // `running` until the same run completes (#778).
+const NOTICE_ID = 'notice-'
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled'])
 
 export function createWordPressChatThread({ contextKey, conversationId, writer }) {
@@ -212,6 +214,10 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
     const [id] = await writer.append(requireRun(), [message])
     history.push({ id, author: 'wordpress-runtime', fromBot: true, text })
     return { id }
+  }
+
+  const writeNotice = async (id, content) => {
+    try { await writer.events(requireRun(), [{ type: 'notice', message: content, metadata: { notice_id: id } }]) } catch (error) { return asError(error) }
   }
 
   const interactions = {
@@ -292,8 +298,11 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
     botUserId: 'wordpress-runtime',
     async footerMentionUserId() { return undefined },
     setReplyAnchor() {},
+    // Routine status, such as context use: a run event, not part of the conversation.
     async sendNotice(content) {
-      try { return await appendOne(envelope('notice', content), content) } catch (error) { return asError(error) }
+      const id = `${NOTICE_ID}${crypto.randomUUID()}`
+      const error = await writeNotice(id, content)
+      return error ?? { id }
     },
     async sendMessage(content) { return appendOne(envelope('text', content), content) },
     async sendPart(content) { return appendOne(envelope('text', content), content) },
@@ -303,6 +312,7 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
     },
     async readRecentMessages(limit) { return history.slice(-Math.max(1, limit)) },
     async editMessageText(messageId, content) {
+      if (messageId.startsWith(NOTICE_ID)) return writeNotice(messageId, content)
       try {
         await writer.update(requireRun(), messageId, envelope('text', content))
         const found = history.find((message) => message.id === messageId)
