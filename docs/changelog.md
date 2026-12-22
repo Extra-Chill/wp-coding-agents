@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.4.17] - 2026-12-22
+
+### Changed
+- Update @extrachill/roadie to 0.109.1
+  - send only what the turn adds in the system reminder
+
 ## [5.4.16] - 2026-12-22
 
 ### Fixed
