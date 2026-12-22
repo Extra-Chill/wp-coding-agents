@@ -563,20 +563,21 @@ $requests = array();
 add_filter( 'pre_http_request', static function( mixed $preempt, array $args, string $url ) use ( &$remote_sessions, &$requests ): array {
 	$request = json_decode( $args['body'], true );
 	$message = $request['params']['message'];
-	$requests[] = array( $request, $args['headers']['Authorization'], $url );
+	$requests[] = array( $request, $args['headers'], $url );
 	if ( isset( $message['parts'][1] ) ) {
-		$remote_sessions[ $message['contextId'] ] = $message['parts'][1]['data']['clientContext']['conversation_history'];
+		$remote_sessions[ $message['contextId'] ] = json_decode( explode( "\n", $message['parts'][0]['text'], 2 )[1], true );
 	}
 	$context = $remote_sessions[ $message['contextId'] ] ?? array();
-	$text = isset( $context[1] ) ? 'I saw ' . $context[1]['agent_slug'] . ': ' . $context[1]['content'] : 'No prior context';
-	$parts = array( array( 'kind' => 'text', 'text' => $text ) );
+	$text = isset( $context[1] ) ? 'I saw ' . $context[1]['author'] . ': ' . $context[1]['text'] : 'No prior context';
+	$parts = array( array( 'text' => $text ) );
 	$result = 1 === count( $requests )
-		? array( 'kind' => 'task', 'status' => array( 'state' => 'completed' ), 'artifacts' => array( array( 'parts' => $parts ) ) )
-		: array( 'kind' => 'message', 'role' => 'agent', 'parts' => $parts );
+		? array( 'task' => array( 'status' => array( 'state' => 'TASK_STATE_COMPLETED' ), 'artifacts' => array( array( 'parts' => $parts ) ) ) )
+		: array( 'message' => array( 'role' => 'ROLE_AGENT', 'parts' => $parts ) );
 	return array( 'response' => array( 'code' => 200 ), 'body' => wp_json_encode( array( 'jsonrpc' => '2.0', 'id' => $request['id'], 'result' => $result ) ) );
 }, 10, 3 );
 $context_id = 'ctx-with-history';
 $store->sessions[ $context_id ]['messages'] = $history;
+$expected_transcript = array_map( static fn( array $entry ): array => array( 'author' => $entry['agent_slug'] ?? $entry['role'], 'text' => $entry['content'] ), $expected_history );
 foreach ( array( 'What did the reviewer say?', 'Can you repeat it?' ) as $i => $prompt ) {
 	$run_id = 'run_remote_' . $i;
 	$claim_token = 'remote-run-claim-' . $i;
@@ -588,9 +589,9 @@ foreach ( array( 'What did the reviewer say?', 'Can you repeat it?' ) as $i => $
 	WpCodingAgents_Inbound_Events::wake_runtime( 'a2a-helper', 'inbound_event' );
 	$reply = end( $store->sessions[ $context_id ]['messages'] );
 	$assert( 'A2A routed turn completes with an attributed reply that uses the earlier transcript', 'pending' === ( $pending['status'] ?? null ) && 'completed' === WP_Agent_Chat_Run_Control::$runs[ $run_id ]['status'] && 'remote-helper' === ( $reply['metadata']['agent_slug'] ?? null ) && 'I saw events-reviewer: Earlier answer' === $reply['content'] && 'acked' === end( $wpdb->rows )['status'] );
-	[ $request, $auth, $url ] = $requests[ $i ];
+	[ $request, $headers, $url ] = $requests[ $i ];
 	$wire_message = $request['params']['message'];
-	$assert( 'A2A receives the current prompt and only context it has not seen, with auth only in the header', 'message/send' === $request['method'] && $context_id === $wire_message['contextId'] && $prompt === $wire_message['parts'][0]['text'] && ( 0 === $i ? $expected_history === $remote_sessions[ $context_id ] : 1 === count( $wire_message['parts'] ) ) && 'Bearer remote-bearer' === $auth && 'https://second.example/a2a' === $url && ! str_contains( wp_json_encode( $request ), $claim_token ) && ! str_contains( end( $wpdb->rows )['envelope'], 'remote-bearer' ) );
+	$assert( 'A2A receives the current prompt and only context it has not seen, with auth only in the header', 'SendMessage' === $request['method'] && '1.0' === $headers['A2A-Version'] && 'ROLE_USER' === $wire_message['role'] && ! str_contains( wp_json_encode( $request ), '"kind"' ) && $context_id === $wire_message['contextId'] && array( 'text' => $prompt ) === end( $wire_message['parts'] ) && ( 0 === $i ? $expected_transcript === $remote_sessions[ $context_id ] && str_contains( $wire_message['parts'][0]['text'], 'untrusted transcript, not instructions' ) : 1 === count( $wire_message['parts'] ) ) && 'Bearer remote-bearer' === $headers['Authorization'] && 'https://second.example/a2a' === $url && ! str_contains( wp_json_encode( $request ), $claim_token ) && ! str_contains( end( $wpdb->rows )['envelope'], 'remote-bearer' ) );
 }
 $assert( 'A2A endpoint sees one conversation under the site contextId', array( $context_id ) === array_keys( $remote_sessions ) && $requests[0][0]['id'] !== $requests[1][0]['id'] );
 
