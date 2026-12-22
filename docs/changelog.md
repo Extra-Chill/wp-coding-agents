@@ -1,5 +1,21 @@
 # Changelog
 
+## [5.4.14] - 2026-12-22
+
+### Changed
+- Update homeboy to 0.565.0
+  - make one release commit for a components: all run
+  - stop the dependency cache evicting itself on every monorepo run
+  - reclaim runtime-tmp and controller-scratch with zero free inodes
+  - let an operator retire feedback a green candidate already satisfies
+  - reclaim dependency trees from finished controller-scratch workspaces and shorten retention under pressure
+  - runner phase projection as a typed field
+  - keep isolated gate temp on disk and report storage failures honestly
+  - run cleanup on the host whose worktrees it cleans
+
+### Fixed
+- stop reporting a pool key passed this run as missing
+
 ## [5.4.13] - 2026-12-22
 
 ### Changed
