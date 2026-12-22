@@ -365,7 +365,7 @@ $wca_register_agents_md = static function () use ( &$wca_agents_md_registered ) 
     $wca_agents_md_registered = true;
 };
 
-// Run after Data Machine's deferred defaults. If it registered them directly
+// Run after the deferred Data Machine defaults. If it registered them directly
 // (or the API action fired before the registry was available), retry on init.
 add_action( 'agents_api_loaded', $wca_register_agents_md, 20 );
 add_action( 'init', static function () use ( $wca_register_agents_md, &$wca_agents_md_registered ) {
