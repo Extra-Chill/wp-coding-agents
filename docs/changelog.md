@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.5.3] - 2026-12-22
+
+### Changed
+- Internal improvements
+- Update intelligence to 1.3.0
+  - show which person and bot made each change
+
 ## [5.5.2] - 2026-12-22
 
 ### Changed
