@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.4.15] - 2026-12-22
+
+### Changed
+- Internal improvements
+- Update @extrachill/roadie to 0.109.0
+  - limit the tools a turn may run
+
 ## [5.4.14] - 2026-12-22
 
 ### Changed
