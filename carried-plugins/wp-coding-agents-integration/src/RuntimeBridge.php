@@ -416,7 +416,9 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
  * WP session_id; the runtime claims it with the existing claim/ack contract.
  * A session-less turn creates an owned session in the agents-api store and
  * durably binds it to a runtime ID. A runtime joining an owned session
- * gets its own binding and earlier transcript context on its first turn. Cancellation
+ * gets its own binding and earlier transcript context on its first turn. A turn
+ * routed by Agents API is built from the saved conversation every time: the
+ * message being answered plus what was said since the agent last spoke. Cancellation
  * flows through the same queue via `wp_agent_chat_run_cancel_handler`.
  *
  * Answers to a waiting run (#778): `agents/queue-chat-message` stores the
@@ -459,14 +461,24 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			if ( is_wp_error( $actor ) ) { return $actor; }
 			$run_id = self::text( $input['run_id'] ?? null );
 			$message = self::text( $input['message'] ?? null );
-			if ( null === $run_id || strlen( $run_id ) > 180 || null === $message ) { return new WP_Error( 'wp_coding_agents_runtime_chat_invalid_turn', 'Runtime-backed chat requires a bounded run_id and a message.', array( 'status' => 400 ) ); }
 			$session_id = self::text( $input['session_id'] ?? null );
 			$new_session = null === $session_id;
+			// Agents API sends `message` only to the first responder; later routed turns read it from the session.
+			$routed = ! $new_session && ! empty( $input['_agents_routed_turn'] );
+			$invalid_turn = new WP_Error( 'wp_coding_agents_runtime_chat_invalid_turn', 'Runtime-backed chat requires a bounded run_id and a message.', array( 'status' => 400 ) );
+			if ( null === $run_id || strlen( $run_id ) > 180 || ( null === $message && ! $routed ) ) { return $invalid_turn; }
 			if ( $new_session ) {
 				$session_id = self::create_canonical_session( $input, $agent );
 				if ( is_wp_error( $session_id ) ) { return $session_id; }
 			} elseif ( strlen( $session_id ) > 191 ) {
 				return new WP_Error( 'wp_coding_agents_runtime_chat_invalid_turn', 'Runtime-backed chat requires a bounded session_id.', array( 'status' => 400 ) );
+			}
+			$turn = null;
+			if ( $routed ) {
+				$turn = self::saved_turn( $session_id, $agent, $input );
+				if ( is_wp_error( $turn ) ) { return $turn; }
+				$message = $turn['message'];
+				if ( null === $message ) { return $invalid_turn; }
 			}
 			$attachments = array();
 			foreach ( is_array( $input['attachments'] ?? null ) ? $input['attachments'] : array() as $attachment ) {
@@ -495,7 +507,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			) );
 			if ( is_wp_error( $event ) ) { return $event; }
 			$created = false;
-			$history = self::ensure_conversation_mapping( $session_id, $runtime_id, $new_session, $input, $created );
+			$history = self::ensure_conversation_mapping( $session_id, $runtime_id, $agent, $new_session, $input, $turn, $created );
 			if ( is_wp_error( $history ) ) { return $history; }
 			$event['conversation_history'] = $history;
 			// Save before queueing, so the runtime's reply always follows the message.
@@ -503,7 +515,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			$saved = empty( $input['_agents_routed_turn'] ) ? self::save_person_message( $input, $session_id, 'wca-turn-' . $run_id, $message, $actor, $run_id ) : true;
 			$queued = is_wp_error( $saved ) ? $saved : WpCodingAgents_Inbound_Events::submit( $event );
 			if ( is_wp_error( $queued ) ) {
-				// A failed enqueue must not consume the runtime's one-time context.
+				// A failed enqueue must not consume the context a runtime gets for joining.
 				if ( $created ) {
 					global $wpdb;
 					$wpdb->delete( WpCodingAgents_Inbound_Events::conversations_table(), array( 'session_id' => $session_id, 'runtime_id' => $runtime_id ) );
@@ -704,59 +716,94 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 		}
 
 		/**
-		 * Join on the first turn for this runtime and return its initial context.
+		 * Join on the first turn for this runtime and return the turn's context:
+		 * a routed turn's own history, otherwise the earlier transcript on the first turn only.
 		 * Agents API claims the run and verifies canonical session ownership before dispatch.
 		 *
+		 * @param array{message:?string,history:list<array<string,mixed>>}|null $turn Routed turn already read from the session.
 		 * @return list<array<string,mixed>>|WP_Error
 		 */
-		private static function ensure_conversation_mapping( string $session_id, string $runtime_id, bool $new_session, array $input, bool &$first_binding ) {
+		private static function ensure_conversation_mapping( string $session_id, string $runtime_id, string $agent, bool $new_session, array $input, ?array $turn, bool &$first_binding ) {
 			global $wpdb;
-			$unmapped = new WP_Error( 'wp_coding_agents_runtime_chat_unmapped', 'No durable runtime conversation mapping exists for this session.', array( 'status' => 409 ) );
+			$unmapped = self::unmapped();
 			if ( ! in_array( $runtime_id, self::configured_runtime_ids(), true ) ) { return $unmapped; }
-			if ( null !== self::conversation_mapping( $session_id, $runtime_id ) ) { return array(); }
-			$history = array();
+			$continuing_history = $turn['history'] ?? array();
+			if ( null !== self::conversation_mapping( $session_id, $runtime_id ) ) { return $continuing_history; }
 			if ( ! $new_session ) {
-				if ( ! class_exists( WP_Agent_Chat_Run_Control::class ) ) { return $unmapped; }
-				$context = WP_Agent_Chat_Run_Control::context_from_input( $input );
-				if ( is_wp_error( $context ) ) { return $context; }
-				$store = $context['conversation_store'];
-				$session = $store instanceof WP_Agent_Conversation_Store ? $store->get_session( $session_id ) : null;
-				if ( ! is_array( $session['messages'] ?? null ) ) { return $unmapped; }
-				$history = self::conversation_history( $session['messages'], $input );
+				$turn ??= self::saved_turn( $session_id, $agent, $input );
+				if ( is_wp_error( $turn ) ) { return $turn; }
 			}
 			$now = current_time( 'mysql', true );
 			$created = $wpdb->query( $wpdb->prepare( 'INSERT IGNORE INTO ' . WpCodingAgents_Inbound_Events::conversations_table() . ' (session_id, runtime_id, created_at, updated_at) VALUES (%s, %s, %s, %s)', $session_id, $runtime_id, $now, $now ) );
 			if ( false === $created ) { return new WP_Error( 'wp_coding_agents_runtime_chat_mapping_failed', 'Could not persist the runtime conversation mapping.' ); }
 			if ( null === self::conversation_mapping( $session_id, $runtime_id ) ) { return $unmapped; }
 			$first_binding = 1 === $created;
-			return $first_binding ? $history : array();
+			return $first_binding ? $turn['history'] ?? array() : $continuing_history;
 		}
 
-		/** @return list<array<string,mixed>> */
-		private static function conversation_history( array $messages, array $input ): array {
+		private static function unmapped(): WP_Error {
+			return new WP_Error( 'wp_coding_agents_runtime_chat_unmapped', 'No durable runtime conversation mapping exists for this session.', array( 'status' => 409 ) );
+		}
+
+		/**
+		 * Read the session once, through the context Agents API resolved, and return the message to answer with its history.
+		 *
+		 * A routed turn answers the input's message or, without one, the newest text from a person,
+		 * or from another agent when that agent's reply triggered the turn. Its history is the text
+		 * since this agent last spoke, without the message being answered. Any other turn gets the
+		 * input's message and the whole transcript.
+		 *
+		 * @return array{message:?string,history:list<array<string,mixed>>}|WP_Error
+		 */
+		private static function saved_turn( string $session_id, string $agent, array $input ) {
+			if ( ! class_exists( WP_Agent_Chat_Run_Control::class ) ) { return self::unmapped(); }
+			$context = WP_Agent_Chat_Run_Control::context_from_input( $input );
+			if ( is_wp_error( $context ) ) { return $context; }
+			$store = $context['conversation_store'];
+			$session = $store instanceof WP_Agent_Conversation_Store ? $store->get_session( $session_id ) : null;
+			if ( ! is_array( $session['messages'] ?? null ) ) { return self::unmapped(); }
+
+			$routed = ! empty( $input['_agents_routed_turn'] );
+			$given = self::text( $input['message'] ?? null );
+			$message = $given;
+			$find_answered = $routed;
+			$own_seen = false;
 			$history = array();
-			$check_ingress = ! empty( $input['_agents_routed_turn'] );
-			foreach ( array_reverse( $messages ) as $message ) {
-				$role = $message['role'] ?? null;
-				$content = $message['content'] ?? null;
-				if ( ! in_array( $role, array( 'user', 'assistant' ), true ) || 'text' !== ( $message['type'] ?? 'text' ) ) { continue; }
-				if ( is_array( $content ) ) {
-					$text_parts = array();
-					foreach ( $content as $part ) {
-						if ( 'text' === ( $part['type'] ?? null ) && is_string( $part['text'] ?? null ) ) { $text_parts[] = $part['text']; }
-					}
-					$content = implode( "\n", $text_parts );
+			foreach ( array_reverse( $session['messages'] ) as $entry ) {
+				$slug = self::text( $entry['metadata']['agent_slug'] ?? null );
+				if ( $routed && $agent === $slug ) { $own_seen = true; }
+				if ( $own_seen && ! ( $find_answered && null === $given ) ) { break; }
+				$role = $entry['role'] ?? null;
+				$content = self::message_text( $entry );
+				if ( null === $content ) { continue; }
+				if ( $find_answered && null !== $given && 'user' === $role ) {
+					// Routed chat appends ingress before dispatch. Skip the latest
+					// matching ingress, but retain earlier replies in the same chain.
+					$find_answered = false;
+					if ( isset( $entry['metadata']['_agents_chat_ingress_id'] ) && self::text( $content ) === $given ) { continue; }
+				} elseif ( $find_answered && null === $given && null !== self::text( $content )
+					&& ( empty( $input['_agents_reply_to_agent'] ) ? 'user' === $role && null === $slug : null !== $slug && $agent !== $slug ) ) {
+					$find_answered = false;
+					$message = self::text( $content );
+					continue;
 				}
-				if ( ! is_string( $content ) ) { continue; }
-				// Routed chat appends ingress before dispatch. Skip the latest
-				// matching ingress, but retain earlier replies in the same chain.
-				if ( $check_ingress && 'user' === $role ) {
-					$check_ingress = false;
-					if ( isset( $message['metadata']['_agents_chat_ingress_id'] ) && self::text( $content ) === self::text( $input['message'] ?? null ) ) { continue; }
-				}
-				$history[] = array( 'role' => $role, 'content' => $content, 'agent_slug' => $message['metadata']['agent_slug'] ?? null );
+				if ( ! $own_seen ) { $history[] = array( 'role' => $role, 'content' => $content, 'agent_slug' => $slug ); }
 			}
-			return array_reverse( $history );
+			return array( 'message' => $message, 'history' => array_reverse( $history ) );
+		}
+
+		/** The text of a user or assistant message, or null for any other entry. */
+		private static function message_text( array $message ): ?string {
+			$content = $message['content'] ?? null;
+			if ( ! in_array( $message['role'] ?? null, array( 'user', 'assistant' ), true ) || 'text' !== ( $message['type'] ?? 'text' ) ) { return null; }
+			if ( is_array( $content ) ) {
+				$text_parts = array();
+				foreach ( $content as $part ) {
+					if ( 'text' === ( $part['type'] ?? null ) && is_string( $part['text'] ?? null ) ) { $text_parts[] = $part['text']; }
+				}
+				$content = implode( "\n", $text_parts );
+			}
+			return is_string( $content ) ? $content : null;
 		}
 
 		/**

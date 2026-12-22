@@ -353,7 +353,7 @@ $prepared_turns = array(
 	'first turn maps a pre-created empty session' => array( 'ctx-client-chosen', array(), 'site-agent', 'runtime-chat-1', true, false ),
 	'first turn maps an existing non-empty session' => array( 'ctx-with-history', $stored_history, 'site-agent', 'runtime-chat-1', true, true ),
 	'a second runtime maps the same session independently' => array( 'ctx-with-history', $stored_history, 'second-agent', 'runtime-chat-2', true, true ),
-	'a continuing turn reuses its mapping and does not resend history' => array( 'ctx-with-history', $stored_history, 'site-agent', 'runtime-chat-1', false, false ),
+	'a continuing turn that is not routed reuses its mapping and does not resend history' => array( 'ctx-with-history', $stored_history, 'site-agent', 'runtime-chat-1', false, false ),
 );
 $i = 0;
 foreach ( $prepared_turns as $label => [ $context_id, $messages, $agent, $runtime_id, $create, $carries_history ] ) {
@@ -367,7 +367,7 @@ foreach ( $prepared_turns as $label => [ $context_id, $messages, $agent, $runtim
 	$event_count = count( $wpdb->rows );
 	$map_count = count( $wpdb->maps );
 	$run_id = 'run_prepared_' . ++$i;
-	$input = array_merge( $turn, array( 'agent' => $agent, 'session_id' => $context_id, 'run_id' => $run_id, '_a2a_turn' => ! $messages, '_agents_routed_turn' => (bool) $messages ) );
+	$input = array_merge( $turn, array( 'agent' => $agent, 'session_id' => $context_id, 'run_id' => $run_id, '_a2a_turn' => ! $messages, '_agents_routed_turn' => $create && $messages ) );
 	$context = WP_Agent_Chat_Run_Control::context_from_input( $input );
 	$started = WP_Agent_Chat_Run_Control::start_run( $run_id, $context_id, array( 'agent' => $agent ), $context['workspace'], $context['owner'], $context['conversation_store'] );
 	$prepared = is_wp_error( $started ) ? $started : call_user_func( $handler, $input );
@@ -382,6 +382,31 @@ foreach ( $prepared_turns as $label => [ $context_id, $messages, $agent, $runtim
 			&& ( $create ? null === $before && $map_count + 1 === count( $wpdb->maps ) : $before === $after && $map_count === count( $wpdb->maps ) )
 			&& ( $carries_history ? $expected_history === ( $event['conversation_history'] ?? null ) : ! isset( $event['conversation_history'] ) )
 	);
+}
+
+// Agents API dispatches every responder after the first without a message; the saved conversation supplies it (#1106).
+$said = static fn( string $text, string $slug = '' ): array => array( 'role' => '' === $slug ? 'user' : 'assistant', 'content' => $text, 'metadata' => '' === $slug ? array( 'author_id' => '7', '_agents_chat_ingress_id' => 'ingress-' . $text ) : array( 'agent_slug' => $slug ) );
+$heard = static fn( string $text, string $slug = '' ): array => array( 'role' => '' === $slug ? 'user' : 'assistant', 'content' => $text ) + ( '' === $slug ? array() : array( 'agent_slug' => $slug ) );
+$opening = array( $said( 'Q1' ), $said( 'A1', 'site-agent' ) );
+$later = array_merge( $opening, array( $said( 'B1', 'second-agent' ), $said( 'Q2' ), $said( 'A2', 'site-agent' ), $said( 'Q3' ), $said( 'A3', 'site-agent' ) ) );
+$routed_turns = array(
+	'a second responder without a message answers the person and sees the first reply' => array( $opening, array(), 'Q1', array( $heard( 'A1', 'site-agent' ) ) ),
+	'a continuing agent receives what was said since its last reply' => array( $later, array(), 'Q3', array( $heard( 'Q2' ), $heard( 'A2', 'site-agent' ), $heard( 'A3', 'site-agent' ) ) ),
+	'a continuing agent given its message receives the same history' => array( $later, array( 'message' => 'Q3' ), 'Q3', array( $heard( 'Q2' ), $heard( 'A2', 'site-agent' ), $heard( 'A3', 'site-agent' ) ) ),
+	"a turn triggered by another agent's reply answers that reply" => array( $later, array( '_agents_reply_to_agent' => true ), 'A3', array( $heard( 'Q2' ), $heard( 'A2', 'site-agent' ), $heard( 'Q3' ) ) ),
+	'a message older than the last reply is still found, with no history' => array( array_slice( $later, 0, 3 ), array(), 'Q1', null ),
+	'a routed turn with no message to answer is invalid' => array( array( $said( 'A1', 'site-agent' ) ), array(), null, null ),
+);
+$i = 0;
+foreach ( $routed_turns as $label => [ $messages, $extra, $message, $expected ] ) {
+	$store->sessions['ctx-routed'] = array( 'messages' => $messages ) + $store->sessions['ctx-with-history'];
+	$event_count = count( $wpdb->rows );
+	$input = $extra + array( 'agent' => 'second-agent', 'session_id' => 'ctx-routed', 'run_id' => 'run_routed_' . ++$i, '_agents_routed_turn' => true );
+	$routed = call_user_func( $handler, $input );
+	$event = json_decode( $wpdb->rows[ $event_count ]['envelope'] ?? '', true );
+	$assert( $label, null === $message
+		? is_wp_error( $routed ) && 'wp_coding_agents_runtime_chat_invalid_turn' === $routed->get_error_code() && $event_count === count( $wpdb->rows )
+		: is_array( $routed ) && $message === $event['message'] && $expected === ( $event['conversation_history'] ?? null ) );
 }
 
 $control = array( 'run_id' => 'run_prepared_3', 'session_id' => 'ctx-with-history' );
@@ -555,7 +580,7 @@ foreach ( array( 'What did the reviewer say?', 'Can you repeat it?' ) as $i => $
 	$assert( 'A2A routed turn completes with an attributed reply that uses the earlier transcript', 'pending' === ( $pending['status'] ?? null ) && 'completed' === WP_Agent_Chat_Run_Control::$runs[ $run_id ]['status'] && 'remote-helper' === ( $reply['metadata']['agent_slug'] ?? null ) && 'I saw events-reviewer: Earlier answer' === $reply['content'] && 'acked' === end( $wpdb->rows )['status'] );
 	[ $request, $auth, $url ] = $requests[ $i ];
 	$wire_message = $request['params']['message'];
-	$assert( 'A2A receives the current prompt and context only on the first turn, with auth only in the header', 'message/send' === $request['method'] && $context_id === $wire_message['contextId'] && $prompt === $wire_message['parts'][0]['text'] && ( 0 === $i ? $expected_history === $remote_sessions[ $context_id ] : 1 === count( $wire_message['parts'] ) ) && 'Bearer remote-bearer' === $auth && 'https://second.example/a2a' === $url && ! str_contains( wp_json_encode( $request ), $claim_token ) && ! str_contains( end( $wpdb->rows )['envelope'], 'remote-bearer' ) );
+	$assert( 'A2A receives the current prompt and only context it has not seen, with auth only in the header', 'message/send' === $request['method'] && $context_id === $wire_message['contextId'] && $prompt === $wire_message['parts'][0]['text'] && ( 0 === $i ? $expected_history === $remote_sessions[ $context_id ] : 1 === count( $wire_message['parts'] ) ) && 'Bearer remote-bearer' === $auth && 'https://second.example/a2a' === $url && ! str_contains( wp_json_encode( $request ), $claim_token ) && ! str_contains( end( $wpdb->rows )['envelope'], 'remote-bearer' ) );
 }
 $assert( 'A2A endpoint sees one conversation under the site contextId', array( $context_id ) === array_keys( $remote_sessions ) && $requests[0][0]['id'] !== $requests[1][0]['id'] );
 
