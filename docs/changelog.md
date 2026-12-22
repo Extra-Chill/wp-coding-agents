@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.4.9] - 2026-12-22
+
+### Changed
+- Scheduled jobs can message a WordPress.com-hosted agent
+- Update homeboy to 0.563.2
+  - prepared base and gate baselines as typed fields
+  - let recover reach its step on hosts that deny local placement
+  - send failing tests to the next attempt despite an earlier setup error
+
 ## [5.4.8] - 2026-12-22
 
 ### Changed
