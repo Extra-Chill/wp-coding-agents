@@ -6,6 +6,10 @@
 # remaining state, carries the bot token / lock port / agent slug, and disables
 # Kimaki while keeping its unit and data dir untouched as the rollback. A
 # failed backup must restart Kimaki rather than leave the host without a bridge.
+# A rollback restores Kimaki's prior state only: a Kimaki that was already
+# disabled and stopped is not re-enabled. The data dir comes from the unit's
+# KIMAKI_DATA_DIR or its ExecStart --data-dir, and a host with no OpenCode
+# login (or a bot on a remote credential pool) has no accounts to import.
 #
 # Two gates keep that guarantee end to end (#692): a node too old for the
 # pinned Roadie release refuses the migration before Kimaki is touched (dry
@@ -46,7 +50,13 @@ unset ROADIE_PI_VERIFIED
 
 log() { :; }
 warn() { :; }
-systemctl() { printf '%s\n' "$*" >> "$TMP/systemctl.log"; }
+# KIMAKI_PRIOR models Kimaki's state before the migration: "up" (enabled and
+# active) or "down" (disabled and stopped, as on a host that retired it).
+KIMAKI_PRIOR=up
+systemctl() {
+  printf '%s\n' "$*" >> "$TMP/systemctl.log"
+  case "$1" in is-enabled|is-active) [ "$KIMAKI_PRIOR" = up ] ;; esac
+}
 # The Node preflight resolves the service's node through `command -v node`
 # when no rendered PATH entry exists, so a function stub covers it the same
 # way systemctl is above. NODE_MAJOR=24 lets the main migration proceed;
@@ -75,6 +85,10 @@ SYSTEMD_UNIT_DIR="$TMP/systemd"
 SERVICE_HOME="$TMP/home"
 KIMAKI_DATA="$SERVICE_HOME/.kimaki"
 mkdir -p "$SYSTEMD_UNIT_DIR" "$KIMAKI_DATA/attachments" "$KIMAKI_DATA/projects/demo"
+# The OpenCode login the account move imports from.
+OPENCODE_DIR="$SERVICE_HOME/.local/share/opencode"
+mkdir -p "$OPENCODE_DIR"
+printf '{"anthropic":{"type":"oauth"}}\n' > "$OPENCODE_DIR/auth.json"
 
 cat > "$SYSTEMD_UNIT_DIR/kimaki.service" <<EOF
 [Service]
@@ -261,6 +275,88 @@ ACCOUNTS_RESULT=0
 grep -qx "start kimaki.service" "$TMP/systemctl.log"; check $? "Kimaki started again"
 ! grep -qx "disable kimaki.service" "$TMP/systemctl.log"; check $? "Kimaki not disabled"
 [ ! -f "$ROADIE_DATA_DIR/discord-sessions.db" ]; check $? "no Roadie database left behind, so the next run retries"
+
+echo "==> Kimaki's data dir is read from --data-dir on ExecStart"
+# A root-run Kimaki unit names its data dir only as an argument, while the
+# Roadie service user's home holds no .kimaki at all.
+cp "$SYSTEMD_UNIT_DIR/kimaki.service" "$TMP/kimaki.service.env-form"
+ROOT_KIMAKI="$TMP/root/.kimaki"
+mkdir -p "$ROOT_KIMAKI"
+command sqlite3 "$DB" ".backup '$ROOT_KIMAKI/discord-sessions.db'"
+command sqlite3 "$ROOT_KIMAKI/discord-sessions.db" "PRAGMA journal_mode=DELETE; INSERT INTO thread_sessions VALUES ('root-only','s4');" >/dev/null
+cat > "$SYSTEMD_UNIT_DIR/kimaki.service" <<EOF
+[Service]
+User=root
+Environment=KIMAKI_BOT_TOKEN=bot-token-from-unit
+ExecStart=/usr/bin/kimaki --data-dir $ROOT_KIMAKI --auto-restart --no-critique
+EOF
+[ "$(_roadie_kimaki_unit_data_dir "$SYSTEMD_UNIT_DIR/kimaki.service")" = "$ROOT_KIMAKI" ]; check $? "--data-dir <dir> on ExecStart resolves the data dir"
+printf '[Service]\nExecStart=/usr/bin/kimaki --data-dir="%s" --auto-restart\n' "$ROOT_KIMAKI" > "$TMP/kimaki-eq.service"
+[ "$(_roadie_kimaki_unit_data_dir "$TMP/kimaki-eq.service")" = "$ROOT_KIMAKI" ]; check $? "--data-dir=\"<dir>\" on ExecStart resolves the data dir"
+[ "$(_roadie_kimaki_unit_data_dir "$TMP/kimaki.service.env-form")" = "$KIMAKI_DATA" ]; check $? "KIMAKI_DATA_DIR in the unit env still wins"
+rm -rf "$ROADIE_DATA_DIR"
+: > "$TMP/systemctl.log"
+UPDATED_ITEMS=()
+roadie_migrate_from_kimaki
+[ "$(sqlite3 "$ROADIE_DATA_DIR/discord-sessions.db" "SELECT count(*) FROM thread_sessions WHERE thread_id='root-only';" 2>/dev/null)" = 1 ]
+check $? "migration copies the database from the ExecStart data dir"
+printf '%s\n' "${UPDATED_ITEMS[@]}" | grep -qF "migrated Kimaki → Roadie ($ROOT_KIMAKI kept as rollback)"; check $? "summary names the ExecStart data dir"
+cp "$TMP/kimaki.service.env-form" "$SYSTEMD_UNIT_DIR/kimaki.service"
+
+echo "==> no OpenCode login: nothing to import, the migration still completes"
+mv "$OPENCODE_DIR/auth.json" "$TMP/auth.json.away"
+rm -rf "$ROADIE_DATA_DIR"
+: > "$TMP/systemctl.log"
+UPDATED_ITEMS=()
+ACCOUNTS_RESULT=1
+( roadie_migrate_from_kimaki ) >/dev/null 2>&1
+rc=$?
+[ "$rc" -eq 0 ]; check $? "migration succeeds without an OpenCode login"
+! grep -qx "accounts import" "$TMP/systemctl.log"; check $? "import-opencode is not run without OpenCode accounts"
+grep -qx "disable kimaki.service" "$TMP/systemctl.log" && ! grep -qx "start kimaki.service" "$TMP/systemctl.log"
+check $? "cutover completes instead of rolling back"
+rm -rf "$ROADIE_DATA_DIR"; UPDATED_ITEMS=(); roadie_migrate_from_kimaki >/dev/null 2>&1
+printf '%s\n' "${UPDATED_ITEMS[@]}" | grep -qF "no subscription accounts imported: no OpenCode login in $OPENCODE_DIR"
+check $? "summary says no accounts were imported, and why"
+if printf '%s\n' "${UPDATED_ITEMS[@]}" | grep -qF "fresh OpenCode login"; then check 1 "no 'accounts moved' summary"; else check 0 "no 'accounts moved' summary"; fi
+mv "$TMP/auth.json.away" "$OPENCODE_DIR/auth.json"
+
+echo "==> a bot on a remote credential pool skips the local import"
+rm -rf "$ROADIE_DATA_DIR"
+: > "$TMP/systemctl.log"
+UPDATED_ITEMS=()
+PENDING_ITEMS=()
+( ROADIE_POOL_URL=http://lab.example:47120 ROADIE_POOL_KEY=client-key roadie_migrate_from_kimaki ) >/dev/null 2>&1
+rc=$?
+ACCOUNTS_RESULT=0
+[ "$rc" -eq 0 ]; check $? "migration succeeds with a remote pool"
+! grep -qx "accounts import" "$TMP/systemctl.log"; check $? "remote-pool bot imports nothing into the local pool"
+rm -rf "$ROADIE_DATA_DIR"
+ROADIE_POOL_URL=http://lab.example:47120 ROADIE_POOL_KEY=client-key roadie_migrate_from_kimaki >/dev/null 2>&1
+printf '%s\n' "${UPDATED_ITEMS[@]}" | grep -qF "remote credential pool at http://lab.example:47120"; check $? "summary names the remote pool"
+[ "${#PENDING_ITEMS[@]}" -eq 0 ]; check $? "a key passed this run is not reported missing"
+unset ROADIE_POOL_URL ROADIE_POOL_KEY
+
+echo "==> rollback restores Kimaki's prior state: a retired Kimaki stays stopped"
+rm -rf "$ROADIE_DATA_DIR"
+: > "$TMP/systemctl.log"
+KIMAKI_PRIOR=down
+ACCOUNTS_RESULT=1
+( roadie_migrate_from_kimaki ) > "$TMP/prior-state.out" 2>&1
+rc=$?
+ACCOUNTS_RESULT=0
+KIMAKI_PRIOR=up
+[ "$rc" -ne 0 ]; check $? "a failed account move still fails the migration"
+grep -qx "is-enabled --quiet kimaki.service" "$TMP/systemctl.log" && grep -qx "is-active --quiet kimaki.service" "$TMP/systemctl.log"
+check $? "Kimaki's state is read before it is stopped"
+[ "$(line 'is-active --quiet kimaki.service')" -lt "$(line 'stop kimaki.service')" ]; check $? "state read precedes the stop"
+if grep -qx "enable kimaki.service" "$TMP/systemctl.log" || grep -qx "start kimaki.service" "$TMP/systemctl.log"; then
+  check 1 "a disabled, stopped Kimaki is not re-enabled or started"
+else
+  check 0 "a disabled, stopped Kimaki is not re-enabled or started"
+fi
+grep -qF "Kimaki left stopped" "$TMP/prior-state.out"; check $? "error says Kimaki was left stopped"
+[ ! -f "$ROADIE_DATA_DIR/discord-sessions.db" ]; check $? "no Roadie database left behind"
 
 echo "==> no Kimaki unit, nothing to do"
 mv "$SYSTEMD_UNIT_DIR/kimaki.service" "$TMP/kimaki.service.away"

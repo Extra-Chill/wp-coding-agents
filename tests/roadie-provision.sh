@@ -102,6 +102,22 @@ FAKE_NPM_NOOP=1 _roadie_provision_package; rc=$?
 _roadie_provision_package; rc=$?
 [ "$rc" -eq 0 ] && [ "$(_roadie_installed_version)" = "$PIN" ]; check $? "a successful retry installs the pin"
 
+echo "==> the Node floor reads the installed package's engines.node"
+# roadie_min_node_major resolves the installed package through
+# roadie_package_dir; when that helper was missing every setup printed
+# "roadie_package_dir: command not found" and fell back silently.
+LOCAL_MODE=false
+[ "$(roadie_package_dir)" = "$TMP/prefix/lib/node_modules/@extrachill/roadie" ]; check $? "roadie_package_dir is the system-prefix package"
+PKG_JSON="$TMP/prefix/lib/node_modules/@extrachill/roadie/package.json"
+PKG_BEFORE="$(cat "$PKG_JSON")"
+printf '{"version":"%s","engines":{"node":">=26"}}\n' "$PIN" > "$PKG_JSON"
+MIN_OUT="$(roadie_min_node_major 2>&1)"
+[ "$MIN_OUT" = 26 ]; check $? "a simple >=N engines.node wins, with no stray error output"
+printf '%s\n' "$PKG_BEFORE" > "$PKG_JSON"
+[ "$(roadie_min_node_major 2>&1)" = "$ROADIE_MIN_NODE_MAJOR" ]; check $? "without engines.node the constant answers"
+LOCAL_MODE=true
+[ "$(roadie_package_dir)" = "$FAKE_GLOBAL_ROOT/@extrachill/roadie" ]; check $? "local roadie_package_dir is the global npm package"
+
 echo "==> local install uses the user's global npm"
 LOCAL_MODE=true
 WP_CODING_AGENTS_TEST_EUID=1000

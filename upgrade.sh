@@ -1210,8 +1210,10 @@ fi
 if [ "$PLUGINS_ONLY" != true ] && [ "$SKILLS_ONLY" != true ] && [ "${EXTERNAL_WORDPRESS:-false}" != true ]; then
   # The shared WordPress chat secret must exist before the bridge renders
   # reference its env file or inline its values (#779). No-op unless the
-  # activation flag was passed or a previous opt-in wrote the env file.
+  # activation flag was passed or a previous opt-in wrote the env file. The
+  # Roadie context binding and channel entry come first for the same reason.
   wordpress_chat_write_env
+  wordpress_chat_prepare_roadie_config
 fi
 if [ "$PLUGINS_ONLY" != true ]; then
   CONVERGENCE_ENTRYPOINT="$SCRIPT_DIR/upgrade.sh"

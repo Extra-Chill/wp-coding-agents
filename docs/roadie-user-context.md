@@ -8,9 +8,11 @@ The installer copies `wordpress-context.mjs` into the managed Roadie plugin
 directory. It is a thin adapter over Data Machine's
 `datamachine/resolve-chat-person` ability: WordPress decides who the speaker
 is, whether they may use the agent, which seat they hold and which memory they
-get. The plugin activates only when the operator provides
-`roadie-config/wordpress-context.json` (version 1), which binds Roadie
-contexts to a site and agent and nothing else:
+get. The plugin activates only when `roadie-config/wordpress-context.json`
+(version 1) exists. It binds Roadie contexts to a site and agent and nothing
+else. Setup and upgrade with `--wordpress-chat-agent <slug>` create it when it
+is missing, in this shape with the agent slug as the context name; otherwise
+the operator provides it, and an existing file is never rewritten:
 
 ```json
 {
