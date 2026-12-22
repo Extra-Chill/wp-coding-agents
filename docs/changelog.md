@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.4.7] - 2026-12-22
+
+### Changed
+- Update homeboy to 0.563.0
+  - validate launches and return the run ID before admission
+  - let CI finish before updating a head that is behind its base
+  - stop pre-upgrade processes from restarting the upgraded daemon
+
 ## [5.4.6] - 2026-12-22
 
 ### Changed
