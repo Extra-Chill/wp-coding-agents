@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.4.21] - 2026-12-22
+
+### Changed
+- Update homeboy to 0.565.5
+  - drop redundant checks from the reconcile sweep
+  - run the full suite when the test harness changes
+  - drop test-only disconnect parameters and generation selection
+  - recover one runner-exec source per child
+  - remove run-dir recovery from observation reconcile
+  - retry lineage as typed fields
+  - use synchronous=NORMAL on every observation store connection
+  - settle task worktree records when their run ends
+
 ## [5.4.20] - 2026-12-22
 
 ### Changed
