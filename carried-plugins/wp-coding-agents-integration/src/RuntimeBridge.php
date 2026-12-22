@@ -325,16 +325,16 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			return null !== $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM ' . self::table() . ' WHERE source = %s AND external_id = %s AND runtime_id = %s', $source, $external_id, $runtime_id ) );
 		}
 
-		/** Atomically recover stale leases and claim one available event, optionally of one conversation only. */
-		public static function claim( ?string $runtime_id = null, ?int $user_id = null, ?string $conversation_id = null, int $lease_seconds = self::LEASE_SECONDS ): ?array {
+		/** Atomically recover stale leases and claim one available event, optionally of one conversation or one request only. */
+		public static function claim( ?string $runtime_id = null, ?int $user_id = null, ?string $conversation_id = null, int $lease_seconds = self::LEASE_SECONDS, ?string $request_id = null ): ?array {
 			global $wpdb;
 			$now = current_time( 'mysql', true ); $token = wp_generate_uuid4(); $until = gmdate( 'Y-m-d H:i:s', time() + $lease_seconds );
 			$wpdb->query( $wpdb->prepare( "UPDATE " . self::table() . " SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at = %s WHERE status = 'leased' AND lease_expires_at < %s", $now, $now ) );
 			$owner = null === $runtime_id ? "runtime_id <> ''" : $wpdb->prepare( 'runtime_id = %s', $runtime_id );
 			if ( null !== $user_id ) { $owner .= ' AND ' . self::registered_runtime_scope( $user_id ); }
-			$row = null === $conversation_id
+			$row = null === $conversation_id && null === $request_id
 				? $wpdb->get_row( $wpdb->prepare( "SELECT id FROM " . self::table() . " WHERE {$owner} AND status = 'queued' AND available_at <= %s ORDER BY id ASC LIMIT 1", $now ), ARRAY_A )
-				: self::next_in_conversation( $owner, $now, $conversation_id );
+				: self::next_matching( $owner, $now, $conversation_id, $request_id );
 			if ( ! is_array( $row ) ) { return null; }
 			$changed = $wpdb->query( $wpdb->prepare( "UPDATE " . self::table() . " SET status = 'leased', lease_token = %s, lease_expires_at = %s, attempts = attempts + 1, updated_at = %s WHERE id = %d AND status = 'queued' AND {$owner}", $token, $until, $now, $row['id'] ) );
 			if ( 1 !== $changed ) { return null; }
@@ -344,12 +344,18 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		}
 
 		/** LIKE only narrows the rows: it ignores case and also matches attachment data, so the envelope decides. */
-		private static function next_in_conversation( string $owner, string $now, string $conversation_id ): ?array {
+		private static function next_matching( string $owner, string $now, ?string $conversation_id, ?string $request_id ): ?array {
 			global $wpdb;
-			$like = '%' . $wpdb->esc_like( '"conversation_id":' . wp_json_encode( $conversation_id ) ) . '%';
-			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, envelope FROM " . self::table() . " WHERE {$owner} AND status = 'queued' AND available_at <= %s AND envelope LIKE %s ORDER BY id ASC", $now, $like ), ARRAY_A );
+			$like = '';
+			$args = array( $now );
+			foreach ( array_filter( array( 'conversation_id' => $conversation_id, 'request_id' => $request_id ), 'is_string' ) as $key => $value ) {
+				$like  .= ' AND envelope LIKE %s';
+				$args[] = '%' . $wpdb->esc_like( '"' . $key . '":' . wp_json_encode( $value ) ) . '%';
+			}
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, envelope FROM " . self::table() . " WHERE {$owner} AND status = 'queued' AND available_at <= %s{$like} ORDER BY id ASC", $args ), ARRAY_A );
 			foreach ( (array) $rows as $row ) {
-				if ( $conversation_id === ( json_decode( $row['envelope'], true )['conversation_id'] ?? null ) ) { return $row; }
+				$event = json_decode( $row['envelope'], true );
+				if ( ( null === $conversation_id || $conversation_id === ( $event['conversation_id'] ?? null ) ) && ( null === $request_id || $request_id === ( $event['attributes']['request_id'] ?? null ) ) ) { return $row; }
 			}
 			return null;
 		}
@@ -490,6 +496,9 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			// abilities. It rides the durable event to the claiming runtime only.
 			$claim_token = self::text( $input['_agents_run_claim_token'] ?? null );
 			if ( null !== $claim_token && strlen( $claim_token ) <= 191 ) { $attributes['claim_token'] = $claim_token; }
+			// The sender's own ID for its message rides along to every turn the message leads to, so the sender can claim just those.
+			$request_id = self::text( $input['client_context']['request_id'] ?? null );
+			if ( null !== $request_id && strlen( $request_id ) <= 191 ) { $attributes['request_id'] = $request_id; }
 			$workspace = is_array( $input['workspace'] ?? null ) ? $input['workspace'] : array();
 			foreach ( array( 'workspace_type', 'workspace_id' ) as $key ) {
 				$value = $workspace[ $key ] ?? null;
@@ -894,6 +903,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 				'claim-runtime-turn' => array( 'Claim Runtime Turn', 'Lease the next event for a runtime owned by the current user.', 'claim', array( 'runtime_id' ), array(
 					'runtime_id' => $runtime,
 					'session_id' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 191 ),
+					'request_id' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 191 ),
 					'wait_seconds' => array( 'type' => 'integer', 'minimum' => 0, 'maximum' => 25 ),
 					'lease_seconds' => array( 'type' => 'integer', 'minimum' => 30, 'maximum' => 3600 ),
 				) ),
@@ -989,7 +999,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 			$deadline = microtime( true ) + min( 25, max( 0, (int) ( $input['wait_seconds'] ?? 0 ) ) );
 			do {
 				if ( ! $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$table} WHERE runtime_id = %s AND user_id = %d AND active = 1", $runtime_id, $user_id ) ) ) { return self::forbidden(); }
-				$claim = WpCodingAgents_Inbound_Events::claim( $runtime_id, $user_id, $input['session_id'] ?? null, (int) ( $input['lease_seconds'] ?? WpCodingAgents_Inbound_Events::lease_seconds() ) );
+				$claim = WpCodingAgents_Inbound_Events::claim( $runtime_id, $user_id, $input['session_id'] ?? null, (int) ( $input['lease_seconds'] ?? WpCodingAgents_Inbound_Events::lease_seconds() ), $input['request_id'] ?? null );
 				if ( null !== $claim ) { return array( 'status' => 'claimed', 'claim' => $claim ); }
 				$remaining = $deadline - microtime( true );
 				if ( $remaining <= 0 ) { break; }
