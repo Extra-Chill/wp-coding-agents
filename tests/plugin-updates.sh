@@ -76,8 +76,11 @@ add_filter( 'pre_http_request', function ( \$pre, \$args, \$url ) {
 	if ( false !== strpos( \$url, 'api.wordpress.org/plugins/update-check' ) ) {
 		return array_merge( \$ok, array( 'body' => '{"plugins":[],"translations":[],"no_update":[]}' ) );
 	}
-	if ( 'https://github.com/Extra-Chill/wp-coding-agents/releases/latest' === \$url ) {
-		\$tag = 'https://github.com/Extra-Chill/wp-coding-agents/releases/tag/v' . trim( file_get_contents( '$TMP/latest-self' ) );
+	if ( 'https://github.com/Extra-Chill/wp-coding-agents/releases/latest' === \$url && file_exists( '$TMP/repo-moved' ) ) {
+		return array_merge( \$ok, array( 'response' => array( 'code' => 301, 'message' => 'Moved Permanently' ), 'headers' => array( 'location' => 'https://github.com/New-Owner/wp-coding-agents/releases/latest' ) ) );
+	}
+	if ( 1 === preg_match( '#^(https://github.com/(?:Extra-Chill|New-Owner)/wp-coding-agents)/releases/latest\$#', \$url, \$repo ) ) {
+		\$tag = \$repo[1] . '/releases/tag/v' . trim( file_get_contents( '$TMP/latest-self' ) );
 		return array_merge( \$ok, array( 'response' => array( 'code' => 302, 'message' => 'Found' ), 'headers' => array( 'location' => \$tag ) ) );
 	}
 	\$zips = json_decode( file_get_contents( '$TMP/zip-map.json' ), true );
@@ -152,8 +155,18 @@ step 'other package for a locked plugin refused; unlocked plugin untouched, no r
 echo 99.0.0 > "$TMP/latest-self"
 out="$(offers)"
 [ "$out" = "data-machine 0.2.0 $DM_ZIP_URL"$'\n'"wp-coding-agents-integration 99.0.0 https://github.com/Extra-Chill/wp-coding-agents/releases/download/v99.0.0/wp-coding-agents-integration.zip" ] || fail "self-update offers were: $out"
-echo "$SELF_VERSION" > "$TMP/latest-self"
 step 'integration plugin offered its latest release zip'
+
+# After the repository moves to another owner, GitHub redirects there first.
+touch "$TMP/repo-moved"
+out="$(offers)"
+case "$out" in
+  *"wp-coding-agents-integration 99.0.0 https://github.com/New-Owner/wp-coding-agents/releases/download/v99.0.0/wp-coding-agents-integration.zip") ;;
+  *) fail "self-update offers after a repository move were: $out" ;;
+esac
+rm "$TMP/repo-moved"
+echo "$SELF_VERSION" > "$TMP/latest-self"
+step 'moved repository: still offered its latest release zip'
 
 # Opt-out: nothing is offered.
 printf '%s\n' '<?php add_filter( "wp_coding_agents_manage_plugin_updates", "__return_false" );' > "$SITE/wp-content/mu-plugins/opt-out.php"
