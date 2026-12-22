@@ -121,7 +121,7 @@ final class PluginUpdates {
 
 	/**
 	 * Resolve the latest wp-coding-agents release from github.com's
-	 * /releases/latest redirect (not the GitHub API).
+	 * /releases/latest redirect (not the GitHub API), following a moved repository.
 	 *
 	 * No SHA-256 check applies to this self-update: the lock ships inside this
 	 * plugin's own zip, so it cannot contain that zip's hash.
@@ -129,14 +129,21 @@ final class PluginUpdates {
 	 * @return array{version: string, package: string}|null
 	 */
 	private static function latest_self_release(): ?array {
-		$response = wp_remote_head(self::SELF_UPDATE_URI . '/releases/latest', array('redirection' => 0, 'timeout' => 10));
-		$location = (string) wp_remote_retrieve_header($response, 'location');
-		if (1 !== preg_match('#/releases/tag/v([0-9]+\.[0-9]+\.[0-9]+)$#', $location, $matches)) {
-			return null;
+		$url = self::SELF_UPDATE_URI . '/releases/latest';
+		// A renamed or transferred repository redirects to its new address first.
+		for ($hop = 0; $hop < 3; $hop++) {
+			$response = wp_remote_head($url, array('redirection' => 0, 'timeout' => 10));
+			$url = (string) wp_remote_retrieve_header($response, 'location');
+			if (1 === preg_match('#^(https://github\.com/[^/]+/[^/]+)/releases/tag/v([0-9]+\.[0-9]+\.[0-9]+)$#', $url, $matches)) {
+				return array(
+					'version' => $matches[2],
+					'package' => $matches[1] . '/releases/download/v' . $matches[2] . '/wp-coding-agents-integration.zip',
+				);
+			}
+			if (1 !== preg_match('#^https://github\.com/[^/]+/[^/]+/releases/latest$#', $url)) {
+				return null;
+			}
 		}
-		return array(
-			'version' => $matches[1],
-			'package' => self::SELF_UPDATE_URI . '/releases/download/v' . $matches[1] . '/wp-coding-agents-integration.zip',
-		);
+		return null;
 	}
 }
