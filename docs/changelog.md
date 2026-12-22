@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.4.10] - 2026-12-22
+
+### Fixed
+- stop the Roadie run when a chat is cancelled
+- run the connector with the WP-CLI the installer probed
+- attach the plugin zip to every release
+
 ## [5.4.9] - 2026-12-22
 
 ### Changed
