@@ -361,13 +361,20 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			return null;
 		}
 
-		/** The oldest turn of this conversation that a runtime still has to run or finish: `running`, `queued`, or `stalled` once nobody has claimed it for a while. */
-		public static function open_turn( string $runtime_id, string $conversation_id ): ?string {
+		/**
+		 * The oldest turn of this conversation that a runtime still has to run or finish, and the request it belongs to.
+		 *
+		 * @return array{state:'running'|'queued'|'stalled',request_id:?string}|null `stalled` once nobody has claimed it for a while.
+		 */
+		public static function open_turn( string $runtime_id, string $conversation_id ): ?array {
 			global $wpdb;
 			$row = self::first_matching( $wpdb->prepare( "runtime_id = %s AND status IN ('queued', 'leased')", $runtime_id ), $conversation_id, null );
 			if ( null === $row ) { return null; }
-			if ( 'leased' === $row['status'] ) { return 'running'; }
-			return $row['updated_at'] < gmdate( 'Y-m-d H:i:s', time() - self::STALLED_SECONDS ) ? 'stalled' : 'queued';
+			$waiting = $row['updated_at'] < gmdate( 'Y-m-d H:i:s', time() - self::STALLED_SECONDS ) ? 'stalled' : 'queued';
+			return array(
+				'state' => 'leased' === $row['status'] ? 'running' : $waiting,
+				'request_id' => json_decode( $row['envelope'], true )['attributes']['request_id'] ?? null,
+			);
 		}
 
 		public static function acknowledge( int $id, string $token, ?int $user_id = null ): bool {
