@@ -18,6 +18,10 @@
 #      inserted text-preservingly into an existing operator file (block and
 #      flow style), idempotent, and keyed by the wordpress-context.json
 #      context bound to the agent when that file exists.
+#   4b. wordpress-context.json is created on a fresh opt-in (the wordpress
+#      platform plugin registers only when it exists), `wordpress` joins the
+#      platform list only once it does, and an operator's file is never
+#      rewritten.
 #   5. The connector service unit is rendered/installed only when enabled,
 #      loads the same env file the Roadie unit references, and execs the
 #      installed connector next to its generated wp-control wrapper.
@@ -120,6 +124,89 @@ wordpress_chat_write_env
 [ "$(wordpress_chat_read_env_value WP_CODING_AGENTS_INBOUND_WORDPRESS_SIGNING_SECRET "$WORDPRESS_CHAT_ENV_FILE")" = "$secret1" ] \
   || fail "secret regenerated on upgrade without the flag"
 ok "signing secret reused across upgrades, with and without the flag"
+
+# ---------------------------------------------------------------------------
+# 2b. wordpress-context.json: the wordpress platform plugin registers only when
+#     it exists, and Roadie exits on an unregistered platform ("Unknown chat
+#     platform: wordpress"). A fresh install creates it; the platform waits
+#     for it; an operator's file is never rewritten.
+# ---------------------------------------------------------------------------
+context_file="$ROADIE_CONFIG_DIR/wordpress-context.json"
+[ -e "$context_file" ] && fail "fixture already has wordpress-context.json"
+no_context_env="$(_roadie_append_env_files "$(_roadie_template_env /usr/bin)")"
+grep -q 'ROADIE_PLATFORM' <<<"$no_context_env" && fail "platform list names wordpress before wordpress-context.json exists"
+grep -q 'ROADIE_PLATFORM' <<<"$(_roadie_wordpress_chat_launchd_env_xml)" && fail "launchd platform list names wordpress before wordpress-context.json exists"
+ok "wordpress stays off the platform list until wordpress-context.json exists"
+
+DRY_RUN=true
+wordpress_chat_ensure_context >/dev/null
+[ -e "$context_file" ] && fail "dry run created wordpress-context.json"
+grep -qx 'Environment=ROADIE_PLATFORM=discord,wordpress' <<<"$(_roadie_template_env /usr/bin)" \
+  || fail "dry-run render omits the platform the real run would enable"
+DRY_RUN=false
+ok "dry run reports the context binding and previews the platform it enables"
+
+wordpress_chat_ensure_context >/dev/null
+[ -f "$context_file" ] || fail "opt-in did not create wordpress-context.json"
+python3 - "$context_file" "$SITE_PATH" <<'PY' || fail "created wordpress-context.json has the wrong binding"
+import json, sys
+config = json.load(open(sys.argv[1]))
+assert config == {
+    "version": 1,
+    "defaultContext": "intelligence",
+    "contexts": {"intelligence": {"sitePath": sys.argv[2], "agentSlug": "intelligence", "transport": ["wp"]}},
+}, config
+PY
+mode="$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$context_file")"
+[ "$mode" = "0o644" ] || fail "wordpress-context.json mode is $mode, expected 0644"
+if command -v node >/dev/null 2>&1; then
+  node --input-type=module - "$SCRIPT_DIR/bridges/roadie/roadie-plugins/wordpress-platform.mjs" "$context_file" <<'JS' \
+    || fail "the wordpress platform does not resolve the created binding"
+import { pathToFileURL } from 'node:url'
+const [modulePath, configPath] = process.argv.slice(2)
+const { loadConfig, bindingForAgent } = await import(pathToFileURL(modulePath).href)
+const found = bindingForAgent(loadConfig(configPath), 'intelligence')
+if (!found || found.contextKey !== 'intelligence') process.exit(1)
+JS
+fi
+[ "$(wordpress_chat_context_key)" = intelligence ] || fail "channel key does not follow the created context"
+ok "fresh opt-in creates a 0644 wordpress-context.json binding the agent to this site"
+
+printf '{"version":1,"contexts":{"ops":{"agentSlug":"intelligence","sitePath":"/srv/elsewhere"}}}\n' > "$context_file"
+operator_context="$(cat "$context_file")"
+wordpress_chat_ensure_context >/dev/null
+[ "$(cat "$context_file")" = "$operator_context" ] || fail "existing wordpress-context.json was rewritten"
+printf '{"version":1,"contexts":{"ops":{"agentSlug":"someone-else","sitePath":"/srv/elsewhere"}}}\n' > "$context_file"
+operator_context="$(cat "$context_file")"
+PENDING_ITEMS=()
+wordpress_chat_ensure_context >/dev/null 2>&1
+[ "$(cat "$context_file")" = "$operator_context" ] || fail "wordpress-context.json without this agent was rewritten"
+printf '%s\n' "${PENDING_ITEMS[@]}" | grep -qF "context for agent intelligence" \
+  || fail "missing context for the agent not reported as pending"
+PENDING_ITEMS=()
+rm -f "$context_file"
+wordpress_chat_ensure_context >/dev/null
+ok "existing wordpress-context.json is never rewritten; a missing agent context is reported"
+
+# The pre-render pass setup and upgrade run: on a fresh config root it leaves
+# both files the platform needs, so the first render already lists the
+# platform and binds ROADIE_CHANNELS_CONFIG, and a second pass changes nothing.
+(
+  ROADIE_CONFIG_DIR="$TMP/fresh-roadie-config"
+  wordpress_chat_prepare_roadie_config >/dev/null
+  [ -f "$ROADIE_CONFIG_DIR/wordpress-context.json" ] || fail "prepare did not create wordpress-context.json"
+  grep -qF '"wordpress:intelligence": { respond: always, threads: per-message }' "$ROADIE_CONFIG_DIR/channels.yaml" \
+    || fail "prepare did not create channels.yaml with the agent's channel"
+  fresh_env="$(_roadie_template_env /usr/bin)"
+  grep -qx 'Environment=ROADIE_PLATFORM=discord,wordpress' <<<"$fresh_env" || fail "fresh render lacks the wordpress platform"
+  grep -qxF "Environment=ROADIE_CHANNELS_CONFIG=\"$ROADIE_CONFIG_DIR/channels.yaml\"" <<<"$fresh_env" \
+    || fail "fresh render lacks ROADIE_CHANNELS_CONFIG"
+  before="$(cat "$ROADIE_CONFIG_DIR/wordpress-context.json" "$ROADIE_CONFIG_DIR/channels.yaml")"
+  wordpress_chat_prepare_roadie_config >/dev/null
+  [ "$before" = "$(cat "$ROADIE_CONFIG_DIR/wordpress-context.json" "$ROADIE_CONFIG_DIR/channels.yaml")" ] \
+    || fail "second prepare pass changed the Roadie config"
+)
+ok "pre-render pass gives a fresh host the context binding and channel, idempotently"
 
 # ---------------------------------------------------------------------------
 # 3. Enabled render = disabled render + exactly the two wordpress-chat lines

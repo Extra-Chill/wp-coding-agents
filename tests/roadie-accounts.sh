@@ -74,6 +74,30 @@ grep -qx "env: ROADIE_DATA_DIR=$ROADIE_DATA_DIR AGENT_TOKEN=unset" "$CALLS"; che
 ROADIE_STUB_FAIL=import-opencode _roadie_accounts_import >/dev/null 2>&1
 [ $? -ne 0 ]; check $? "a failing import is reported as failure"
 
+echo "==> the migration's account move: nothing to import is not a failure"
+# import-opencode exits 64 when the OpenCode data dir holds no login; the
+# migration asks first instead of treating that as a failed move.
+unset ROADIE_POOL_URL ROADIE_POOL_KEY
+mkdir -p "$OC"
+! _roadie_opencode_accounts_present; check $? "an empty OpenCode data dir has no accounts"
+REASON="$(_roadie_accounts_import_skip_reason)"; check $? "an empty OpenCode data dir skips the import"
+[ "$REASON" = "no OpenCode login in $OC, so there are no accounts to import" ]; check $? "skip reason names the data dir"
+printf '{"accounts":[]}\n' > "$OC/anthropic-oauth-accounts.json"
+_roadie_opencode_accounts_present; check $? "a <provider>-oauth-accounts.json pool counts as accounts"
+rm "$OC/anthropic-oauth-accounts.json"
+printf '{"anthropic":{}}\n' > "$OC/auth.json"
+_roadie_opencode_accounts_present; check $? "auth.json counts as accounts"
+! _roadie_accounts_import_skip_reason >/dev/null; check $? "an OpenCode login is imported"
+SECRETS="$TMP/secrets"
+_roadie_secrets_dir() { printf '%s\n' "$SECRETS"; }
+REASON="$(ROADIE_POOL_URL=http://lab.example:47120/ ROADIE_POOL_KEY=k _roadie_accounts_import_skip_reason)"; check $? "a bot on a remote pool skips the import"
+[ "$REASON" = "this bot uses the remote credential pool at http://lab.example:47120, so it keeps no local accounts" ]; check $? "skip reason names the remote pool"
+! ROADIE_POOL_URL=http://lab.example:47120 _roadie_accounts_import_skip_reason >/dev/null; check $? "a pool URL without its key keeps the local import"
+mkdir -p "$SECRETS"; printf 'k\n' > "$SECRETS/pool-key"
+ROADIE_POOL_URL=http://lab.example:47120 _roadie_accounts_import_skip_reason >/dev/null; check $? "a key file from a previous run counts"
+! ROADIE_POOL_URL=local _roadie_accounts_import_skip_reason >/dev/null; check $? "ROADIE_POOL_URL=local keeps the local import"
+rm -f "$OC/auth.json"
+
 echo "==> rotations: one per stored direct model, existing ones kept"
 : > "$CALLS"
 OUT="$(_roadie_ensure_rotations '{"anthropic-claude-x":["anthropic/claude-x"],"openai-gpt-y":["openai/gpt-y"]}')"

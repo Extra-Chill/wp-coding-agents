@@ -733,8 +733,11 @@ if [ "$RUNTIME_ONLY" != true ] && [ "$EXTERNAL_WORDPRESS" != true ]; then
   source_policy_record_log_paths
   ai_gateway_apply
   # The shared WordPress chat secret must exist before any bridge render
-  # references its env file or inlines its values (#779).
+  # references its env file or inlines its values (#779), and so must the
+  # Roadie context binding and channel entry the wordpress platform needs to
+  # start (a fresh install has neither).
   wordpress_chat_write_env
+  wordpress_chat_prepare_roadie_config
 fi
 
 [ "$RUNTIME_ONLY" != true ] && systems_capabilities_apply

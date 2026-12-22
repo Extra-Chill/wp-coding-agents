@@ -365,13 +365,18 @@ _roadie_system_prefix() {
   printf '%s\n' "${ROADIE_SYSTEM_PREFIX:-/usr/local/lib/wp-coding-agents/roadie}"
 }
 
+# The installed Roadie package directory (system prefix or global npm root).
+roadie_package_dir() {
+  if _roadie_uses_system_prefix; then
+    printf '%s/lib/node_modules/%s\n' "$(_roadie_system_prefix)" "$ROADIE_PACKAGE_NAME"
+  else
+    printf '%s/%s\n' "$(npm root -g 2>/dev/null)" "$ROADIE_PACKAGE_NAME"
+  fi
+}
+
 _roadie_installed_version() {
   local package_json
-  if _roadie_uses_system_prefix; then
-    package_json="$(_roadie_system_prefix)/lib/node_modules/$ROADIE_PACKAGE_NAME/package.json"
-  else
-    package_json="$(npm root -g 2>/dev/null)/$ROADIE_PACKAGE_NAME/package.json"
-  fi
+  package_json="$(roadie_package_dir)/package.json"
   [ -f "$package_json" ] || return 0
   python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version",""))' "$package_json" 2>/dev/null || true
 }
@@ -1419,6 +1424,37 @@ _roadie_accounts_import() {
   _roadie_credentials import-opencode --opencode-data "$(_roadie_opencode_data_dir)" --pool shared
 }
 
+# The files `roadie credentials import-opencode` reads: auth.json and the
+# <provider>-oauth-accounts.json pools. Without any, the import refuses (exit
+# 64), which means there is nothing to import, not that the move failed.
+_roadie_opencode_accounts_present() {
+  local dir file
+  dir="$(_roadie_opencode_data_dir)"
+  [ -s "$dir/auth.json" ] && return 0
+  for file in "$dir"/*-oauth-accounts.json; do
+    [ -s "$file" ] && return 0
+  done
+  return 1
+}
+
+# Why the migration's account move does not apply, or nothing (status 1) when
+# it does. A bot on a remote pool keeps no local accounts. The pool key is
+# written after the migration, so the key from this run counts as well as the
+# file a previous run wrote; this check reports nothing about a missing key.
+_roadie_accounts_import_skip_reason() {
+  local pool_url
+  if pool_url="$(_roadie_remote_pool_url 2>/dev/null)" &&
+     { [ -n "${ROADIE_POOL_KEY:-}" ] || [ -s "$(_roadie_pool_key_file)" ]; }; then
+    printf 'this bot uses the remote credential pool at %s, so it keeps no local accounts\n' "$pool_url"
+    return 0
+  fi
+  if ! _roadie_opencode_accounts_present; then
+    printf 'no OpenCode login in %s, so there are no accounts to import\n' "$(_roadie_opencode_data_dir)"
+    return 0
+  fi
+  return 1
+}
+
 # The shared pool's rotation file (name -> ordered provider/model list).
 _roadie_rotation_file() {
   printf '%s/credentials/shared/rotation.json
@@ -1448,17 +1484,51 @@ for name, models in sorted(json.load(sys.stdin).items()):
     print(name + "\t" + " ".join(models))')
 }
 
-# A failed migration must not leave the host without a bridge: re-enable and
-# restart the Kimaki service it stopped. The enable matters when the
-# migration got as far as disabling Kimaki — the post-migration health gate
-# (#692) lands here after a completed cutover.
+# Kimaki's service state before the migration touched it, recorded by
+# _roadie_record_kimaki_state just before the stop. A rollback restores this
+# state, never more: a Kimaki that was already disabled and stopped (retired
+# by hand, or a binary that no longer starts) stays that way.
+ROADIE_KIMAKI_WAS_ENABLED="${ROADIE_KIMAKI_WAS_ENABLED:-1}"
+ROADIE_KIMAKI_WAS_ACTIVE="${ROADIE_KIMAKI_WAS_ACTIVE:-1}"
+
+_roadie_record_kimaki_state() {
+  local unit="$1"
+  ROADIE_KIMAKI_WAS_ENABLED=0
+  ROADIE_KIMAKI_WAS_ACTIVE=0
+  if [ -n "$unit" ]; then
+    systemctl is-enabled --quiet "$unit" 2>/dev/null && ROADIE_KIMAKI_WAS_ENABLED=1
+    systemctl is-active --quiet "$unit" 2>/dev/null && ROADIE_KIMAKI_WAS_ACTIVE=1
+  elif [ "${PLATFORM:-}" = mac ]; then
+    # A loaded launchd agent is both: it runs and it starts at login.
+    if launchctl print "gui/$(id -u)/com.wp.kimaki" >/dev/null 2>&1; then
+      ROADIE_KIMAKI_WAS_ENABLED=1
+      ROADIE_KIMAKI_WAS_ACTIVE=1
+    fi
+  fi
+  return 0
+}
+
+# A failed migration must not leave the host without the bridge it had:
+# restore the Kimaki service to the state it was in before the migration
+# stopped it. The enable matters when the migration got as far as disabling
+# Kimaki — the post-migration health gate (#692) lands here after a completed
+# cutover.
 _roadie_restore_kimaki() {
   local unit="$1"
   if [ -n "$unit" ]; then
-    systemctl enable "$unit" 2>/dev/null || true
-    systemctl start "$unit" 2>/dev/null || true
-  elif [ "${PLATFORM:-}" = mac ]; then
+    [ "$ROADIE_KIMAKI_WAS_ENABLED" != 1 ] || systemctl enable "$unit" 2>/dev/null || true
+    [ "$ROADIE_KIMAKI_WAS_ACTIVE" != 1 ] || systemctl start "$unit" 2>/dev/null || true
+  elif [ "${PLATFORM:-}" = mac ] && [ "$ROADIE_KIMAKI_WAS_ACTIVE" = 1 ]; then
     launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.wp.kimaki.plist" 2>/dev/null || true
+  fi
+}
+
+# Kimaki's restore state in words, for the rollback errors.
+_roadie_kimaki_restored_text() {
+  if [ "$ROADIE_KIMAKI_WAS_ACTIVE" = 1 ]; then
+    printf 'Kimaki restarted'
+  else
+    printf 'Kimaki left stopped, as it was before'
   fi
 }
 
@@ -1536,6 +1606,18 @@ _roadie_relocate_existing_copy_bindings() {
   fi
 }
 
+# Kimaki's data dir as its unit runs it: KIMAKI_DATA_DIR in the unit env,
+# else `--data-dir <dir>` / `--data-dir=<dir>` on ExecStart (units that pass
+# it as an argument, often as root with /root/.kimaki). Empty when neither.
+_roadie_kimaki_unit_data_dir() {
+  local unit_file="$1" value
+  value="$(_roadie_unit_env_value "$unit_file" KIMAKI_DATA_DIR)"
+  if [ -z "$value" ]; then
+    value="$(sed -n 's/^ExecStart=.*--data-dir[= ]["'"'"']\{0,1\}\([^ "'"'"']*\).*/\1/p' "$unit_file" 2>/dev/null | head -1)"
+  fi
+  printf '%s\n' "$value"
+}
+
 # Also repair installations cut over before project paths were relocated.
 # This runs through ordinary bridge sync even when the legacy unit/data is gone.
 _roadie_reconcile_existing_project_paths() {
@@ -1544,7 +1626,7 @@ _roadie_reconcile_existing_project_paths() {
   if [ "${LOCAL_MODE:-false}" != true ]; then
     unit="$(_roadie_kimaki_unit || true)"
     if [ -n "$unit" ]; then
-      value="$(_roadie_unit_env_value "$(_roadie_unit_dir)/$unit" KIMAKI_DATA_DIR)"
+      value="$(_roadie_kimaki_unit_data_dir "$(_roadie_unit_dir)/$unit")"
       [ -z "$value" ] || kimaki_data="$value"
     fi
   fi
@@ -1574,7 +1656,7 @@ roadie_migrate_from_kimaki() {
     kimaki_unit="$(_roadie_kimaki_unit || true)"
     [ -n "$kimaki_unit" ] || return 0
     unit_file="$unit_dir/$kimaki_unit"
-    kimaki_data="$(_roadie_unit_env_value "$unit_file" KIMAKI_DATA_DIR)"
+    kimaki_data="$(_roadie_kimaki_unit_data_dir "$unit_file")"
     [ -n "$kimaki_data" ] || kimaki_data="$SERVICE_HOME/.kimaki"
 
     local value
@@ -1614,6 +1696,7 @@ roadie_migrate_from_kimaki() {
     return 0
   fi
 
+  _roadie_record_kimaki_state "${kimaki_unit:-}"
   if [ -n "${kimaki_unit:-}" ]; then
     systemctl stop "$kimaki_unit" 2>/dev/null || true
   elif [ "${PLATFORM:-}" = mac ]; then
@@ -1624,12 +1707,12 @@ roadie_migrate_from_kimaki() {
   if ! sqlite3 -readonly "$source_db" ".backup '$target_db'"; then
     rm -f "$target_db"
     _roadie_restore_kimaki "${kimaki_unit:-}"
-    error "SQLite backup of $source_db failed; Kimaki state left untouched and Kimaki restarted"
+    error "SQLite backup of $source_db failed; Kimaki state left untouched and $(_roadie_kimaki_restored_text)"
   fi
   if [ "$(sqlite3 "$target_db" 'PRAGMA integrity_check;' 2>/dev/null | head -1)" != ok ]; then
     rm -f "$target_db"
     _roadie_restore_kimaki "${kimaki_unit:-}"
-    error "Migrated database failed integrity_check; Kimaki state left untouched and Kimaki restarted"
+    error "Migrated database failed integrity_check; Kimaki state left untouched and $(_roadie_kimaki_restored_text)"
   fi
 
   local entry
@@ -1644,7 +1727,7 @@ roadie_migrate_from_kimaki() {
   _roadie_relocate_copied_bindings "$kimaki_data" "$target_db" || {
     rm -f "$target_db"
     _roadie_restore_kimaki "${kimaki_unit:-}"
-    error "Relocating copied project paths failed; Kimaki state left untouched and Kimaki restarted"
+    error "Relocating copied project paths failed; Kimaki state left untouched and $(_roadie_kimaki_restored_text)"
   }
 
   # Accounts, and a Roadie rotation for each direct model the stored choices
@@ -1656,14 +1739,18 @@ roadie_migrate_from_kimaki() {
     printf '%s\n' "$rotations_json" >&2
     rm -f "$target_db"
     _roadie_restore_kimaki "${kimaki_unit:-}"
-    error "Reading stored model choices failed; Kimaki state left untouched and Kimaki restarted"
+    error "Reading stored model choices failed; Kimaki state left untouched and $(_roadie_kimaki_restored_text)"
   fi
-  if ! accounts_out="$(_roadie_accounts_import 2>&1)"; then
+  local accounts_skip="" accounts_moved=0
+  if accounts_skip="$(_roadie_accounts_import_skip_reason)"; then
+    accounts_out="skipped: $accounts_skip"
+  elif ! accounts_out="$(_roadie_accounts_import 2>&1)"; then
     printf '%s\n' "$accounts_out" >&2
     rm -f "$target_db"
     _roadie_restore_kimaki "${kimaki_unit:-}"
-    error "Moving subscription accounts into the Roadie credential pool failed; Kimaki state left untouched and Kimaki restarted"
+    error "Moving subscription accounts into the Roadie credential pool failed; Kimaki state left untouched and $(_roadie_kimaki_restored_text)"
   fi
+  [ -n "$accounts_skip" ] || accounts_moved=1
   while IFS= read -r entry; do
     [ -n "$entry" ] && log "  pool: $entry"
   done <<< "$accounts_out"
@@ -1671,7 +1758,7 @@ roadie_migrate_from_kimaki() {
     printf '%s\n' "$rotations_out" >&2
     rm -f "$target_db"
     _roadie_restore_kimaki "${kimaki_unit:-}"
-    error "Creating Roadie rotations failed; Kimaki state left untouched and Kimaki restarted"
+    error "Creating Roadie rotations failed; Kimaki state left untouched and $(_roadie_kimaki_restored_text)"
   fi
   while IFS= read -r entry; do
     [ -n "$entry" ] && log "  $entry"
@@ -1683,7 +1770,7 @@ roadie_migrate_from_kimaki() {
     printf '%s\n' "$models_out" >&2
     rm -f "$target_db"
     _roadie_restore_kimaki "${kimaki_unit:-}"
-    error "Moving model choices to Roadie rotations failed; Kimaki state left untouched and Kimaki restarted"
+    error "Moving model choices to Roadie rotations failed; Kimaki state left untouched and $(_roadie_kimaki_restored_text)"
   fi
   while IFS= read -r entry; do
     [ -n "$entry" ] && log "  $entry"
@@ -1704,7 +1791,11 @@ roadie_migrate_from_kimaki() {
   ROADIE_MIGRATED_THIS_RUN=1
   ROADIE_MIGRATION_KIMAKI_UNIT="${kimaki_unit:-}"
   UPDATED_ITEMS+=("migrated Kimaki → Roadie ($kimaki_data kept as rollback)")
-  UPDATED_ITEMS+=("subscription accounts moved into the Roadie credential pool; Roadie refreshes them, so a rollback to Kimaki needs a fresh OpenCode login")
+  if [ "$accounts_moved" = 1 ]; then
+    UPDATED_ITEMS+=("subscription accounts moved into the Roadie credential pool; Roadie refreshes them, so a rollback to Kimaki needs a fresh OpenCode login")
+  else
+    UPDATED_ITEMS+=("no subscription accounts imported: $accounts_skip")
+  fi
   UPDATED_ITEMS+=("model choices routed through Roadie rotations; add fallbacks with 'roadie credentials rotation set'")
 }
 
@@ -1744,10 +1835,15 @@ _roadie_verify_migration_health() {
   _roadie_restore_kimaki "$ROADIE_MIGRATION_KIMAKI_UNIT"
   log "  Roadie never became healthy; last journal lines for $unit:"
   journalctl -u "$unit" -n 20 --no-pager 2>/dev/null || true
-  if declare -p PENDING_ITEMS >/dev/null 2>&1; then
-    PENDING_ITEMS+=("$unit never reported discordReady after the Kimaki migration; Kimaki re-enabled as the bridge — inspect with journalctl -u $unit")
+  local restored="Kimaki re-enabled and restarted" bridge_note="Kimaki re-enabled as the bridge"
+  if [ "$ROADIE_KIMAKI_WAS_ACTIVE" != 1 ]; then
+    restored="Kimaki left stopped, as it was before the migration"
+    bridge_note="$restored"
   fi
-  error "Refusing to leave the host on an unhealthy Roadie: $unit never became healthy within 60s; Kimaki re-enabled and restarted (Roadie data kept at ${ROADIE_DATA_DIR:-unknown} for a retry)"
+  if declare -p PENDING_ITEMS >/dev/null 2>&1; then
+    PENDING_ITEMS+=("$unit never reported discordReady after the Kimaki migration; $bridge_note — inspect with journalctl -u $unit")
+  fi
+  error "Refusing to leave the host on an unhealthy Roadie: $unit never became healthy within 60s; $restored (Roadie data kept at ${ROADIE_DATA_DIR:-unknown} for a retry)"
 }
 
 # ============================================================================
@@ -2160,7 +2256,9 @@ EOF
   # (roadie#297 comma list) only when the activation flag or its durable env
   # file enables it; otherwise this renders nothing and output stays
   # byte-identical.
-  if declare -F wordpress_chat_enabled >/dev/null && wordpress_chat_enabled; then
+  # The platform itself waits for wordpress-context.json: Roadie refuses to
+  # start on a platform the plugin did not register.
+  if declare -F wordpress_chat_roadie_platform_ready >/dev/null && wordpress_chat_roadie_platform_ready; then
     printf 'Environment=ROADIE_PLATFORM=%s\n' "$(wordpress_chat_roadie_platform_value)"
   fi
 }
@@ -2725,9 +2823,11 @@ _roadie_wordpress_chat_launchd_env_xml() {
   wordpress_chat_enabled || return 0
   local env_file key value
   env_file="$(wordpress_chat_env_file)"
-  echo "
+  if wordpress_chat_roadie_platform_ready; then
+    echo "
         <key>ROADIE_PLATFORM</key>
         <string>$(xml_escape "$(wordpress_chat_roadie_platform_value)")</string>"
+  fi
   for key in WP_CODING_AGENTS_INBOUND_WORDPRESS_ENABLED \
     WP_CODING_AGENTS_INBOUND_WORDPRESS_ENDPOINT \
     WP_CODING_AGENTS_INBOUND_WORDPRESS_SIGNING_SECRET_ENV \

@@ -20,6 +20,12 @@
 #      ROADIE_CHANNELS_CONFIG gains a `wordpress:<context>` entry so
 #      ensureRuntime() admits the bound context instead of refusing with
 #      "Channel … is not configured".
+#   5. Roadie context binding — the wordpress platform plugin registers only
+#      when <roadie-config>/wordpress-context.json exists, and Roadie exits
+#      on an unknown platform. A missing file is created with one context
+#      bound to this site and agent, before the bridge renders, so a fresh
+#      install starts; an existing (operator-owned) file is never rewritten.
+#      `wordpress` joins ROADIE_PLATFORM only while that file exists.
 #
 # Once opted in, the env file is the durable record: upgrades converge without
 # repeating the flag. Without the flag and without that file, every hook here
@@ -140,6 +146,17 @@ wordpress_chat_endpoint() {
 # Roadie accepts several platforms via --platform/ROADIE_PLATFORM (roadie#297).
 wordpress_chat_roadie_platform_value() {
   printf '%s\n' "${WORDPRESS_CHAT_ROADIE_PLATFORMS:-discord,wordpress}"
+}
+
+# Whether the rendered Roadie service may list the `wordpress` platform. The
+# platform plugin registers only when wordpress-context.json exists, and
+# Roadie refuses to start on an unregistered platform ("Unknown chat
+# platform: wordpress"), so the platform waits for the binding file. A dry
+# run counts the file wordpress_chat_ensure_context would create.
+wordpress_chat_roadie_platform_ready() {
+  wordpress_chat_enabled || return 1
+  [ -f "$(wordpress_chat_context_file)" ] && return 0
+  [ "${DRY_RUN:-false}" = true ] && [ -n "${SITE_PATH:-}" ]
 }
 
 # The slug and runtime ID are interpolated into a PHP mu-plugin and a systemd
@@ -277,6 +294,82 @@ PY
   printf '%s\n' "$slug"
 }
 
+wordpress_chat_context_file() {
+  printf '%s/wordpress-context.json\n' "$(wordpress_chat_config_dir)"
+}
+
+# Installer-created Roadie config is owned by the service user, like the rest
+# of the Roadie config dir, and readable by Roadie (0644).
+wordpress_chat_own_config_file() {
+  local file="$1"
+  chmod 0644 "$file"
+  if [ "${LOCAL_MODE:-false}" != true ] && [ -n "${SERVICE_USER:-}" ]; then
+    chown "$SERVICE_USER:$(id -gn "$SERVICE_USER" 2>/dev/null || echo "$SERVICE_USER")" "$file" 2>/dev/null || true
+  fi
+}
+
+# Create wordpress-context.json when it is missing: one context, named after
+# the agent, bound to this site. The file is operator-owned once it exists:
+# an existing file is never rewritten, and one without a context for this
+# agent is reported instead of edited.
+wordpress_chat_ensure_context() {
+  wordpress_chat_enabled || return 0
+  local file slug outcome
+  file="$(wordpress_chat_context_file)"
+  slug="$(wordpress_chat_agent_slug)"
+  if [ -f "$file" ]; then
+    outcome="$(python3 - "$file" "$slug" <<'PY'
+import json, sys
+try:
+    contexts = json.load(open(sys.argv[1])).get("contexts") or {}
+    bound = any(isinstance(b, dict) and b.get("agentSlug") == sys.argv[2] for b in contexts.values())
+except (OSError, ValueError, AttributeError):
+    bound = False
+print("bound" if bound else "unbound")
+PY
+)"
+    if [ "$outcome" != bound ]; then
+      warn "  $file has no context bound to agent \"$slug\"; WordPress chat turns for it will be refused."
+      warn "  Add a context with \"agentSlug\": \"$slug\" and \"sitePath\" set to the site root."
+      ! declare -p PENDING_ITEMS >/dev/null 2>&1 || PENDING_ITEMS+=("Roadie wordpress-context.json context for agent $slug ($file)")
+    fi
+    return 0
+  fi
+  [ -n "${SITE_PATH:-}" ] || { warn "  wordpress_chat: SITE_PATH not set — skipping $file"; return 0; }
+  wordpress_chat_validate
+  if [ "${DRY_RUN:-false}" = true ]; then
+    echo -e "${BLUE:-}[dry-run]${NC:-} Would create $file (context \"$slug\" -> $SITE_PATH, agent $slug)"
+    return 0
+  fi
+  mkdir -p "$(dirname "$file")"
+  python3 - "$file" "$slug" "$SITE_PATH" <<'PY'
+import json, sys
+path, slug, site = sys.argv[1:4]
+config = {
+    "version": 1,
+    "defaultContext": slug,
+    "contexts": {slug: {"sitePath": site, "agentSlug": slug, "transport": ["wp"]}},
+}
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(config, handle, indent=2)
+    handle.write("\n")
+PY
+  wordpress_chat_own_config_file "$file"
+  log "  Created Roadie WordPress context binding: $file ($slug -> $SITE_PATH)"
+  ! declare -p UPDATED_ITEMS >/dev/null 2>&1 || UPDATED_ITEMS+=("Roadie WordPress context $slug ($file)")
+}
+
+# The Roadie config the wordpress platform needs to start: the context binding
+# and its channel entry. Run before the bridge renders (so the unit lists the
+# platform and references channels.yaml) and again from wordpress_chat_apply;
+# both steps are idempotent.
+wordpress_chat_prepare_roadie_config() {
+  wordpress_chat_enabled || return 0
+  [ "${EXTERNAL_WORDPRESS:-false}" != true ] || return 0
+  wordpress_chat_ensure_context
+  wordpress_chat_ensure_channel
+}
+
 wordpress_chat_channels_file() {
   printf '%s\n' "${ROADIE_CHANNELS_CONFIG:-$(wordpress_chat_config_dir)/channels.yaml}"
 }
@@ -354,6 +447,7 @@ print("manual")
 raise SystemExit(3)
 PY
 )" || status=$?
+  [ "$outcome" != created ] || wordpress_chat_own_config_file "$file"
   case "$outcome" in
     created|inserted|upgraded)
       log "  channels.yaml: $outcome \"$channel\" in $file"
@@ -523,7 +617,7 @@ wordpress_chat_apply() {
   log "WordPress chat: agent $(wordpress_chat_agent_slug) -> runtime $(wordpress_chat_runtime_id)"
   wordpress_chat_write_env
   wordpress_chat_write_adapter_config
-  wordpress_chat_ensure_channel
+  wordpress_chat_prepare_roadie_config
   wordpress_chat_install_connector_files
   wordpress_chat_install_connector_service
 }
