@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.4.6] - 2026-12-22
+
+### Changed
+- Update homeboy to 0.562.3
+  - read runner job and remote run IDs from their typed run fields
+  - drop converged controller-scratch rows from the index
+  - report an accepted cancel that is still settling
+  - fail when an analyzer cannot start and show why
+  - keep a step alive until its process group ends
+  - read failing tests past error: lines printed by passing tests
+
 ## [5.4.5] - 2026-12-22
 
 ### Changed
