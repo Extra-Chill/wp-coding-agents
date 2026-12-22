@@ -27,6 +27,7 @@ require_once __DIR__ . '/src/HostCapabilities.php';
 require_once __DIR__ . '/src/PluginUpdates.php';
 require_once __DIR__ . '/src/SiteAgentSetup.php';
 require_once __DIR__ . '/src/Onboarding.php';
+require_once __DIR__ . '/src/WordPressComConversations.php';
 
 // A leftover mu-plugin copy of the runtime bridge loads first; skip ours entirely so old and new code never mix.
 if (!\class_exists('WpCodingAgents_Inbound_Events', false)) {
@@ -74,3 +75,4 @@ PluginUpdates::register();
 add_action('plugins_loaded', array(SiteAgentSetup::class, 'register_memory'), 30);
 add_action('wp_abilities_api_init', array(SiteAgentSetup::class, 'register_ability'));
 Onboarding::register();
+WordPressComConversations::register();

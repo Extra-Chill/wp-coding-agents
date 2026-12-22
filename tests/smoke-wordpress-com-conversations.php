@@ -1,0 +1,105 @@
+<?php
+/** What the site does with each WordPress.com answer to a scheduled message: done, try again, or give up. */
+declare( strict_types=1 );
+
+namespace Automattic\Jetpack\Connection {
+	class Client { public static function wpcom_json_api_request_as_user( ...$args ): array { $GLOBALS['token_user'] = \get_current_user_id(); return $GLOBALS['token_response']; } }
+	class Manager { public function is_user_connected( int $id ): bool { return 7 === $id; } }
+}
+
+namespace WpCodingAgents\Integration {
+	class HostCapabilities { public static bool $beside = false; public static function runs_beside_wordpress(): bool { return self::$beside; } }
+}
+
+namespace {
+	const ABSPATH = __DIR__ . '/';
+	const MINUTE_IN_SECONDS = 60;
+	const DAY_IN_SECONDS = 86400;
+	class WP_Error { public function __construct( private string $code = '', private string $message = '', public mixed $data = null ) {} public function get_error_code(): string { return $this->code; } public function get_error_message(): string { return $this->message; } }
+	class Jetpack_Options { public static function get_option( string $name ): int { return 42; } }
+	class WpCodingAgents_Runtime_Sessions {}
+	/** The queue itself is covered by smoke-inbound-event-bridge.php. */
+	class WpCodingAgents_Inbound_Events {
+		public static array $queued = array(); public static array $outcome = array(); public static int $recent = 0;
+		public static function count_since( string $source, int $seconds ): int { return self::$recent; }
+		public static function submit( array $event ): array { self::$queued[] = array( 'id' => 1, 'lease_token' => 'lease', 'attempts' => 1, 'event' => $event ); return array( 'id' => 1, 'new' => true ); }
+		public static function claim( string $runtime ): ?array { return array_shift( self::$queued ); }
+		public static function retry( int $id, string $lease, int $delay ): bool { self::$outcome[] = "retry in $delay"; return true; }
+		public static function acknowledge( int $id, string $lease ): bool { self::$outcome[] = 'acknowledged'; return true; }
+		public static function schedule_runtime_wake( string $runtime, int $delay, string $reason ): bool { self::$outcome[] = "wake in $delay"; return true; }
+	}
+	$user = 7; $logged = array(); $sent = array(); $answer = null;
+	function is_wp_error( mixed $value ): bool { return $value instanceof WP_Error; }
+	function wp_json_encode( mixed $value ): string { return json_encode( $value ); }
+	function wp_generate_uuid4(): string { return '00000000-0000-4000-8000-000000000001'; }
+	function add_filter( ...$args ): void {}
+	function add_action( string $hook, callable $callback, ...$args ): void { $GLOBALS['actions'][ $hook ] = $callback; }
+	function apply_filters( string $hook, mixed $value ): mixed { return $value; }
+	function do_action( string $hook, mixed ...$args ): void { $GLOBALS['logged'][] = $args[1]; }
+	function get_current_user_id(): int { return $GLOBALS['user']; }
+	function wp_set_current_user( int $id ): void { $GLOBALS['user'] = $id; }
+	function wp_get_current_user(): object { return (object) array( 'ID' => $GLOBALS['user'], 'user_login' => 'owner' ); }
+	function wp_remote_post( string $url, array $args ): array|WP_Error { $GLOBALS['sent'][] = array( $url, $args ); return $GLOBALS['answer']; }
+	function wp_remote_retrieve_response_code( array $response ): int { return $response['code']; }
+	function wp_remote_retrieve_body( array $response ): string { return $response['body']; }
+
+	require __DIR__ . '/../carried-plugins/wp-coding-agents-integration/src/WordPressComConversations.php';
+	use WpCodingAgents\Integration\HostCapabilities;
+	use WpCodingAgents\Integration\WordPressComConversations as Conversations;
+	use WpCodingAgents_Inbound_Events as Queue;
+
+	$failures = 0;
+	$assert   = static function ( string $name, bool $ok ) use ( &$failures ): void { echo ( $ok ? 'PASS' : 'FAIL' ) . ": $name\n"; $failures += $ok ? 0 : 1; };
+	$input    = array( 'connector' => 'wordpress-com', 'recipient' => 'owner', 'message' => 'Count the posts.', 'conversation_id' => 'chat-1' );
+	$task     = static fn( string $state, array $parts = array() ): array => array( 'code' => 200, 'body' => json_encode( array( 'result' => array( 'task' => array( 'status' => array( 'state' => $state, 'message' => array( 'parts' => $parts ) ) ) ) ) ) );
+	$token    = array( 'code' => 200, 'body' => '{"token":"jwt"}' );
+
+	$assert( 'claims only its own connector', null === Conversations::maybe_claim( null, array( 'connector' => 'slack' ) ) && is_callable( Conversations::maybe_claim( null, $input ) ) );
+	HostCapabilities::$beside = true;
+	$assert( 'leaves a site that runs its own agent alone', null === Conversations::maybe_claim( null, $input ) );
+	HostCapabilities::$beside = false;
+	$assert( 'refuses another user\'s conversation', 'wp_coding_agents_conversation_recipient' === Conversations::queue( array( 'recipient' => 'someone' ) + $input )->get_error_code() );
+	Queue::$recent = Conversations::DAILY_LIMIT;
+	$assert( 'refuses past the daily limit', 'wp_coding_agents_conversation_limit' === Conversations::queue( $input )->get_error_code() );
+	Queue::$recent = 0;
+
+	// Each answer, the attempt it came on, and what the site does next.
+	$busy = $task( 'TASK_STATE_FAILED', array( array( 'text' => 'Busy.' ), array( 'data' => array( 'code' => 'agent_runtime_busy' ) ) ) );
+	foreach ( array(
+		'an answered message is done'                => array( $task( 'TASK_STATE_COMPLETED' ), 1, array( 'acknowledged' ), 0 ),
+		'a long turn goes on without the site'       => array( new WP_Error( 'http', 'cURL error 28: Operation timed out after 30000 milliseconds' ), 1, array( 'acknowledged' ), 0 ),
+		'a busy conversation is tried again'         => array( $busy, 2, array( 'retry in 120', 'wake in 120' ), 0 ),
+		'a failed connection is tried again'         => array( new WP_Error( 'http', 'cURL error 28: Connection timed out after 10000 milliseconds' ), 1, array( 'retry in 60', 'wake in 60' ), 0 ),
+		'a rate limit is tried again'                => array( array( 'code' => 429, 'body' => '' ), 1, array( 'retry in 60', 'wake in 60' ), 0 ),
+		'a message still refused at the end is logged' => array( $busy, Conversations::MAX_ATTEMPTS, array( 'acknowledged' ), 1 ),
+		'a turn that failed is never repeated'       => array( $task( 'TASK_STATE_FAILED', array( array( 'text' => 'Broke.' ) ) ), 1, array( 'acknowledged' ), 1 ),
+		'a gateway error is never repeated'          => array( array( 'code' => 504, 'body' => '' ), 1, array( 'acknowledged' ), 1 ),
+	) as $name => list( $answer, $attempt, $outcome, $errors ) ) {
+		$token_response = $token;
+		Queue::$outcome = $logged = array();
+		Conversations::queue( $input );
+		Queue::$queued[0]['attempts'] = $attempt;
+		wp_set_current_user( 0 );
+		Conversations::deliver( 'wordpress-com' );
+		$assert( $name, $outcome === Queue::$outcome && $errors === count( $logged ) && 7 === $token_user && 0 === $user );
+		wp_set_current_user( 7 );
+	}
+	$message = json_decode( $sent[0][1]['body'], true )['params']['message'];
+	$assert( 'sends to the conversation as the user, marked as automation', str_ends_with( $sent[0][0], '/sites/42/ai/agent/site-agent' ) && 'Bearer jwt' === $sent[0][1]['headers']['Authorization'] && 'chat-1' === $message['contextId'] && "Count the posts.\n\n" . Conversations::NOTICE === $message['parts'][0]['text'] );
+
+	$count          = count( $sent );
+	$token_response = array( 'code' => 500, 'body' => '' );
+	Queue::$outcome = array();
+	Conversations::queue( $input );
+	Conversations::deliver( 'wordpress-com' );
+	$assert( 'without a token nothing is sent and it is tried again', $count === count( $sent ) && 'retry in 60' === Queue::$outcome[0] );
+
+	Conversations::register();
+	$token_response = $token;
+	$answer         = $task( 'TASK_STATE_COMPLETED' );
+	Queue::$queued  = Queue::$outcome = array();
+	Conversations::queue( $input );
+	$actions['action_scheduler_run_queue']();
+	$assert( 'a message whose wake was lost goes out with the next scheduler run', array( 'acknowledged' ) === Queue::$outcome );
+	exit( $failures ? 1 : 0 );
+}
