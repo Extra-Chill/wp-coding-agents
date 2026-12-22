@@ -46,6 +46,7 @@ Request:
 | `deadline_ms` | integer | no | The turn is stopped after this long and ends with `timeout`. |
 | `env` | object of strings | no | Environment variables for the tools this turn runs. |
 | `persist` | boolean | no, default `true` | `false`: the conversation is ephemeral. The implementation keeps no transcript on disk, doesn't restore or save it, and forgets it when the turn ends. |
+| `tools` | string[] | no | The only tools this turn may run, by name; `[]` allows none. The implementation refuses any other call, and doesn't run commands or expand templates in the message. Without it, the turn has all the agent's tools. |
 | `steer` | boolean | no, default `false` | `true`: deliver the message only into a running turn of the conversation. See [steer](#a-message-during-a-running-turn-steer). |
 
 Unknown fields are rejected with `400`, and so is an invalid field.
@@ -71,7 +72,7 @@ Implementations may add fields to records, but never new `type` values. Callers 
 
 When a turn arrives for a conversation that already has one running, the implementation delivers the new message into the running turn, the same way a user typing mid-turn would. It then answers the new request at once with a single `{"type":"turn_result","status":"steered","reply":""}`. The running turn's own result and reply cover both messages. If the running turn is ending and can no longer take a message, the new request waits for it and then runs as a turn of its own.
 
-In a shared conversation, the authenticated speaker is the acting user for their turn, while the agent remains the runtime principal. The hosted caller must only steer a running turn with a message from the same speaker or one with equivalent turn authority. A message from a speaker with different authority must wait for a new turn under that speaker's authority. The `wca-turn/1` endpoint does not compare speaker authority itself.
+In a shared conversation, the authenticated speaker is the acting user for their turn, while the agent remains the runtime principal. The hosted caller must only steer a running turn with a message from the same speaker or one with equivalent turn authority. A message from a speaker with different authority must wait for a new turn under that speaker's authority. The `wca-turn/1` endpoint compares only `tools`: a message whose `tools` differ from the running turn's is never steered. It runs as a turn of its own, or with `steer: true` gets the `409` below. Any other difference in authority is the caller's to check.
 
 A caller that must not start a new turn sends `steer: true`:
 - If the conversation has a running turn that can take a message, the message is delivered into it, and the response is the usual `200` stream with the single record `{"type":"turn_result","status":"steered","reply":""}`.
