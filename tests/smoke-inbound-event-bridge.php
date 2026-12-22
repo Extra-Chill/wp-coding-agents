@@ -182,21 +182,17 @@ $dispatch_cases = array(
 );
 foreach ( $dispatch_cases as $name => [ $input, $check ] ) { $assert( "Dispatch: $name", $check( $dispatch( $input ) ) ); }
 
-// Non-final A2A task messages are not replies; retry them on the same lease budget.
+// Unfinished A2A task messages are not replies; retry them on the same lease budget.
 $options['wp_coding_agents_inbound_event_adapter_config']['runtime-a2a']['runtimes']['a2a-long'] = array(
 	'endpoint' => 'https://remote.example/a2a',
 	'auth' => array( 'username' => 'remote-user', 'application_password' => 'app password' ),
 	'timeout' => 999,
 );
-$states = array( 'working', 'input-required' );
-add_filter( 'pre_http_request', static function( mixed $preempt, array $args, string $url ) use ( &$states ): mixed {
+$tasks = array_map( static fn( string $state ): array => array( 'status' => array( 'state' => $state, 'message' => array( 'parts' => array( array( 'text' => 'status text' ) ) ) ) ), array( 'TASK_STATE_SUBMITTED', 'TASK_STATE_WORKING', 'TASK_STATE_COMPLETED', 'TASK_STATE_INPUT_REQUIRED', 'TASK_STATE_REJECTED' ) );
+add_filter( 'pre_http_request', static function( mixed $preempt, array $args, string $url ) use ( &$tasks ): mixed {
 	if ( 'https://remote.example/a2a' !== $url ) { return $preempt; }
 	$request = json_decode( $args['body'], true );
-	return array( 'code' => 200, 'body' => wp_json_encode( array(
-		'jsonrpc' => '2.0', 'id' => $request['id'], 'result' => array(
-			'kind' => 'task', 'status' => array( 'state' => array_shift( $states ), 'message' => array( 'parts' => array( array( 'kind' => 'text', 'text' => 'not a final answer' ) ) ) ),
-		),
-	) ) );
+	return array( 'code' => 200, 'body' => wp_json_encode( array( 'jsonrpc' => '2.0', 'id' => $request['id'], 'result' => array( 'task' => array_shift( $tasks ) ) ) ) );
 }, 10, 3 );
 $http_calls = array();
 WpCodingAgents_Inbound_Events::submit( array_merge( $event, array(
@@ -207,9 +203,19 @@ foreach ( array( 1, 2 ) as $attempt ) {
 	$key = array_key_last( $wpdb->rows );
 	$wpdb->rows[ $key ]['available_at'] = current_time( 'mysql', true );
 	WpCodingAgents_Runtime_Http::deliver( 'a2a-long' );
-	$assert( 'A2A non-final task releases its lease and backs off without posting a reply', 'queued' === $wpdb->rows[ $key ]['status'] && $attempt === $wpdb->rows[ $key ]['attempts'] && $wpdb->rows[ $key ]['available_at'] > current_time( 'mysql', true ) && false !== wp_next_scheduled( 'wp_coding_agents_runtime_wake', array( 'a2a-long', 'retry' ) ) && 'wp_coding_agents_inbound_event_queued' === end( $actions )[0] );
+	$assert( 'A2A unfinished task releases its lease and backs off without posting a reply', 'queued' === $wpdb->rows[ $key ]['status'] && $attempt === $wpdb->rows[ $key ]['attempts'] && $wpdb->rows[ $key ]['available_at'] > current_time( 'mysql', true ) && false !== wp_next_scheduled( 'wp_coding_agents_runtime_wake', array( 'a2a-long', 'retry' ) ) && 'wp_coding_agents_inbound_event_queued' === end( $actions )[0] );
 }
 $assert( 'A2A retries keep the same turn ID, cap the timeout, and use application passwords only in the header', 2 === count( $http_calls ) && $http_calls[0][1]['body'] === $http_calls[1][1]['body'] && WpCodingAgents_Inbound_Events::lease_seconds() - 30 === $http_calls[0][1]['timeout'] && 'Basic ' . base64_encode( 'remote-user:apppassword' ) === $http_calls[0][1]['headers']['Authorization'] && ! str_contains( $wpdb->rows[ $key ]['envelope'], 'app password' ) && ! str_contains( $http_calls[0][1]['body'], 'local-only' ) );
+
+$a2a = WpCodingAgents_Runtime_A2a::runtime( 'a2a-long' );
+foreach ( array( 'completed task without artifacts' => 'completed', 'agent question' => 'completed', 'rejected task' => 'failed' ) as $name => $status ) {
+	$assert( "A2A $name ends the turn as $status with the status text", array( 'text' => 'status text', 'status' => $status, 'retry' => false ) === WpCodingAgents_Runtime_A2a::send( $a2a, json_decode( $wpdb->rows[ $key ]['envelope'], true ) ) );
+}
+$allowed = array_filter( array( 'http://localhost:9000/a2a', 'http://127.0.0.1/a2a', 'http://[::1]:9000/a2a', 'http://remote.example/a2a', 'http://localhost.example/a2a', 'http://localhost@remote.example/a2a', 'ftp://localhost/a2a' ), static function( string $endpoint ) use ( &$options ): bool {
+	$options['wp_coding_agents_inbound_event_adapter_config']['runtime-a2a']['runtimes']['a2a-local'] = array( 'endpoint' => $endpoint, 'auth' => array( 'bearer_token' => 'local' ) );
+	return null !== WpCodingAgents_Runtime_A2a::runtime( 'a2a-local' );
+} );
+$assert( 'A2A allows http:// only for an agent on the same computer', array( 0, 1, 2 ) === array_keys( $allowed ) );
 
 // The constant replaces the option per adapter (defined last so earlier cases stay constant-free).
 $options['wp_coding_agents_inbound_event_adapter_config'] = array( 'probe' => array( 'from' => 'option' ), 'probe-option' => array( 'from' => 'option' ) );

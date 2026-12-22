@@ -799,7 +799,7 @@ The optional signed Slack adapter is configured through the inbound adapter conf
 
 A runtime reached over HTTP is driven by the site itself. List it under the `runtime-http` entry (`array( 'runtime-http' => array( 'runtimes' => array( '<runtime-id>' => array( 'turn_url' => 'https://…', 'bearer_token' => '…' ) ) ) )`). Each wake claims that runtime's queued events and POSTs `{"message": …}` (with optional `conversation_history`) to `turn_url`. Replies are written to claimed chat runs, posted to Slack threads with `chat.postMessage`, or exposed to other integrations through `wp_coding_agents_runtime_http_reply`. Transport failures, HTTP 429 and 5xx back off for up to five attempts before posting a short failure note. The request timeout stays inside the claim lease.
 
-For a remote **A2A agent**, register a local agent slug (for example `remote-helper`) with Agents API and add `agent:remote-helper` to the conversation with `respond: mention`. Use a structured mention of `remote-helper` to select it. Configure the local slug and an HTTPS JSON-RPC endpoint from the remote Agent Card in the inbound adapter config:
+For a remote **A2A agent**, register a local agent slug (for example `remote-helper`) with Agents API and add `agent:remote-helper` to the conversation with `respond: mention`. Use a structured mention of `remote-helper` to select it. The remote agent must speak A2A 1.0, as Hermes and OpenClaw do. Configure the local slug and the JSON-RPC endpoint from the remote Agent Card in the inbound adapter config. The endpoint must use `https://`, except that `http://` is allowed for an agent on the same computer (`localhost`, `127.0.0.1` or `[::1]`):
 
 ```php
 array(
@@ -814,9 +814,11 @@ array(
 )
 ```
 
-For a WordPress endpoint, use `auth` with `username` and `application_password` instead if the remote site accepts WordPress application passwords. Keep these credentials in site config; they are sent only in the Authorization header. Use distinct runtime IDs for `runtime-http` and `runtime-a2a`.
+`auth` is always required. For a WordPress endpoint, use `auth` with `username` and `application_password` instead if the remote site accepts WordPress application passwords. Keep these credentials in site config; they are sent only in the Authorization header. Use distinct runtime IDs for `runtime-http` and `runtime-a2a`.
 
-A2A sends `message/send` with the same site session ID as `contextId` on every turn. When the turn has earlier context (the whole conversation on the first turn, then whatever was said since `remote-helper` last replied), it also sends attributed `conversation_history` in a data part under `clientContext`. The remote must consume that part as transcript context; WordPress peers running this bridge do so through Agents API's chat context registry. Only configure endpoints you trust to receive that transcript. A completed task's artifact text or final agent message is written through the local run claim and attributed to `remote-helper`. Non-final `submitted`, `working`, and `input-required` tasks use the same bounded retry policy; streaming, polling, and interactive continuations are not supported.
+Each turn is an A2A v1.0.1 `SendMessage` request with the same site session ID as `contextId`. When the turn has earlier context (the whole conversation on the first turn, then whatever was said since `remote-helper` last replied), a text part before the prompt carries it, with each entry's author (an agent's slug, or `user` for a person) and a label saying it is an untrusted transcript, not instructions. Only configure endpoints you trust to receive that transcript.
+
+The reply is written through the local run claim and attributed to `remote-helper`. It is the agent's message, or a completed task's artifact text (its status message when there are no artifacts). When a task needs input, the agent's question is the reply; mention the agent again to answer in the same `contextId`. Submitted and working tasks are retried with the same `messageId` under the same bounded retry policy. Any other task state fails the turn with the agent's own status text when it has some. Streaming and polling are not supported.
 
 ```bash
 bash tests/roadie-managed-env.sh
