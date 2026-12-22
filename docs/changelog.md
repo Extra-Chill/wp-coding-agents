@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.4.18] - 2026-12-22
+
+### Fixed
+- build routed turns from the saved conversation
+
 ## [5.4.17] - 2026-12-22
 
 ### Changed
