@@ -40,7 +40,7 @@ def claim_error(value, runtime_id):
     if not has_lease(value) or set(value) - {"attempts"} != {"id", "lease_token", "event"}:
         return "invalid claim envelope"
     event = value["event"]
-    if not isinstance(event, dict) or set(event) - {"attachments", "conversation_history"} != REQUIRED or not all(isinstance(event[key], str) and event[key] and len(event[key]) <= 65535 for key in REQUIRED - {"attributes"}):
+    if not isinstance(event, dict) or set(event) - {"attachments", "conversation_history", "judge"} != REQUIRED or not all(isinstance(event[key], str) and event[key] and len(event[key]) <= 65535 for key in REQUIRED - {"attributes"}):
         return "invalid event fields"
     attachments = event.get("attachments", [])
     if not isinstance(attachments, list) or len(attachments) > 8 or not all(isinstance(entry, dict) and entry for entry in attachments):
@@ -52,6 +52,10 @@ def claim_error(value, runtime_id):
                            and entry["role"] in ("user", "assistant") and isinstance(entry["content"], str)
                            and ("agent_slug" not in entry or isinstance(entry["agent_slug"], str)) for entry in history)):
             return "invalid conversation history"
+    if "judge" in event:
+        judge = event["judge"]
+        if event["source"] != "agents-chat" or event["type"] != "chat_message" or not isinstance(judge, dict) or set(judge) != {"criteria"} or not isinstance(judge["criteria"], str):
+            return "invalid judge field"
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", event["source"]) or len(event["external_id"]) > 191:
         return "invalid event identifiers"
     if event["runtime_id"] != runtime_id:
@@ -59,7 +63,9 @@ def claim_error(value, runtime_id):
     attributes = event["attributes"]
     if not isinstance(attributes, dict) or len(attributes) > 8 or not all(isinstance(k, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", k) and isinstance(v, str) and v and len(v) <= 191 for k, v in attributes.items()):
         return "invalid event attributes"
-    if len(json.dumps(event, separators=(",", ":")).encode()) > 8192:
+    # A chat turn holds a person's whole message, so the site allows it more (MAX_CHAT_ENVELOPE_BYTES).
+    limit = 524288 if event["source"] == "agents-chat" and event["type"] == "chat_message" else 8192
+    if len(json.dumps(event, separators=(",", ":")).encode()) > limit:
         return "event exceeds size limit"
     return None
 
