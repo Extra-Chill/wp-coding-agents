@@ -512,7 +512,7 @@ $room_turn = static function( string $slug, string $run_id, array $extra = array
 	return is_callable( $handler ) ? $handler( $input ) : $handler;
 };
 $asked = array( 'client_context' => array( 'runtime_id' => 'user-7-host' ) );
-$claim_room = static fn( string $session_id = 'ctx-room' ): mixed => $ability( 'claim-runtime-turn', array( 'runtime_id' => 'user-7-host', 'session_id' => $session_id ) );
+$claim_room = static fn( string $session_id = 'ctx-room' ): mixed => $ability( 'claim-runtime-turn', array( 'runtime_id' => 'user-7-host', 'session_id' => $session_id, 'lease_seconds' => 900 ) );
 foreach ( array( 'plain-one', 'plain-two' ) as $slug ) {
 	$pending = $room_turn( $slug, 'run_room_' . $slug, $asked );
 	$other_room = $claim_room( 'another-room' );
@@ -520,6 +520,8 @@ foreach ( array( 'plain-one', 'plain-two' ) as $slug ) {
 	$stolen = $claim_room();
 	$current_user_id = 7;
 	$claimed = $claim_room();
+	$leases = array_column( $wpdb->rows, 'lease_expires_at', 'id' );
+	$assert( "the claim of $slug is held for as long as its owner asked", abs( strtotime( ( $leases[ $claimed['claim']['id'] ?? 0 ] ?? '' ) . ' UTC' ) - time() - 900 ) < 30 );
 	$ack = array( 'claim_id' => $claimed['claim']['id'] ?? 0, 'lease_token' => $claimed['claim']['lease_token'] ?? '' );
 	$current_user_id = 8;
 	$foreign_ack = $ability( 'ack-runtime-turn', $ack );

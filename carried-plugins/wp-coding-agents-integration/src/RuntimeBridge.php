@@ -326,9 +326,9 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		}
 
 		/** Atomically recover stale leases and claim one available event, optionally of one conversation only. */
-		public static function claim( ?string $runtime_id = null, ?int $user_id = null, ?string $conversation_id = null ): ?array {
+		public static function claim( ?string $runtime_id = null, ?int $user_id = null, ?string $conversation_id = null, int $lease_seconds = self::LEASE_SECONDS ): ?array {
 			global $wpdb;
-			$now = current_time( 'mysql', true ); $token = wp_generate_uuid4(); $until = gmdate( 'Y-m-d H:i:s', time() + self::LEASE_SECONDS );
+			$now = current_time( 'mysql', true ); $token = wp_generate_uuid4(); $until = gmdate( 'Y-m-d H:i:s', time() + $lease_seconds );
 			$wpdb->query( $wpdb->prepare( "UPDATE " . self::table() . " SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at = %s WHERE status = 'leased' AND lease_expires_at < %s", $now, $now ) );
 			$owner = null === $runtime_id ? "runtime_id <> ''" : $wpdb->prepare( 'runtime_id = %s', $runtime_id );
 			if ( null !== $user_id ) { $owner .= ' AND ' . self::registered_runtime_scope( $user_id ); }
@@ -895,6 +895,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 					'runtime_id' => $runtime,
 					'session_id' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 191 ),
 					'wait_seconds' => array( 'type' => 'integer', 'minimum' => 0, 'maximum' => 25 ),
+					'lease_seconds' => array( 'type' => 'integer', 'minimum' => 30, 'maximum' => 3600 ),
 				) ),
 				'ack-runtime-turn' => array( 'Acknowledge Runtime Turn', 'Acknowledge a leased event for a runtime owned by the current user.', 'acknowledge', array( 'claim_id', 'lease_token' ), array(
 					'claim_id' => array( 'type' => 'integer', 'minimum' => 1 ),
@@ -988,7 +989,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 			$deadline = microtime( true ) + min( 25, max( 0, (int) ( $input['wait_seconds'] ?? 0 ) ) );
 			do {
 				if ( ! $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$table} WHERE runtime_id = %s AND user_id = %d AND active = 1", $runtime_id, $user_id ) ) ) { return self::forbidden(); }
-				$claim = WpCodingAgents_Inbound_Events::claim( $runtime_id, $user_id, $input['session_id'] ?? null );
+				$claim = WpCodingAgents_Inbound_Events::claim( $runtime_id, $user_id, $input['session_id'] ?? null, (int) ( $input['lease_seconds'] ?? WpCodingAgents_Inbound_Events::lease_seconds() ) );
 				if ( null !== $claim ) { return array( 'status' => 'claimed', 'claim' => $claim ); }
 				$remaining = $deadline - microtime( true );
 				if ( $remaining <= 0 ) { break; }
