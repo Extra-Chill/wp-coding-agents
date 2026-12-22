@@ -35,9 +35,9 @@ install_source_sync_managed_file "$src" "$dest" "managed plugin"
 
 # --- identical re-run is a no-op ---------------------------------------------
 UPDATED_ITEMS=()
-before="$(stat -f %m "$dest" 2>/dev/null || stat -c %Y "$dest")"
+before="$(stat -c %Y "$dest" 2>/dev/null || stat -f %m "$dest")"
 install_source_sync_managed_file "$src" "$dest" "managed plugin"
-after="$(stat -f %m "$dest" 2>/dev/null || stat -c %Y "$dest")"
+after="$(stat -c %Y "$dest" 2>/dev/null || stat -f %m "$dest")"
 
 [ "$before" = "$after" ] || fail "identical re-run rewrote the destination"
 [ "${#UPDATED_ITEMS[@]}" -eq 0 ] || fail "identical re-run should report no updated items"
