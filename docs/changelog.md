@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.5.2] - 2026-12-22
+
+### Changed
+- Update intelligence to 1.2.0
+  - add a capability for reading a private wiki only
+
+### Fixed
+- tell runtimes when an agent decides whether to answer
+
 ## [5.5.1] - 2026-12-22
 
 ### Fixed
