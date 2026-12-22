@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.4.11] - 2026-12-22
+
+### Fixed
+- save the person's message in runtime-backed chats
+
 ## [5.4.10] - 2026-12-22
 
 ### Fixed
