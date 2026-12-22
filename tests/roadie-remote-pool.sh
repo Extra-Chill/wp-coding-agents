@@ -87,6 +87,56 @@ bridge_update_systemd >/dev/null 2>&1
 printf '%s\n' "${PENDING_ITEMS[@]}" | grep -qF "Roadie pool client key"; check $? "missing key is a pending item"
 [ "$(grep -c 'pool-key is missing' "$TMP/warn.log")" -eq 1 ]; check $? "reported once"
 
+echo "==> fresh install with ROADIE_POOL_KEY: no missing-key report, pool vars rendered"
+# setup passes the key in the environment; the bridge writes it to the
+# secrets dir during the install. The readiness report must look after that
+# write, not before it, or a correctly configured host is told its key is
+# missing and gets a pending item for it.
+FRESH="$TMP/fresh"
+(
+  ROADIE_SECRETS_ROOT="$FRESH/secrets"
+  SYSTEMD_UNIT_DIR="$FRESH/systemd"
+  mkdir -p "$SYSTEMD_UNIT_DIR"
+  FRESH_KEY_FILE="$FRESH/secrets/roadie/pool-key"
+  reset
+  ROADIE_POOL_URL="$POOL_URL" ROADIE_POOL_URL_EXPLICIT=true
+  export ROADIE_POOL_KEY="rpk_fresh_key"
+  _roadie_require_identity_ability() { :; }
+  _roadie_provision_package() { :; }
+  _roadie_provision_recorder() { :; }
+  _roadie_sync_assets() { :; }
+  _roadie_register_cli_channel() { :; }
+  _roadie_reconcile_existing_project_paths() { :; }
+  _roadie_node_preflight() { return 0; }
+  roadie_migrate_from_kimaki() { :; }
+  _roadie_verify_migration_health() { :; }
+  bridge_install >/dev/null 2>&1
+  status=0
+  [ "$(cat "$FRESH_KEY_FILE" 2>/dev/null)" = rpk_fresh_key ] || { echo "  FAIL key not written on the fresh install"; status=1; }
+  if grep -q 'pool-key is missing' "$TMP/warn.log"; then echo "  FAIL fresh install with the key reported it missing"; status=1; fi
+  if printf '%s\n' "${PENDING_ITEMS[@]}" | grep -qF "Roadie pool client key"; then echo "  FAIL fresh install with the key left a pending item"; status=1; fi
+  grep -qFx "Environment=ROADIE_POOL_URL=$POOL_URL" "$SYSTEMD_UNIT_DIR/roadie.service" || { echo "  FAIL fresh unit lacks ROADIE_POOL_URL"; status=1; }
+  grep -qFx "Environment=ROADIE_POOL_KEY_FILE=$FRESH_KEY_FILE" "$SYSTEMD_UNIT_DIR/roadie.service" || { echo "  FAIL fresh unit lacks ROADIE_POOL_KEY_FILE"; status=1; }
+
+  # Upgrade path (bridge_sync_config) on a host whose key file is new this run.
+  rm -f "$FRESH_KEY_FILE"
+  reset
+  export ROADIE_POOL_KEY="rpk_fresh_key"
+  bridge_sync_config >/dev/null 2>&1
+  if grep -q 'pool-key is missing' "$TMP/warn.log"; then echo "  FAIL upgrade sync with the key reported it missing"; status=1; fi
+
+  # Dry run: nothing is written, but the key passed this run will be.
+  rm -f "$FRESH_KEY_FILE"
+  reset
+  export ROADIE_POOL_KEY="rpk_fresh_key"
+  DRY_RUN=true
+  bridge_sync_config >/dev/null 2>&1
+  if grep -q 'pool-key is missing' "$TMP/warn.log"; then echo "  FAIL dry run with the key reported it missing"; status=1; fi
+  _roadie_template_env /usr/bin | grep -qFx "Environment=ROADIE_POOL_KEY_FILE=$FRESH_KEY_FILE" || { echo "  FAIL dry-run render omits the pool the real run enables"; status=1; }
+  exit "$status"
+)
+check $? "a key passed this run is never reported missing, and the first unit carries the pool"
+
 echo "==> ROADIE_POOL_KEY is stored as a 0600 secret and both keys render once"
 reset
 export ROADIE_POOL_KEY="rpk_test_key"
