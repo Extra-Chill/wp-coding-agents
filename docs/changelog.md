@@ -1,5 +1,21 @@
 # Changelog
 
+## [5.4.2] - 2026-12-22
+
+### Changed
+- Update homeboy to 0.562.1
+  - drop runner-binding metadata copies in favour of lab_handoff, runner_job_terminal and run_owners
+  - execution scheduling and step failure state as typed fields
+  - release recorded Cook reservations without loading payloads
+  - accept a v-prefixed --version
+  - adopt a candidate from its clean base and name paths blocking adoption
+  - add `runs find` to resolve PR, SHA, branch and id handles to persisted runs
+  - stop inheriting workload-scoped TMPDIR into spawned daemons
+  - exclude dependency hydration writes from Lab candidates
+  - derive Cook worktrees from registered primary checkouts
+  - reject bases missing from origin before admission
+  - and 1 more
+
 ## [5.4.1] - 2026-12-21
 
 ### Changed
