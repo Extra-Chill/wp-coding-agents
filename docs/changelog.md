@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.4.13] - 2026-12-22
+
+### Changed
+- Update @extrachill/roadie to 0.108.1
+  - add columns schema.sql gained to tables in existing databases
+
+### Fixed
+- keep plugin self-updates working if the repository moves
+- start a fresh WordPress-chat install and keep the Kimaki migration from rolling back
+
 ## [5.4.12] - 2026-12-22
 
 ### Fixed
