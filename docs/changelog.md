@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.4.20] - 2026-12-22
+
+### Changed
+- Update homeboy to 0.565.3
+  - index the stale-job and workflow-child lookups
+  - stop the test wrapper hiding crashes and lost output, and leaking temp directories
+  - hold Lab Cooks for their --after prerequisites
+  - recover the finished candidate of an attempt from a retired layout
+  - judge each check by its latest run
+
 ## [5.4.19] - 2026-12-22
 
 ### Fixed
