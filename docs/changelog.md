@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.5.1] - 2026-12-22
+
+### Fixed
+- let remote A2A 1.0 agents answer in site conversations
+
 ## [5.5.0] - 2026-12-22
 
 ### Added
