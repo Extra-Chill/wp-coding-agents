@@ -799,9 +799,20 @@ _roadie_remote_pool_url() {
 }
 
 # Succeeds when the unit should run against the remote pool.
+#
+# The bridge reports readiness before _roadie_install_secrets writes a key
+# passed this run (ROADIE_POOL_KEY), so that key is not "missing": a dry run
+# renders the pool it will enable, and a live run waits for the key file
+# without a report. The key file still decides a live render, so a unit never
+# points at a key that was not written; when the write needs root,
+# _roadie_install_secrets reports that itself.
 _roadie_remote_pool_ready() {
   _roadie_remote_pool_url >/dev/null || return 1
   [ -s "$(_roadie_pool_key_file)" ] && return 0
+  if [ -n "${ROADIE_POOL_KEY:-}" ]; then
+    [ "${DRY_RUN:-false}" = true ]
+    return
+  fi
   if [ "${ROADIE_POOL_KEY_REPORTED:-false}" != true ]; then
     ROADIE_POOL_KEY_REPORTED=true
     warn "  ROADIE_POOL_URL is set but $(_roadie_pool_key_file) is missing; Roadie keeps its local credential pool."
