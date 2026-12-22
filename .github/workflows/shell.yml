@@ -8,8 +8,13 @@ on:
 
 jobs:
   syntax:
-    name: bash -n on all shell scripts
-    runs-on: ubuntu-latest
+    name: bash -n on all shell scripts (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS ships bash 3.2, which rejects some syntax newer versions accept.
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
       - name: Syntax-check every .sh
@@ -17,7 +22,7 @@ jobs:
           set -e
           fail=0
           while IFS= read -r -d '' f; do
-            if ! bash -n "$f"; then
+            if ! /bin/bash -n "$f"; then
               echo "FAIL: $f"
               fail=1
             fi

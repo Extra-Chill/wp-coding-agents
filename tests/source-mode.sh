@@ -343,9 +343,9 @@ for legacy_pair in "engineering workspace" "managed owned"; do
     LEGACY="$1"
     wp_cmd() {
       case "$*" in
-        *"option get wp_coding_agents_source_mode"*) return 0 ;;
-        *"option get wp_coding_agents_posture"*) echo "$LEGACY" ;;
-        *) return 0 ;;
+        (*"option get wp_coding_agents_source_mode"*) return 0 ;;
+        (*"option get wp_coding_agents_posture"*) echo "$LEGACY" ;;
+        (*) return 0 ;;
       esac
     }
     source_policy_resolve_mode >/dev/null 2>&1
@@ -535,8 +535,8 @@ record_probe=$(
   log() { :; }; warn() { :; }
   _source_policy_option_read() {
     case "$1" in
-      wp_coding_agents_owned_sources) return 0 ;;
-      wp_coding_agents_managed_sources) echo "wp-content/plugins/acme-core" ;;
+      (wp_coding_agents_owned_sources) return 0 ;;
+      (wp_coding_agents_managed_sources) echo "wp-content/plugins/acme-core" ;;
     esac
   }
   wp_cmd() { echo "$*" >> "$PROBE"; cat >/dev/null 2>&1 || true; return 0; }
@@ -587,7 +587,7 @@ dry_mode=$(
   SITE_PATH="$RECON/site" DRY_RUN=true SOURCE_MODE_EXPLICIT=false
   log() { :; }; error() { echo "ERR"; exit 1; }
   _source_policy_option_read() {
-    case "$1" in wp_coding_agents_posture) echo managed ;; *) return 0 ;; esac
+    case "$1" in (wp_coding_agents_posture) echo managed ;; (*) return 0 ;; esac
   }
   source_policy_resolve_mode >/dev/null 2>&1
   printf '%s' "$SOURCE_MODE"
