@@ -211,8 +211,9 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 				$clean_attachments[] = $attachment;
 			}
 			if ( array() !== $clean_attachments ) { $normalized['attachments'] = $clean_attachments; }
-			$json = wp_json_encode( $normalized );
 			$is_chat = 'agents-chat' === $normalized['source'] && 'chat_message' === $normalized['type'];
+			if ( $is_chat && is_string( $event['judge']['criteria'] ?? null ) ) { $normalized['judge'] = array( 'criteria' => $event['judge']['criteria'] ); }
+			$json = wp_json_encode( $normalized );
 			if ( false === $json || strlen( $json ) > ( $is_chat ? self::MAX_CHAT_ENVELOPE_BYTES : self::MAX_ENVELOPE_BYTES ) ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event is too large.', array( 'status' => 400 ) ); }
 			// Chat transcript context is separate from the prompt and uses only
 			// the remaining envelope budget. Keep the newest entries that fit.
@@ -551,6 +552,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				'message' => $message,
 				'attachments' => $attachments,
 				'attributes' => $attributes,
+				// The agent decides whether this message is for it, by what its team wrote.
+				'judge' => true === ( $input['judge'] ?? null ) ? array( 'criteria' => (string) self::text( $input['judge_criteria'] ?? null ) ) : null,
 			) );
 			if ( is_wp_error( $event ) ) { return $event; }
 			$created = false;
@@ -617,7 +620,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			);
 		}
 
-		/** Write to the same claim-bound run abilities used by queue consumers. */
+		/** Write to the same claim-bound run abilities used by queue consumers. An empty text ends the run without a message. */
 		public static function write_reply( array $event, string $text, string $status ): bool {
 			$attributes = $event['attributes'];
 			if ( ! isset( $attributes['claim_token'], $attributes['run_id'] ) || ! function_exists( 'wp_get_ability' ) ) { return false; }
@@ -630,7 +633,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			}
 			// Agents API attributes the assistant message to the claimed run's
 			// agent, not to the remote response or the session's starting agent.
-			$written = $append->execute( $run + array( 'messages' => array( array(
+			$written = '' === $text ? null : $append->execute( $run + array( 'messages' => array( array(
 				'id' => 'wca-reply-' . $run['run_id'],
 				'role' => 'assistant',
 				'type' => 'text',
@@ -1154,8 +1157,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Http', false ) ) {
 		private static function send( array $runtime, array $event ): ?array {
 			$message = trim( (string) preg_replace( '/^\s*(<@[A-Z0-9]+>\s*)+/', '', (string) ( $event['message'] ?? '' ) ) );
 			if ( '' === $message ) { return null; }
-			$body = array( 'message' => $message );
-			if ( isset( $event['conversation_history'] ) ) { $body['conversation_history'] = $event['conversation_history']; }
+			$body = array( 'message' => $message ) + array_intersect_key( $event, array_flip( array( 'conversation_history', 'judge' ) ) );
 			$response = wp_remote_post( $runtime['turn_url'], array(
 				'timeout' => $runtime['timeout'],
 				'headers' => array( 'Authorization' => 'Bearer ' . $runtime['bearer_token'], 'Content-Type' => 'application/json' ),
@@ -1164,6 +1166,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Http', false ) ) {
 			$failure = self::http_failure( $response );
 			if ( null !== $failure ) { return $failure; }
 			$body = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+			if ( isset( $event['judge'] ) && true === ( $body['declined'] ?? null ) ) { return array( 'text' => '', 'status' => 'completed', 'retry' => false ); }
 			$reply = $body['reply'] ?? null;
 			$text = is_array( $reply ) ? ( $reply['text'] ?? null ) : $reply;
 			return array( 'text' => is_string( $text ) && '' !== trim( $text ) ? $text : 'The agent finished without a reply.', 'status' => 'completed', 'retry' => false );
@@ -1189,6 +1192,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Http', false ) ) {
 			if ( 'agents-chat' === $event['source'] && 'chat_message' === $event['type'] && isset( $event['attributes']['claim_token'] ) ) {
 				if ( ! WpCodingAgents_Runtime_Chat::write_reply( $event, $text, $status ) ) { return false; }
 			}
+			if ( '' === $text ) { return true; }
 			if ( 'slack' !== $event['source'] ) {
 				do_action( 'wp_coding_agents_runtime_http_reply', $text, $event );
 				return true;

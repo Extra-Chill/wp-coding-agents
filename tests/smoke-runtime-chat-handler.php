@@ -348,6 +348,14 @@ $context = WP_Agent_Chat_Run_Control::context_from_input( $principal_turn );
 $started = WP_Agent_Chat_Run_Control::start_run( $principal_turn['run_id'], is_array( $principal_result ) ? $principal_result['session_id'] : '', array(), $context['workspace'], $context['owner'], $context['conversation_store'] );
 $assert( 'session creation uses the resolved workspace and principal, not the acting WP user', is_array( $started ) && 'running' === $started['status'] );
 
+// An agent that judges whether a message is for it needs its team's text whole.
+$criteria = str_repeat( 'é', 1000 );
+foreach ( array( array( true, $criteria, array( 'criteria' => $criteria ) ), array( true, '', array( 'criteria' => '' ) ), array( false, '', null ) ) as $i => [ $judge, $text, $expected ] ) {
+	call_user_func( $handler, array( 'run_id' => 'run_judge_' . $i, 'judge' => $judge, 'judge_criteria' => $text ) + $turn );
+	$event = json_decode( end( $wpdb->rows )['envelope'], true );
+	$assert( 'the event says whether the agent judges the message: ' . $i, 'run_judge_' . $i === $event['attributes']['run_id'] && $expected === ( $event['judge'] ?? null ) );
+}
+
 // A2A prepares an owned named session before the first runtime turn.
 $user_message = array( 'role' => 'user', 'content' => 'Earlier turn' );
 $reply = array( 'role' => 'assistant', 'content' => 'Earlier answer' );

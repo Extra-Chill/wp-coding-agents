@@ -109,6 +109,7 @@ with tempfile.TemporaryDirectory() as temp:
     env_wp = env | {"WP_CODING_AGENTS_INBOUND_WORDPRESS_ENABLED": "1", "WP_CODING_AGENTS_INBOUND_WORDPRESS_ENDPOINT": f"http://127.0.0.1:{server.server_port}/wordpress/events", "WP_CODING_AGENTS_INBOUND_WORDPRESS_SIGNING_SECRET_ENV": "TEST_WP_SECRET", "TEST_WP_SECRET": WP_SECRET}
     queued_claim = wp_claim("run_1", attachments=[{"type": "image", "url": "https://example.com/a.png"}])
     queued_claim["event"]["conversation_history"] = [{"role": "assistant", "content": "Earlier reply", "agent_slug": "reviewer"}]
+    queued_claim["event"]["judge"] = {"criteria": "é" * 1000}
     queued_claim["attempts"] = 17
     state.write_text(json.dumps({"status": "claimed", "claim": queued_claim}))
     result = subprocess.run([str(connector), "--once"], env=env_wp, capture_output=True, text=True)
@@ -126,6 +127,12 @@ with tempfile.TemporaryDirectory() as temp:
     result = subprocess.run([str(connector), "--once"], env=env_wp, capture_output=True, text=True)
     outputs.append(result.stdout + result.stderr)
     assert result.returncode == 0 and len(Receiver.requests) == 6 and json.loads(Receiver.requests[5][1])["event"]["type"] == "chat_cancel"
+    malformed = wp_claim("run_1")
+    malformed["event"]["judge"] = {"criteria": None}
+    state.write_text(json.dumps({"status": "claimed", "claim": malformed}))
+    result = subprocess.run([str(connector), "--once"], env=env_wp, capture_output=True, text=True)
+    outputs.append(result.stdout + result.stderr)
+    assert result.returncode == 1 and len(Receiver.requests) == 6
     unsupported = wp_claim("run_1")
     unsupported["event"]["type"] = "chat_unknown"
     state.write_text(json.dumps({"status": "claimed", "claim": unsupported}))
