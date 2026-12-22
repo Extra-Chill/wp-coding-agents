@@ -48,11 +48,27 @@ namespace AgentsAPI\Core\Database\Chat {
 			return $this->sessions[ $session_id ] ?? null;
 		}
 	}
+
+	// Like the real stores, skip message IDs the session already has.
+	class WP_Agent_Conversation_Events {
+		public static function append( FakeConversationStore $store, string $session_id, array $messages, array $run = array() ): bool {
+			if ( ! isset( $store->sessions[ $session_id ] ) ) { return false; }
+			foreach ( $messages as $message ) {
+				if ( ! in_array( $message['id'], array_column( $store->sessions[ $session_id ]['messages'], 'id' ), true ) ) { $store->sessions[ $session_id ]['messages'][] = $message; }
+			}
+			return true;
+		}
+	}
 }
 
 namespace AgentsAPI\AI {
 	use AgentsAPI\Core\Database\Chat\FakeConversationStore;
 	use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+
+	class WP_Agent_Message {
+		public static function text( string $role, string $content ): array { return compact( 'role', 'content' ) + array( 'type' => 'text' ); }
+		public static function with_turn_author( array $message, string $agent_slug, int $user_id ): array { return $message + array( 'metadata' => array( 'author_id' => (string) $user_id ) ); }
+	}
 
 	class WP_Agent_Chat_Run_Control {
 		public static mixed $queue_result = null;
@@ -231,6 +247,9 @@ $assert( 'the first turn persisted the durable session-to-runtime binding', 1 ==
 $replay = call_user_func( $handler, array_merge( $turn, array( 'session_id' => $session_id ) ) );
 $assert( 'a replayed run_id stays a single durable event', is_array( $replay ) && 1 === count( $wpdb->rows ) && true === $replay['metadata']['wp_coding_agents']['duplicate'] );
 
+$saved = static fn(): array => array_map( static fn( array $message ): array => array( $message['role'], $message['content'], $message['metadata']['author_id'] ), $store->sessions[ $session_id ]['messages'] );
+$assert( 'the message is saved once, as its author, even when the turn is replayed (#1091)', array( array( 'user', 'deploy the fix', '7' ) ) === $saved() );
+
 $second = call_user_func( $handler, array( 'agent' => 'site-agent', 'message' => 'and run the tests', 'run_id' => 'run_0002', 'session_id' => $session_id, '_agents_run_claim_token' => str_repeat( 'x', 192 ) ) );
 $second_envelope = json_decode( $wpdb->rows[1]['envelope'] ?? '', true );
 $assert( 'an oversized claim token is dropped rather than failing the durable turn', is_array( $second_envelope ) && ! isset( $second_envelope['attributes']['claim_token'] ) );
@@ -288,6 +307,7 @@ $input_envelope = json_decode( $wpdb->rows[3]['envelope'] ?? '', true );
 $assert( 'the answer is stored through the canonical queue contract', 1 === count( \AgentsAPI\AI\WP_Agent_Chat_Run_Control::$queue_calls ) && 'blue' === \AgentsAPI\AI\WP_Agent_Chat_Run_Control::$queue_calls[0]['input']['message'] && array( 'type' => 'user', 'key' => '7' ) === \AgentsAPI\AI\WP_Agent_Chat_Run_Control::$queue_calls[0]['owner'] );
 $assert( 'the canonical queue result returns to the client', is_array( $queued_answer ) && 'queued_abc' === $queued_answer['queued_message_id'] && 'queued' === $queued_answer['status'] && 'run_0001' === $queued_answer['run_id'] );
 $assert( 'a chat_input event wakes the claiming runtime for the same run', 4 === count( $wpdb->rows ) && is_array( $input_envelope ) && 'chat_input' === $input_envelope['type'] && 'input-queued_abc' === $input_envelope['external_id'] && $session_id === $input_envelope['conversation_id'] && 'runtime-chat-1' === $input_envelope['runtime_id'] && 'run_0001' === $input_envelope['attributes']['run_id'] && '7' === $input_envelope['attributes']['actor_user_id'] && 'queued_abc' === $input_envelope['attributes']['queued_message_id'] );
+$assert( 'the answer is saved after the turns it follows', array( array( 'user', 'deploy the fix', '7' ), array( 'user', 'and run the tests', '7' ), array( 'user', 'blue', '7' ) ) === $saved() );
 $assert( 'the runtime wake was scheduled for the queued answer', false !== wp_next_scheduled( 'wp_coding_agents_runtime_wake', array( 'runtime-chat-1', 'inbound_event' ) ) );
 
 $current_user_id = 0;
