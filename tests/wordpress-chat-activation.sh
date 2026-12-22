@@ -248,6 +248,16 @@ cmp -s "$WORDPRESS_CHAT_CONNECTOR_DIR/inbound-event-connector" "$SCRIPT_DIR/scri
 grep -qF -- "--path=$SITE_PATH" "$WORDPRESS_CHAT_CONNECTOR_DIR/wp-control" || fail "wp-control wrapper not pinned to the site path"
 ok "connector and wp-control wrapper installed next to each other"
 
+# The service has its own PATH, so another `wp` there must not win.
+mkdir -p "$TMP/probed-bin" "$TMP/service-bin"
+printf '#!/bin/sh\necho probed\n' > "$TMP/probed-bin/wp"
+printf '#!/bin/sh\necho other\n' > "$TMP/service-bin/wp"
+chmod +x "$TMP/probed-bin/wp" "$TMP/service-bin/wp"
+( PATH="$TMP/probed-bin:$PATH"; WP_CLI_TRANSPORT=(wp); wordpress_chat_install_connector_files )
+[ "$(PATH="$TMP/service-bin:/usr/bin:/bin" "$WORDPRESS_CHAT_CONNECTOR_DIR/wp-control")" = probed ] \
+  || fail "wp-control runs whichever wp is first on the service PATH"
+ok "wp-control runs the WP-CLI this run probed, whatever the service PATH"
+
 wordpress_chat_install_connector_service
 unit_file="$SYSTEMD_UNIT_DIR/wp-coding-agents-inbound-connector.service"
 [ -f "$unit_file" ] || fail "connector systemd unit not written"
