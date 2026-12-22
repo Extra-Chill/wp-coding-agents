@@ -334,7 +334,7 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			if ( null !== $user_id ) { $owner .= ' AND ' . self::registered_runtime_scope( $user_id ); }
 			$row = null === $conversation_id && null === $request_id
 				? $wpdb->get_row( $wpdb->prepare( "SELECT id FROM " . self::table() . " WHERE {$owner} AND status = 'queued' AND available_at <= %s ORDER BY id ASC LIMIT 1", $now ), ARRAY_A )
-				: self::next_matching( $owner, $now, $conversation_id, $request_id );
+				: self::first_matching( $owner . $wpdb->prepare( " AND status = 'queued' AND available_at <= %s", $now ), $conversation_id, $request_id );
 			if ( ! is_array( $row ) ) { return null; }
 			$changed = $wpdb->query( $wpdb->prepare( "UPDATE " . self::table() . " SET status = 'leased', lease_token = %s, lease_expires_at = %s, attempts = attempts + 1, updated_at = %s WHERE id = %d AND status = 'queued' AND {$owner}", $token, $until, $now, $row['id'] ) );
 			if ( 1 !== $changed ) { return null; }
@@ -344,20 +344,26 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		}
 
 		/** LIKE only narrows the rows: it ignores case and also matches attachment data, so the envelope decides. */
-		private static function next_matching( string $owner, string $now, ?string $conversation_id, ?string $request_id ): ?array {
+		private static function first_matching( string $scope, ?string $conversation_id, ?string $request_id ): ?array {
 			global $wpdb;
 			$like = '';
-			$args = array( $now );
+			$args = array();
 			foreach ( array_filter( array( 'conversation_id' => $conversation_id, 'request_id' => $request_id ), 'is_string' ) as $key => $value ) {
 				$like  .= ' AND envelope LIKE %s';
 				$args[] = '%' . $wpdb->esc_like( '"' . $key . '":' . wp_json_encode( $value ) ) . '%';
 			}
-			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, envelope FROM " . self::table() . " WHERE {$owner} AND status = 'queued' AND available_at <= %s{$like} ORDER BY id ASC", $args ), ARRAY_A );
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, envelope FROM " . self::table() . " WHERE {$scope}{$like} ORDER BY id ASC", $args ), ARRAY_A );
 			foreach ( (array) $rows as $row ) {
 				$event = json_decode( $row['envelope'], true );
 				if ( ( null === $conversation_id || $conversation_id === ( $event['conversation_id'] ?? null ) ) && ( null === $request_id || $request_id === ( $event['attributes']['request_id'] ?? null ) ) ) { return $row; }
 			}
 			return null;
+		}
+
+		/** Whether a runtime still has a turn of this conversation to run or to finish. */
+		public static function has_open_turn( string $runtime_id, string $conversation_id ): bool {
+			global $wpdb;
+			return null !== self::first_matching( $wpdb->prepare( "runtime_id = %s AND status IN ('queued', 'leased')", $runtime_id ), $conversation_id, null );
 		}
 
 		public static function acknowledge( int $id, string $token, ?int $user_id = null ): bool {
@@ -1001,11 +1007,13 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 				if ( ! $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$table} WHERE runtime_id = %s AND user_id = %d AND active = 1", $runtime_id, $user_id ) ) ) { return self::forbidden(); }
 				$claim = WpCodingAgents_Inbound_Events::claim( $runtime_id, $user_id, $input['session_id'] ?? null, (int) ( $input['lease_seconds'] ?? WpCodingAgents_Inbound_Events::lease_seconds() ), $input['request_id'] ?? null );
 				if ( null !== $claim ) { return array( 'status' => 'claimed', 'claim' => $claim ); }
+				$active = isset( $input['session_id'] ) ? WpCodingAgents_Inbound_Events::has_open_turn( $runtime_id, $input['session_id'] ) : null;
 				$remaining = $deadline - microtime( true );
-				if ( $remaining <= 0 ) { break; }
+				// A message leads to more turns only while its conversation has one open.
+				if ( $remaining <= 0 || ( false === $active && isset( $input['request_id'] ) ) ) { break; }
 				usleep( (int) min( 500000, $remaining * 1000000 ) );
 			} while ( microtime( true ) < $deadline );
-			return array( 'status' => 'empty' );
+			return array( 'status' => 'empty' ) + ( null === $active ? array() : array( 'active' => $active ) );
 		}
 
 		/** @return array{acknowledged:bool}|WP_Error */

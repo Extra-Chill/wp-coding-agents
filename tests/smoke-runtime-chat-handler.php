@@ -202,8 +202,8 @@ class FakeDb {
 	}
 	public function get_results( string $sql, mixed $format ): array {
 		if ( str_contains( $sql, 'envelope LIKE' ) ) {
-			preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', json_decode( $sql, true )[0], $owner );
-			return array_values( array_filter( $this->rows, fn( $r ) => 'queued' === $r['status'] && $owner[1] === $r['runtime_id'] && $this->owned( json_decode( $sql, true )[0], $r['runtime_id'] ) ) );
+			$open = str_contains( $sql, "'leased')" ) ? array( 'queued', 'leased' ) : array( 'queued' );
+			return array_values( array_filter( $this->rows, fn( $r ) => in_array( $r['status'], $open, true ) && str_contains( $sql, trim( json_encode( $r['runtime_id'] ), '"' ) ) && $this->owned( $sql, $r['runtime_id'] ) ) );
 		}
 		return str_contains( $sql, 'wp_coding_agents_runtime_agents' ) ? array_values( array_filter( $this->agents, static fn( $agent ) => 1 === $agent['active'] ) ) : array();
 	}
@@ -527,7 +527,7 @@ foreach ( array( 'plain-one', 'plain-two' ) as $slug ) {
 	$current_user_id = 8;
 	$foreign_ack = $ability( 'ack-runtime-turn', $ack );
 	$current_user_id = 7;
-	$assert( "a turn of $slug that asks for the runtime is claimed by its owner, for its conversation and message only", 'pending' === ( $pending['status'] ?? null ) && array( 'status' => 'empty' ) === $other_room && $other_room === $other_message && is_wp_error( $stolen ) && $slug === ( $claimed['claim']['event']['attributes']['agent'] ?? null ) && is_wp_error( $foreign_ack ) && array( 'acknowledged' => true ) === $ability( 'ack-runtime-turn', $ack ) );
+	$assert( "a turn of $slug that asks for the runtime is claimed by its owner, for its conversation and message only, and others hear that one is open", 'pending' === ( $pending['status'] ?? null ) && array( 'status' => 'empty', 'active' => false ) === $other_room && array( 'status' => 'empty', 'active' => true ) === $other_message && is_wp_error( $stolen ) && $slug === ( $claimed['claim']['event']['attributes']['agent'] ?? null ) && is_wp_error( $foreign_ack ) && array( 'acknowledged' => true ) === $ability( 'ack-runtime-turn', $ack ) );
 }
 $assert( 'a turn that does not ask for the runtime, or asks for another one, is untouched', null === $room_turn( 'plain-one', 'run_room_local' ) && null === $room_turn( 'plain-one', 'run_room_local', array( 'client_context' => array( 'runtime_id' => 'user-8-host' ) ) ) );
 $control = static fn( string $run_id ): array => array( 'run_id' => $run_id, 'session_id' => 'ctx-room' );
