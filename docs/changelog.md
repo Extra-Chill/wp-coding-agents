@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.4.12] - 2026-12-22
+
+### Fixed
+- run CLI dispatch on every site of a multisite
+
 ## [5.4.11] - 2026-12-22
 
 ### Fixed
