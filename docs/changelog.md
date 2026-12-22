@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.4.8] - 2026-12-22
+
+### Changed
+- Update homeboy to 0.563.1
+  - keep a re-adopted job's result when its child exits
+  - release terminal runs whose pull request merged or closed
+
 ## [5.4.7] - 2026-12-22
 
 ### Changed
