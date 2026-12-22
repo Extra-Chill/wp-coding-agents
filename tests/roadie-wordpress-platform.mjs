@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -50,7 +51,7 @@ fs.writeFileSync(state, JSON.stringify({
   statusLog: [],
   queuedInput: [],
   cancelled: false,
-  claims: { run_1: 'tok_1', run_2: 'tok_2', run_3: 'tok_3', run_4: 'tok_4', run_5: 'tok_5', run_6: 'tok_6', run_7: 'tok_7' },
+  claims: { run_1: 'tok_1', run_2: 'tok_2', run_3: 'tok_3', run_4: 'tok_4', run_5: 'tok_5', run_6: 'tok_6', run_7: 'tok_7', run_8: 'tok_8' },
   links: { 'wordpress:7': 7, 'discord:ALICE': 7 },
   roles: { 7: 'admin' },
 }))
@@ -156,6 +157,7 @@ process.env.TEST_WP_SECRET = SECRET
 
 let handle
 let connectorChild
+let site
 try {
 stage = 'module imports'
 const stub = await import(pathToFileURL(path.resolve(stubPath)).href)
@@ -209,7 +211,7 @@ const turnEvent = (runId, claim, overrides = {}) => ({
   conversation_id: overrides.conversation ?? 'wpca-1',
   runtime_id: RUNTIME_ID,
   message: overrides.message ?? 'deploy the fix',
-  attributes: { agent: 'franklin', run_id: runId, actor_user_id: '7', ...(claim ? { claim_token: claim } : {}) },
+  attributes: { agent: 'franklin', run_id: runId, actor_user_id: '7', ...(claim ? { claim_token: claim } : {}), ...(overrides.writeUrl ? { run_write_url: overrides.writeUrl } : {}) },
   ...(overrides.attachments ? { attachments: overrides.attachments } : {}),
 })
 const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-chat', external_id: `input-${n}`, type: 'chat_input', conversation_id: conversation, runtime_id: RUNTIME_ID, message: 'input', attributes: { run_id: runId, actor_user_id: '7' } })
@@ -439,6 +441,89 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assert.deepEqual(readState().queuedInput, [strayItem], 'the answer stays durably queued canonical-side')
   setState({ queuedInput: [] })
 
+  // --- Writes over HTTP (#1110), against a real local server.
+  const posted = []
+  let respond
+  site = http.createServer(async (request, response) => {
+    let body = ''
+    for await (const chunk of request) body += chunk
+    posted.push({ method: request.method, url: request.url, body: JSON.parse(body) })
+    respond(response, posted.at(-1).body)
+  })
+  await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve))
+  const writeUrl = `http://127.0.0.1:${site.address().port}/wp-json/wp-coding-agents/v1/run-write`
+  const answer = (status, body, headers = {}) => (response) => { response.writeHead(status, headers); response.end(typeof body === 'string' ? body : JSON.stringify(body)) }
+  const accept = (response, { input }) => answer(200, { run_id: input.run_id, status: input.status, messages: input.messages })(response)
+  const writer = plugin.createRunWriter({ sitePath: '/site', transport: [process.execPath, wp], lookupTimeoutMs: 1000 })
+  const run = { runId: 'run_8', claimToken: 'tok_8', writeUrl }
+  // How many writes one status call made over each path.
+  const paths = async (call) => {
+    const start = [posted.length, readCalls().length]
+    const error = await call().then(() => null, (reason) => reason)
+    return { error, http: posted.length - start[0], transport: readCalls().length - start[1] }
+  }
+
+  stage = 'HTTP write'
+  respond = accept
+  assert.deepEqual(await paths(() => writer.status(run, 'running')), { error: null, http: 1, transport: 0 })
+  assert.deepEqual(posted.at(-1), { method: 'POST', url: '/wp-json/wp-coding-agents/v1/run-write', body: { ability: 'agents/set-chat-run-status', input: { run_id: 'run_8', claim_token: 'tok_8', status: 'running' } } })
+
+  stage = 'HTTP write refusal'
+  respond = answer(400, { error: { code: 'agents_chat_run_claim_invalid', message: 'No.' } })
+  const refusal = await paths(() => writer.status(run, 'running'))
+  assert.deepEqual([refusal.error.message, refusal.transport], ['agents/set-chat-run-status refused: agents_chat_run_claim_invalid', 0])
+
+  // The transport takes over only when the write certainly did not run, or
+  // when the URL must not be given the claim token.
+  const closed = http.createServer()
+  await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve))
+  const refusedUrl = `http://127.0.0.1:${closed.address().port}/`
+  await new Promise((resolve) => closed.close(resolve))
+  respond = answer(404, { code: 'rest_no_route', message: 'No route was found.', data: { status: 404 } })
+  for (const [name, url, requests] of [
+    ['connection refused', refusedUrl, 0],
+    // A label over 63 characters never resolves, with or without a network.
+    ['unknown host', `https://${'x'.repeat(64)}.invalid/`, 0],
+    ['missing route', writeUrl, 1],
+    ['plain http to another host', 'http://192.0.2.1/', 0],
+  ]) {
+    stage = `HTTP write fallback: ${name}`
+    assert.deepEqual(await paths(() => writer.status({ ...run, writeUrl: url }, 'running')), { error: null, http: requests, transport: 1 }, name)
+  }
+
+  // Anything else may have been applied: one attempt, then an error.
+  for (const [name, handler, message] of [
+    ['no response in time', () => {}, /timed out after 1000ms/],
+    ['dropped response', (response) => response.destroy(), /ECONNRESET/],
+    ['server error', answer(500, { code: 'internal_server_error' }), /HTTP 500 \(internal_server_error\)/],
+    ['404 that is not a missing route', answer(404, '<h1>Not Found</h1>'), /HTTP 404/],
+    ['redirect', answer(307, '', { location: writeUrl }), /HTTP 307/],
+  ]) {
+    stage = `HTTP write failure: ${name}`
+    respond = handler
+    const failed = await paths(() => writer.status(run, 'running'))
+    assert.deepEqual([failed.http, failed.transport], [1, 0], name)
+    assert.match(failed.error.message, message)
+    assert(!failed.error.message.includes('tok_8'), name)
+  }
+
+  // --- A turn whose final reply could not be saved ends as failed.
+  stage = 'lost final reply'
+  await post(turnEvent('run_8', 'tok_8', { writeUrl }))
+  respond = answer(500, {})
+  await assert.rejects(chat.sendPart('The answer'), /HTTP 500/)
+  const lostId = posted.at(-1).body.input.messages[0].id
+  respond = accept
+  await actions.session_idle({ threadId, sessionId: 'main-1' })
+  assert.equal(posted.at(-1).body.input.status, 'failed')
+
+  // Roadie sends a failed part again: the same message id lets the site skip
+  // a copy it already saved, and the saved reply completes the turn.
+  stage = 'resent final reply'
+  assert.equal((await chat.sendPart('The answer')).id, lostId)
+  await actions.session_idle({ threadId, sessionId: 'main-1' })
+  assert.equal(posted.at(-1).body.input.status, 'completed')
+
   stage = 'identity resolution'
   // --- Identity: the actor goes through the existing person filter with
   // platform `wordpress`, so seats and permissions match Discord.
@@ -465,6 +550,8 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
 } finally {
   stage = `cleanup (after ${stage})`
   connectorChild?.kill('SIGKILL')
+  site?.close()
+  site?.closeAllConnections()
   try {
     if (handle && !(handle instanceof Error)) await handle.stop()
   } finally {
