@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.4.16] - 2026-12-22
+
+### Fixed
+- send notices to the site as run events
+- run a redelivered WordPress chat message once
+
 ## [5.4.15] - 2026-12-22
 
 ### Changed
