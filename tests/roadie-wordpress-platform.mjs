@@ -50,7 +50,7 @@ fs.writeFileSync(state, JSON.stringify({
   statusLog: [],
   queuedInput: [],
   cancelled: false,
-  claims: { run_1: 'tok_1', run_2: 'tok_2', run_3: 'tok_3', run_4: 'tok_4', run_5: 'tok_5' },
+  claims: { run_1: 'tok_1', run_2: 'tok_2', run_3: 'tok_3', run_4: 'tok_4', run_5: 'tok_5', run_6: 'tok_6', run_7: 'tok_7' },
   links: { 'wordpress:7': 7, 'discord:ALICE': 7 },
   roles: { 7: 'admin' },
 }))
@@ -225,12 +225,16 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
 
   // --- A queued WP turn starts the Roadie session through the shared paths.
   const history = [{ role: 'user', content: 'What changed?' }, { role: 'assistant', agent_slug: 'reviewer', content: 'The deploy script.' }]
-  const turned = await post({ ...turnEvent('run_1', 'tok_1'), conversation_history: history })
-  assert.deepEqual([turned.status, turned.body.accepted], [200, true])
+  // The connector redelivers a turn it got no timely answer for: during the
+  // first delivery, and after it. The turn still runs once.
+  const firstTurn = { ...turnEvent('run_1', 'tok_1'), conversation_history: history }
+  const deliveries = await Promise.all([post(firstTurn), post(firstTurn)])
+  deliveries.push(await post(firstTurn))
+  assert.deepEqual(deliveries.map(({ status, body }) => [status, body.accepted]), Array(3).fill([200, true]))
   const threadId = 'wordpress:site:wpca-1'
   const rt = stub.runtimes.get(threadId)
   assert(rt, 'turn created the thread session runtime')
-  assert.equal(rt.incoming.length, 1, 'history is not enqueued as new input')
+  assert.equal(rt.incoming.length, 1, 'redeliveries and history are not enqueued as new input')
   const request = { event: 'session_start', threadId }
   const [section] = platformFilters.context_sections([], request)
   assert.equal(section.id, 'wordpress-conversation-history')
@@ -397,11 +401,11 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   // abortActiveRunInternal calls interactions.cancelQuestion() (the only
   // abort-time signal the platform receives; roadie#300) and the abort then
   // settles as a plain session_idle.
-  await post(turnEvent('run_4', 'tok_4', { message: 'take it back' }))
+  await post(turnEvent('run_6', 'tok_6', { message: 'take it back' }))
   stage = 'Roadie-side abort and idle'
   await chat.interactions.cancelQuestion()
   await actions.session_idle({ threadId, sessionId: 'main-1' })
-  assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_4', status: 'cancelled' })
+  assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_6', status: 'cancelled' })
 
   // The abort observation does not leak into the next run: a fresh turn's
   // main-session idle completes normally.
@@ -420,15 +424,15 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   // --- A turn the intake ignores still ends in a terminal status, and a
   // later queued answer with nowhere to go (no pending interaction, no
   // session runtime) is left durably queued instead of claimed-and-dropped.
-  const ignoredTurn = await post(turnEvent('run_5', 'tok_5', { conversation: 'wpca-3', message: 'ignore me' }))
+  const ignoredTurn = await post(turnEvent('run_7', 'tok_7', { conversation: 'wpca-3', message: 'ignore me' }))
   assert.deepEqual([ignoredTurn.status, ignoredTurn.body.ignored], [200, true])
-  assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_5', status: 'completed' }, 'the ignored turn finalized its run')
+  assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_7', status: 'completed' }, 'the ignored turn finalized its run')
   assert.equal(stub.runtimes.has('wordpress:site:wpca-3'), false, 'no session runtime was created for the ignored turn')
-  const strayItem = { queued_message_id: 'queued_u9', session_id: 'wpca-3', run_id: 'run_5', agent: 'franklin', message: 'stray answer', attachments: [], client_context: {}, created_at: '2026-01-01T00:00:02+00:00' }
+  const strayItem = { queued_message_id: 'queued_u9', session_id: 'wpca-3', run_id: 'run_7', agent: 'franklin', message: 'stray answer', attachments: [], client_context: {}, created_at: '2026-01-01T00:00:02+00:00' }
   setState({ queuedInput: [strayItem] })
-  const strayInput = await post(inputEvent('run_5', 9, 'wpca-3'))
+  const strayInput = await post(inputEvent('run_7', 9, 'wpca-3'))
   assert.deepEqual([strayInput.status, strayInput.body.ignored], [200, true])
-  assert(!readCalls().some((entry) => entry.ability === 'agents/claim-chat-run-input' && entry.input.run_id === 'run_5'), 'nothing drained the answer it could not deliver')
+  assert(!readCalls().some((entry) => entry.ability === 'agents/claim-chat-run-input' && entry.input.run_id === 'run_7'), 'nothing drained the answer it could not deliver')
   assert.deepEqual(readState().queuedInput, [strayItem], 'the answer stays durably queued canonical-side')
   setState({ queuedInput: [] })
 

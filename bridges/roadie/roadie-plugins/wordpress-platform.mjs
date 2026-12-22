@@ -58,6 +58,7 @@ export const SESSION_STATUS = Object.freeze({
 })
 
 const DEFAULT_ENDPOINT = 'http://127.0.0.1:3712/wordpress/events'
+const MAX_REMEMBERED_DELIVERIES = 1000
 const MAX_BODY_BYTES = 64 * 1024
 const SIGNATURE_TOLERANCE_SECONDS = 300
 
@@ -596,6 +597,24 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     return handleTurn(config, parsed)
   }
 
+  // The connector redelivers an event it got no timely answer for, while the
+  // first delivery may still be running. Redeliveries share that delivery's
+  // result, so a slow turn is never prompted twice. Failed and ignored events
+  // are forgotten: a later delivery may succeed.
+  const deliveries = new Map() // external ID -> result promise
+  const handleEventOnce = (event) => {
+    const id = event?.external_id
+    if (typeof id !== 'string' || !id) return handleEvent(event)
+    const known = deliveries.get(id)
+    if (known) return known
+    const delivery = handleEvent(event)
+    deliveries.set(id, delivery)
+    if (deliveries.size > MAX_REMEMBERED_DELIVERIES) deliveries.delete(deliveries.keys().next().value)
+    const forget = () => { if (deliveries.get(id) === delivery) deliveries.delete(id) }
+    delivery.then((result) => { if (result.status !== 200 || result.ignored) forget() }, forget)
+    return delivery
+  }
+
   const definition = {
     id: PLATFORM_ID,
     async start() {
@@ -623,7 +642,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
           if (!verifySignature({ secret: ingress.secret, timestamp: String(timestamp ?? ''), signature, body })) { respond(401, { error: 'invalid signature' }); return }
           let payload
           try { payload = JSON.parse(body.toString('utf8')) } catch { respond(400, { error: 'invalid JSON' }); return }
-          handleEvent(payload?.event)
+          handleEventOnce(payload?.event)
             .then(({ status, ...rest }) => respond(status, rest))
             .catch((error) => respond(500, { error: asError(error).message }))
         })
