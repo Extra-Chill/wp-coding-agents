@@ -121,7 +121,7 @@ export function getOrCreateRuntime(input) {
   if (!rt) {
     rt = { incoming: [], aborted: [] }
     rt.enqueueIncoming = async (message) => { rt.incoming.push(message) }
-    rt.abort = async (reason) => { rt.aborted.push(reason) }
+    rt.abortActiveRun = async (reason) => { rt.aborted.push(reason) }
     runtimes.set(input.threadId, rt)
   }
   rt.chat = input.chat
