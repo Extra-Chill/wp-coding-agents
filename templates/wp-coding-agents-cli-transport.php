@@ -296,6 +296,21 @@ if ( ! class_exists( 'WpCodingAgents_Cli_Channel_Transport', false ) ) {
 			$registered = true;
 
 			add_filter( 'wp_agent_dispatch_message_handler', array( self::class, 'maybe_claim' ), 10, 2 );
+			// Earliest priority: this is the default answer, so any site or host filter overrides it.
+			add_filter( 'wp_coding_agents_host_can_execute_processes', array( self::class, 'provide_process_execution_capability' ), PHP_INT_MIN );
+		}
+
+		/**
+		 * Answer from the host probe installed beside this file, so sites without
+		 * the integration plugin can dispatch too. Without the probe, stay closed.
+		 *
+		 * @param mixed $available Prior declaration.
+		 * @return mixed
+		 */
+		public static function provide_process_execution_capability( $available ) {
+			return class_exists( 'WpCodingAgents_Host_Process_Probe', false )
+				? WpCodingAgents_Host_Process_Probe::answer_process_execution( true === $available )
+				: $available;
 		}
 
 		/**

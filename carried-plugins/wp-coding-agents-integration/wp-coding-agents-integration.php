@@ -38,10 +38,7 @@ if (!\class_exists('WpCodingAgents_Inbound_Events', false)) {
  * Declare child-process support only after the installed host probe succeeds.
  */
 function provide_process_execution_capability(bool $available): bool {
-	if (!HostCapabilities::runs_beside_wordpress()) {
-		return $available;
-	}
-	return HostCapabilities::can_execute_processes();
+	return HostCapabilities::answer_process_execution($available);
 }
 
 /**

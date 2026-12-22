@@ -76,6 +76,61 @@ else
   echo "  ok   retired onboarding mu-plugin removed"
 fi
 
+PROBE_FILE="${MU_FILE%/*}/wp-coding-agents-host-process-probe.php"
+if cmp -s "$SCRIPT_DIR/carried-plugins/wp-coding-agents-integration/src/HostProcessProbe.php" "$PROBE_FILE"; then
+  echo "  ok   host process probe matches the integration plugin's copy"
+else
+  echo "  FAIL host process probe mu-plugin missing or different"
+  FAILED=$((FAILED + 1))
+fi
+if [ "$(file_mode "$PROBE_FILE")" = 664 ]; then
+  echo "  ok   host process probe mode 0664"
+else
+  echo "  FAIL host process probe mode is not 664"
+  FAILED=$((FAILED + 1))
+fi
+
+# Boot the installed mu-plugins as one site of a network and dispatch.
+# assert_site <label> <expected output> <plugin: none|current|older> [php args...]
+assert_site() {
+  local label="$1" want="$2" plugin="$3" got
+  shift 3
+  got=$(php -d display_errors=1 -d error_reporting=-1 "$@" "$SCRIPT_DIR/tests/fixtures/cli-transport-site.php" "${MU_FILE%/*}" "$plugin" 2>&1) || true
+  if [ "$got" = "$want" ]; then
+    echo "  ok   $label"
+  else
+    echo "  FAIL $label: got '$got', want '$want'"
+    FAILED=$((FAILED + 1))
+  fi
+}
+
+if command -v setsid >/dev/null 2>&1 && php -r 'exit(function_exists("posix_kill") && function_exists("proc_open") ? 0 : 1);'; then
+  assert_site "site without the integration plugin dispatches" "sent plugin-hooks=no" none
+  assert_site "site with the integration plugin dispatches" "sent plugin-hooks=yes" current
+  assert_site "site with an older integration plugin dispatches" "sent plugin-hooks=yes" older
+else
+  echo "  SKIP dispatch: this host has no setsid, posix or proc_open"
+fi
+for disabled in proc_open posix_kill exec; do
+  assert_site "host without $disabled refuses, no plugin" "no-handler plugin-hooks=no" none -d "disable_functions=$disabled"
+  assert_site "host without $disabled refuses, plugin active" "no-handler plugin-hooks=yes" current -d "disable_functions=$disabled"
+done
+# A denial at any priority, even one registered before the transport loads, wins.
+export SITE_DENY_PRIORITY=1
+assert_site "site filter turns dispatch off" "no-handler plugin-hooks=no" none
+unset SITE_DENY_PRIORITY
+
+# An install from before the probe existed gets it from the next upgrade.
+rm -f "$PROBE_FILE"
+printf '<?php // older transport\n' > "$MU_FILE"
+cli_transport_install
+if [ -f "$PROBE_FILE" ] && cmp -s "$SCRIPT_DIR/templates/wp-coding-agents-cli-transport.php" "$MU_FILE"; then
+  echo "  ok   upgrade adds the probe and refreshes the transport"
+else
+  echo "  FAIL upgrade did not add the probe and refresh the transport"
+  FAILED=$((FAILED + 1))
+fi
+
 assert_mode_0664
 assert_group
 
