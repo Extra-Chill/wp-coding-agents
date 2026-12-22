@@ -389,9 +389,11 @@ wordpress_chat_connector_label() {
 
 # The connector script plus the wp-control wrapper it polls through (it execs
 # a sibling named wp-control; on a managed host that is this run's WP-CLI
-# transport pinned to the site path).
+# transport pinned to the site path). The WP-CLI executable is written as an
+# absolute path: the service runs with its own PATH, where a bare `wp` can
+# resolve to a different WP-CLI than the one this run probed.
 wordpress_chat_install_connector_files() {
-  local dir command
+  local dir command executable
   dir="$(wordpress_chat_connector_dir)"
   if [ "${DRY_RUN:-false}" = true ]; then
     echo -e "${BLUE}[dry-run]${NC} Would install the inbound-event-connector and wp-control wrapper into $dir"
@@ -399,7 +401,12 @@ wordpress_chat_install_connector_files() {
   fi
   mkdir -p "$dir"
   cp "$SCRIPT_DIR/scripts/inbound-event-connector.py" "$dir/inbound-event-connector"
-  command="$(wp_cli_transport_display)"
+  wp_cli_transport_ensure
+  executable="$(command -v "${WP_CLI_TRANSPORT[0]}" 2>/dev/null || true)"
+  command="$(
+    [ -z "$executable" ] || WP_CLI_TRANSPORT[0]="$executable"
+    wp_cli_transport_display
+  )"
   printf '#!/bin/sh\n# Managed by wp-coding-agents: WP-CLI control transport for the inbound connector.\nexec %s "$@" --path=%q --allow-root\n' \
     "$command" "$SITE_PATH" > "$dir/wp-control"
   chmod 0755 "$dir/inbound-event-connector" "$dir/wp-control"
