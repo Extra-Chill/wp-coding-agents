@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.5.0] - 2026-12-22
+
+### Added
+- let a remote runtime run agents the site already has
+
 ## [5.4.21] - 2026-12-22
 
 ### Changed
