@@ -347,12 +347,17 @@ $wp_coding_agents_test_options = array(
 	),
 );
 
-$assert( 'undeclared host declines process-backed connector', null === WpCodingAgents_Cli_Channel_Transport::maybe_claim( null, array( 'connector' => 'sync-true' ) ) );
-add_filter( 'wp_coding_agents_host_can_execute_processes', static fn( bool $available ): bool => false );
+$assert( 'host without the installed probe declines process-backed connector', null === WpCodingAgents_Cli_Channel_Transport::maybe_claim( null, array( 'connector' => 'sync-true' ) ) );
+require_once __DIR__ . '/../carried-plugins/wp-coding-agents-integration/src/HostProcessProbe.php';
+$mu_plugin_can_execute = WpCodingAgents_Host_Process_Probe::can_execute_processes();
+$assert( 'integration plugin is not loaded yet', ! class_exists( 'WpCodingAgents\\Integration\\HostCapabilities', false ) );
+$assert( 'site without the integration plugin claims when the host can run processes', $mu_plugin_can_execute === is_callable( apply_filters( 'wp_agent_dispatch_message_handler', null, array( 'connector' => 'sync-true' ) ) ) );
+add_filter( 'wp_coding_agents_host_can_execute_processes', static fn( bool $available ): bool => false, 1 );
 $assert( 'unavailable host declines process-backed connector', null === WpCodingAgents_Cli_Channel_Transport::maybe_claim( null, array( 'connector' => 'sync-true' ) ) );
 $wp_coding_agents_test_filters['wp_coding_agents_host_can_execute_processes'] = array();
 require_once __DIR__ . '/../carried-plugins/wp-coding-agents-integration/wp-coding-agents-integration.php';
 
+$assert( 'plugin and mu-plugin share one probe', is_subclass_of( \WpCodingAgents\Integration\HostCapabilities::class, WpCodingAgents_Host_Process_Probe::class ) );
 $installed_host_can_execute = \WpCodingAgents\Integration\HostCapabilities::can_execute_processes();
 $claim_known = WpCodingAgents_Cli_Channel_Transport::maybe_claim( null, array( 'connector' => 'sync-true' ) );
 $assert( 'installed host claim reflects executable capability', $installed_host_can_execute === is_callable( $claim_known ) );
