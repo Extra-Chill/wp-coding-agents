@@ -36,6 +36,7 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		private const BINDINGS_SUFFIX = 'wp_coding_agents_runtime_' . 'conversations';
 		private const SCHEMA_VERSION = 7;
 		private const MAX_ENVELOPE_BYTES = 8192;
+		private const STALLED_SECONDS = 60;
 		private const SCHEMA_OPTION = 'wp_coding_agents_inbound_events_schema';
 		private const LEASE_SECONDS = 300;
 
@@ -352,7 +353,7 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 				$like  .= ' AND envelope LIKE %s';
 				$args[] = '%' . $wpdb->esc_like( '"' . $key . '":' . wp_json_encode( $value ) ) . '%';
 			}
-			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, envelope FROM " . self::table() . " WHERE {$scope}{$like} ORDER BY id ASC", $args ), ARRAY_A );
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, envelope, status, updated_at FROM " . self::table() . " WHERE {$scope}{$like} ORDER BY id ASC", $args ), ARRAY_A );
 			foreach ( (array) $rows as $row ) {
 				$event = json_decode( $row['envelope'], true );
 				if ( ( null === $conversation_id || $conversation_id === ( $event['conversation_id'] ?? null ) ) && ( null === $request_id || $request_id === ( $event['attributes']['request_id'] ?? null ) ) ) { return $row; }
@@ -360,10 +361,13 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			return null;
 		}
 
-		/** Whether a runtime still has a turn of this conversation to run or to finish. */
-		public static function has_open_turn( string $runtime_id, string $conversation_id ): bool {
+		/** The oldest turn of this conversation that a runtime still has to run or finish: `running`, `queued`, or `stalled` once nobody has claimed it for a while. */
+		public static function open_turn( string $runtime_id, string $conversation_id ): ?string {
 			global $wpdb;
-			return null !== self::first_matching( $wpdb->prepare( "runtime_id = %s AND status IN ('queued', 'leased')", $runtime_id ), $conversation_id, null );
+			$row = self::first_matching( $wpdb->prepare( "runtime_id = %s AND status IN ('queued', 'leased')", $runtime_id ), $conversation_id, null );
+			if ( null === $row ) { return null; }
+			if ( 'leased' === $row['status'] ) { return 'running'; }
+			return $row['updated_at'] < gmdate( 'Y-m-d H:i:s', time() - self::STALLED_SECONDS ) ? 'stalled' : 'queued';
 		}
 
 		public static function acknowledge( int $id, string $token, ?int $user_id = null ): bool {
@@ -1007,13 +1011,13 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 				if ( ! $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$table} WHERE runtime_id = %s AND user_id = %d AND active = 1", $runtime_id, $user_id ) ) ) { return self::forbidden(); }
 				$claim = WpCodingAgents_Inbound_Events::claim( $runtime_id, $user_id, $input['session_id'] ?? null, (int) ( $input['lease_seconds'] ?? WpCodingAgents_Inbound_Events::lease_seconds() ), $input['request_id'] ?? null );
 				if ( null !== $claim ) { return array( 'status' => 'claimed', 'claim' => $claim ); }
-				$active = isset( $input['session_id'] ) ? WpCodingAgents_Inbound_Events::has_open_turn( $runtime_id, $input['session_id'] ) : null;
+				$open = isset( $input['session_id'] ) ? WpCodingAgents_Inbound_Events::open_turn( $runtime_id, $input['session_id'] ) : null;
 				$remaining = $deadline - microtime( true );
 				// A message leads to more turns only while its conversation has one open.
-				if ( $remaining <= 0 || ( false === $active && isset( $input['request_id'] ) ) ) { break; }
+				if ( $remaining <= 0 || ( null === $open && isset( $input['session_id'], $input['request_id'] ) ) ) { break; }
 				usleep( (int) min( 500000, $remaining * 1000000 ) );
 			} while ( microtime( true ) < $deadline );
-			return array( 'status' => 'empty' ) + ( null === $active ? array() : array( 'active' => $active ) );
+			return array( 'status' => 'empty' ) + ( isset( $input['session_id'] ) ? array( 'open_turn' => $open ) : array() );
 		}
 
 		/** @return array{acknowledged:bool}|WP_Error */
