@@ -77,6 +77,8 @@ if (ability === 'agents/append-chat-run-messages') {
   if (input.messages.some((message) => message.payload?.kind === 'file_request')) {
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
+  const unsupported = input.messages.find((message) => !['text', 'input_required', 'approval_required'].includes(message.type))
+  if (unsupported) fail('ability_invalid_input', unsupported.type)
   const ids = input.messages.map((message) => { const id = 'm' + (++state.seq); state.messages.push({ id, run_id: input.run_id, message }); return { id } })
   save(); out({ run_id: input.run_id, messages: ids })
 }
@@ -255,7 +257,6 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   const appended = readState().messages
   assert.deepEqual(appended.map((entry) => [entry.id, entry.run_id, entry.message.role, entry.message.type, entry.message.content]), [
     [part.id, 'run_1', 'assistant', 'text', 'Working on it'],
-    [notice.id, 'run_1', 'assistant', 'notice', 'Deploying'],
     [message.id, 'run_1', 'assistant', 'text', '| a | b |'],
   ])
   const appendCall = readCalls().find((entry) => entry.ability === 'agents/append-chat-run-messages')
@@ -263,10 +264,12 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assert.equal(await chat.editMessageText(part.id, 'Streamed and edited'), undefined)
   assert.equal(readState().messages[0].message.content, 'Streamed and edited')
   assert.equal(await chat.readMessageText(part.id), 'Streamed and edited')
+  assert.equal(await chat.editMessageText(notice.id, 'Still deploying'), undefined)
+  assert.deepEqual(readState().events.map((entry) => [entry.type, entry.message, entry.metadata.notice_id]), [['notice', 'Deploying', notice.id], ['notice', 'Still deploying', notice.id]])
   assert.equal(await chat.setPendingMarker(part.id, true), undefined)
   await chat.rename('Deploy thread')
   assert.equal(chat.name, 'Deploy thread')
-  const events = readState().events
+  const events = readState().events.slice(2)
   assert.deepEqual(events.map((entry) => entry.type), ['pending_marker', 'rename'])
   assert.deepEqual(events[0].metadata, { message_id: part.id, on: true })
   const recent = await chat.readRecentMessages(10)
