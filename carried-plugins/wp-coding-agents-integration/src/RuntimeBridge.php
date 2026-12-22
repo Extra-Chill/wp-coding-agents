@@ -36,6 +36,8 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		private const BINDINGS_SUFFIX = 'wp_coding_agents_runtime_' . 'conversations';
 		private const SCHEMA_VERSION = 7;
 		private const MAX_ENVELOPE_BYTES = 8192;
+		/** A chat turn holds a person's whole message, up to 64 KB before JSON escapes it. */
+		private const MAX_CHAT_ENVELOPE_BYTES = 524288;
 		private const STALLED_SECONDS = 60;
 		private const SCHEMA_OPTION = 'wp_coding_agents_inbound_events_schema';
 		private const LEASE_SECONDS = 300;
@@ -206,11 +208,12 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			}
 			if ( array() !== $clean_attachments ) { $normalized['attachments'] = $clean_attachments; }
 			$json = wp_json_encode( $normalized );
-			if ( false === $json || strlen( $json ) > self::MAX_ENVELOPE_BYTES ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event is too large.', array( 'status' => 400 ) ); }
+			$is_chat = 'agents-chat' === $normalized['source'] && 'chat_message' === $normalized['type'];
+			if ( false === $json || strlen( $json ) > ( $is_chat ? self::MAX_CHAT_ENVELOPE_BYTES : self::MAX_ENVELOPE_BYTES ) ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event is too large.', array( 'status' => 400 ) ); }
 			// Chat transcript context is separate from the prompt and uses only
 			// the remaining envelope budget. Keep the newest entries that fit.
 			$history = $event['conversation_history'] ?? null;
-			if ( 'agents-chat' === $normalized['source'] && 'chat_message' === $normalized['type'] && is_array( $history ) ) {
+			if ( $is_chat && is_array( $history ) ) {
 				$budget = self::MAX_ENVELOPE_BYTES - strlen( $json ) - strlen( ',"conversation_history":[]' );
 				$recent = array();
 				foreach ( array_reverse( $history ) as $entry ) {

@@ -529,6 +529,8 @@ foreach ( array( 'plain-one', 'plain-two' ) as $slug ) {
 	$current_user_id = 7;
 	$assert( "a turn of $slug that asks for the runtime is claimed by its owner, for its conversation and message only, and others hear that one is open", 'pending' === ( $pending['status'] ?? null ) && array( 'status' => 'empty', 'open_turn' => null ) === $other_room && array( 'status' => 'empty', 'open_turn' => array( 'state' => 'queued', 'request_id' => 'message-1' ) ) === $other_message && is_wp_error( $stolen ) && $slug === ( $claimed['claim']['event']['attributes']['agent'] ?? null ) && is_wp_error( $foreign_ack ) && array( 'acknowledged' => true ) === $ability( 'ack-runtime-turn', $ack ) );
 }
+$chat_event = static fn( string $source ): mixed => WpCodingAgents_Inbound_Events::normalize( array( 'source' => $source, 'external_id' => 'long-1', 'type' => 'chat_message', 'conversation_id' => 'ctx-room', 'runtime_id' => 'user-7-host', 'message' => str_repeat( 'a', 60000 ) ) );
+$assert( 'a chat turn carries a long message whole, and a webhook event that size is refused', 60000 === strlen( $chat_event( 'agents-chat' )['message'] ?? '' ) && is_wp_error( $chat_event( 'slack' ) ) );
 $assert( 'a turn that does not ask for the runtime, or asks for another one, is untouched', null === $room_turn( 'plain-one', 'run_room_local' ) && null === $room_turn( 'plain-one', 'run_room_local', array( 'client_context' => array( 'runtime_id' => 'user-8-host' ) ) ) );
 $control = static fn( string $run_id ): array => array( 'run_id' => $run_id, 'session_id' => 'ctx-room' );
 foreach ( array( 'cancel' => 'wp_agent_chat_run_cancel_handler', 'queue' => 'wp_agent_chat_message_queue_handler' ) as $label => $hook ) {
