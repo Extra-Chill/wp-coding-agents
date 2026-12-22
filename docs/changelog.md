@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.4.3] - 2026-12-22
+
+### Fixed
+- keep runtime agents routing when a saved agent record shares their slug
+
 ## [5.4.2] - 2026-12-22
 
 ### Changed
