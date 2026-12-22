@@ -180,29 +180,37 @@ class FakeDb {
 		foreach ( $this->agents as $agent ) if ( $agent['runtime_id'] === $runtime_id && $agent['user_id'] === (int) $user[1] && 1 === $agent['active'] ) return true;
 		return false;
 	}
+	public function esc_like( string $value ): string { return addcslashes( $value, '_%\\' ); }
+	public function delete( string $table, array $where ): int { unset( $this->agents[ $where['agent_slug'] ] ); return 1; }
 	public function update( string $table, array $data, array $where ): int { $slug = $where['agent_slug']; if ( ! isset( $this->agents[ $slug ] ) || $this->agents[ $slug ]['user_id'] !== $where['user_id'] ) return 0; $this->agents[ $slug ] = array_merge( $this->agents[ $slug ], $data ); return 1; }
 	public function prepare( string $query, ...$args ): string { return json_encode( array( $query, $args ) ); }
 	public function query( string $prepared ): int|false {
 		[$sql, $a] = json_decode( $prepared, true );
 		if ( str_contains( $sql, 'wp_coding_agents_runtime_conversations' ) && str_starts_with( $sql, 'INSERT IGNORE' ) ) { foreach ( $this->maps as $m ) { if ( $m['session_id'] === $a[0] && $m['runtime_id'] === $a[1] ) return 0; } $this->maps[] = array( 'id' => count( $this->maps ) + 1, 'session_id' => $a[0], 'runtime_id' => $a[1], 'created_at' => $a[2], 'updated_at' => $a[3] ); return 1; }
-		if ( str_contains( $sql, 'wp_coding_agents_runtime_agents' ) && str_starts_with( $sql, 'INSERT IGNORE' ) ) { foreach ( $this->agents as $agent ) if ( $agent['agent_slug'] === $a[0] || $agent['runtime_id'] === $a[1] ) return 0; $this->agents[ $a[0] ] = array( 'agent_slug' => $a[0], 'runtime_id' => $a[1], 'user_id' => $a[2], 'label' => $a[3], 'active' => 1 ); return 1; }
-		if ( str_starts_with( $sql, 'INSERT IGNORE' ) ) { foreach ( $this->rows as $r ) { if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] ) return 0; } $this->insert_id = count( $this->rows ) + 1; $this->rows[] = array( 'id' => $this->insert_id, 'source' => $a[0], 'external_id' => $a[1], 'runtime_id' => $a[2], 'envelope' => $a[3], 'status' => 'queued', 'attempts' => 0, 'available_at' => $a[4], 'lease_token' => null, 'lease_expires_at' => null ); return 1; }
+		if ( str_contains( $sql, 'wp_coding_agents_runtime_agents' ) && str_starts_with( $sql, 'INSERT IGNORE' ) ) { foreach ( $this->agents as $agent ) if ( $agent['agent_slug'] === $a[0] ) return 0; $this->agents[ $a[0] ] = array( 'agent_slug' => $a[0], 'runtime_id' => $a[1], 'user_id' => $a[2], 'label' => $a[3], 'active' => 1, 'site_agent' => $a[4] ); return 1; }
+		if ( str_starts_with( $sql, 'INSERT IGNORE' ) ) { foreach ( $this->rows as $r ) { if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] ) return 0; } $this->insert_id = count( $this->rows ) + 1; $this->rows[] = array( 'id' => $this->insert_id, 'source' => $a[0], 'external_id' => $a[1], 'runtime_id' => $a[2], 'envelope' => $a[3], 'status' => 'queued', 'attempts' => 0, 'available_at' => $a[4], 'lease_token' => null, 'lease_expires_at' => null, 'updated_at' => gmdate( 'Y-m-d H:i:s' ) ); return 1; }
 		if ( str_contains( $sql, "SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at") && str_contains( $sql, "lease_expires_at <") ) { foreach ( $this->rows as &$r ) if ( $r['status'] === 'leased' && $r['lease_expires_at'] < $a[1] ) { $r['status'] = 'queued'; $r['lease_token'] = null; $r['lease_expires_at'] = null; } return 1; }
 		if ( str_contains( $sql, "SET status = 'leased'" ) ) { preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', $sql, $owner ); foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[3] && $r['status'] === 'queued' && ( empty( $owner[1] ) || $r['runtime_id'] === $owner[1] ) && $this->owned( $sql, $r['runtime_id'] ) ) { $r['status'] = 'leased'; $r['lease_token'] = $a[0]; $r['lease_expires_at'] = $a[1]; ++$r['attempts']; return 1; } return 0; }
 		if ( str_contains( $sql, "SET status = 'acked'" ) ) { foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[1] && $r['status'] === 'leased' && $r['lease_token'] === $a[2] && $this->owned( $sql, $r['runtime_id'] ) ) { $r['status'] = 'acked'; return 1; } return 0; }
 		if ( str_contains( $sql, "SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, available_at") ) { foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[2] && $r['status'] === 'leased' && $r['lease_token'] === $a[3] ) { $r['status'] = 'queued'; $r['lease_token'] = null; return 1; } return 0; }
 		return 0;
 	}
-	public function get_var( string $prepared ): mixed { [$sql, $a] = json_decode( $prepared, true ); if ( str_starts_with( $sql, 'SHOW TABLES LIKE' ) ) return $a[0]; if ( str_starts_with( $sql, 'SELECT 1 FROM' ) ) { foreach ( $this->agents as $agent ) if ( $agent['runtime_id'] === $a[0] && $agent['user_id'] === $a[1] && 1 === $agent['active'] ) return '1'; return null; } foreach ( $this->rows as $r ) if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] ) return $r['id']; return null; }
+	public function get_var( string $prepared ): mixed { [$sql, $a] = json_decode( $prepared, true ); if ( str_starts_with( $sql, 'SHOW TABLES LIKE' ) ) return $a[0]; if ( str_starts_with( $sql, 'SELECT 1 FROM' ) ) { foreach ( $this->agents as $agent ) if ( $agent['runtime_id'] === $a[0] && $agent['user_id'] === $a[1] && 1 === $agent['active'] ) return '1'; return null; } foreach ( $this->rows as $r ) if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] && $r['runtime_id'] === ( $a[2] ?? $r['runtime_id'] ) ) return $r['id']; return null; }
 	public function get_row( string $prepared, mixed $format ): ?array {
 		[$sql, $a] = json_decode( $prepared, true );
-		if ( str_starts_with( $sql, 'SELECT runtime_id, user_id' ) ) { $agent = $this->agents[ $a[0] ] ?? null; return $agent ? array( 'runtime_id' => $agent['runtime_id'], 'user_id' => (string) $agent['user_id'] ) : null; }
+		if ( str_starts_with( $sql, 'SELECT runtime_id, user_id' ) ) { $agent = $this->agents[ $a[0] ] ?? null; return $agent ? array( 'runtime_id' => $agent['runtime_id'], 'user_id' => (string) $agent['user_id'], 'site_agent' => (string) $agent['site_agent'] ) : null; }
 		if ( str_contains( $sql, 'wp_coding_agents_runtime_conversations' ) ) { foreach ( $this->maps as $m ) if ( $m['session_id'] === $a[0] && $m['runtime_id'] === $a[1] ) return array( 'runtime_id' => $m['runtime_id'] ); return null; }
 		if ( str_contains( $sql, "status = 'queued'") ) { preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', $sql, $owner ); foreach ( $this->rows as $r ) if ( $r['status'] === 'queued' && '' !== $r['runtime_id'] && ( empty( $owner[1] ) || $r['runtime_id'] === $owner[1] ) && $this->owned( $sql, $r['runtime_id'] ) ) return array( 'id' => $r['id'] ); return null; }
 		foreach ( $this->rows as $r ) if ( $r['id'] === (int) $a[0] && $r['lease_token'] === $a[1] ) return array( 'id' => $r['id'], 'envelope' => $r['envelope'] );
 		return null;
 	}
-	public function get_results( string $sql, mixed $format ): array { return str_contains( $sql, 'wp_coding_agents_runtime_agents' ) ? array_values( array_filter( $this->agents, static fn( $agent ) => 1 === $agent['active'] ) ) : array(); }
+	public function get_results( string $sql, mixed $format ): array {
+		if ( str_contains( $sql, 'envelope LIKE' ) ) {
+			$open = str_contains( $sql, "'leased')" ) ? array( 'queued', 'leased' ) : array( 'queued' );
+			return array_values( array_filter( $this->rows, fn( $r ) => in_array( $r['status'], $open, true ) && str_contains( $sql, trim( json_encode( $r['runtime_id'] ), '"' ) ) && $this->owned( $sql, $r['runtime_id'] ) ) );
+		}
+		return str_contains( $sql, 'wp_coding_agents_runtime_agents' ) ? array_values( array_filter( $this->agents, static fn( $agent ) => 1 === $agent['active'] ) ) : array();
+	}
 }
 $wpdb = new FakeDb();
 require __DIR__ . '/../carried-plugins/wp-coding-agents-integration/src/RuntimeBridge.php';
@@ -489,9 +497,56 @@ $current_user_id = 8;
 $taken = $ability( 'register-runtime-agent', $studio );
 $current_user_id = 7;
 $assert( 'another user is still refused when a saved record exists', is_wp_error( $taken ) && 403 === $taken->data['status'] );
-$saved_record_request( 'unrelated-agent' );
-$unrelated = $ability( 'register-runtime-agent', array( 'agent_slug' => 'unrelated-agent', 'label' => 'Unrelated' ) );
-$assert( 'a slug used by an unrelated agent is still refused', is_wp_error( $unrelated ) && 'wp_coding_agents_runtime_registration_conflict' === $unrelated->get_error_code() && ! isset( $wpdb->agents['unrelated-agent'] ) );
+// A runtime can offer to run agents the site already has (#1109), for the turns that ask for it.
+$site_agents = static function() use ( &$registered_agents ): void {
+	$registered_agents = array();
+	foreach ( array( 'plain-one', 'plain-two' ) as $slug ) { wp_register_agent( $slug, array( 'meta' => array( 'source_plugin' => 'site' ) ) ); }
+	WpCodingAgents_Runtime_Pull::register_agents();
+};
+$site_agents();
+$before = $registered_agents;
+$offered = array();
+foreach ( array( 'plain-one', 'plain-two' ) as $slug ) { $offered[] = $ability( 'register-runtime-agent', array( 'agent_slug' => $slug, 'label' => 'Host', 'runtime_id' => 'host' ) ); }
+$site_agents();
+$assert( 'one runtime registers for two existing agents, which keep their settings', array( array( 'agent_slug' => 'plain-one', 'runtime_id' => 'user-7-host' ), array( 'agent_slug' => 'plain-two', 'runtime_id' => 'user-7-host' ) ) === $offered && $before == array_intersect_key( $registered_agents, $before ) );
+$store->sessions['ctx-room'] = array( 'messages' => $stored_history ) + $store->sessions['ctx-studio'];
+$room_turn = static function( string $slug, string $run_id, array $extra = array() ) use ( $turn ): mixed {
+	$input = $extra + array( 'agent' => $slug, 'session_id' => 'ctx-room', 'run_id' => $run_id, '_agents_routed_turn' => true ) + $turn;
+	WP_Agent_Chat_Run_Control::$runs[ $run_id ] = array( 'run_id' => $run_id, 'session_id' => 'ctx-room', 'metadata' => array( 'agent' => $slug ) );
+	$handler = apply_filters( 'wp_agent_chat_handler', null, $input );
+	return is_callable( $handler ) ? $handler( $input ) : $handler;
+};
+$asked = array( 'client_context' => array( 'runtime_id' => 'user-7-host', 'request_id' => 'message-1' ) );
+$claim_room = static fn( string $session_id = 'ctx-room', string $request_id = 'message-1' ): mixed => $ability( 'claim-runtime-turn', array( 'runtime_id' => 'user-7-host', 'session_id' => $session_id, 'request_id' => $request_id, 'lease_seconds' => 900 ) );
+foreach ( array( 'plain-one', 'plain-two' ) as $slug ) {
+	$pending = $room_turn( $slug, 'run_room_' . $slug, $asked );
+	$other_room = $claim_room( 'another-room' );
+	$other_message = $claim_room( 'ctx-room', 'message-2' );
+	$current_user_id = 8;
+	$stolen = $claim_room();
+	$current_user_id = 7;
+	$claimed = $claim_room();
+	$leases = array_column( $wpdb->rows, 'lease_expires_at', 'id' );
+	$assert( "the claim of $slug is held for as long as its owner asked", abs( strtotime( ( $leases[ $claimed['claim']['id'] ?? 0 ] ?? '' ) . ' UTC' ) - time() - 900 ) < 30 );
+	$ack = array( 'claim_id' => $claimed['claim']['id'] ?? 0, 'lease_token' => $claimed['claim']['lease_token'] ?? '' );
+	$current_user_id = 8;
+	$foreign_ack = $ability( 'ack-runtime-turn', $ack );
+	$current_user_id = 7;
+	$assert( "a turn of $slug that asks for the runtime is claimed by its owner, for its conversation and message only, and others hear that one is open", 'pending' === ( $pending['status'] ?? null ) && array( 'status' => 'empty', 'open_turn' => null ) === $other_room && array( 'status' => 'empty', 'open_turn' => array( 'state' => 'queued', 'request_id' => 'message-1' ) ) === $other_message && is_wp_error( $stolen ) && $slug === ( $claimed['claim']['event']['attributes']['agent'] ?? null ) && is_wp_error( $foreign_ack ) && array( 'acknowledged' => true ) === $ability( 'ack-runtime-turn', $ack ) );
+}
+$chat_event = static fn( string $source ): mixed => WpCodingAgents_Inbound_Events::normalize( array( 'source' => $source, 'external_id' => 'long-1', 'type' => 'chat_message', 'conversation_id' => 'ctx-room', 'runtime_id' => 'user-7-host', 'message' => str_repeat( 'a', 60000 ) ) );
+$assert( 'a chat turn carries a long message whole, and a webhook event that size is refused', 60000 === strlen( $chat_event( 'agents-chat' )['message'] ?? '' ) && is_wp_error( $chat_event( 'slack' ) ) );
+$assert( 'a turn that does not ask for the runtime, or asks for another one, is untouched', null === $room_turn( 'plain-one', 'run_room_local' ) && null === $room_turn( 'plain-one', 'run_room_local', array( 'client_context' => array( 'runtime_id' => 'user-8-host' ) ) ) );
+$control = static fn( string $run_id ): array => array( 'run_id' => $run_id, 'session_id' => 'ctx-room' );
+foreach ( array( 'cancel' => 'wp_agent_chat_run_cancel_handler', 'queue' => 'wp_agent_chat_message_queue_handler' ) as $label => $hook ) {
+	$assert( "$label reaches the runtime only for a run it was given", is_callable( apply_filters( $hook, null, $control( 'run_room_plain-one' ) ) ) && null === apply_filters( $hook, null, $control( 'run_room_local' ) ) );
+}
+foreach ( array( 'plain-one', 'plain-two' ) as $slug ) { $ability( 'register-runtime-agent', array( 'agent_slug' => $slug, 'operation' => 'remove' ) ); }
+$site_agents();
+$assert( 'removing the registration leaves both agents in place, without the runtime', wp_has_agent( 'plain-one' ) && wp_has_agent( 'plain-two' ) && null === $room_turn( 'plain-one', 'run_room_removed', $asked ) && is_wp_error( $claim_room() ) );
+$current_user_id = 8;
+$assert( 'another user can then register a runtime for the agent', array( 'agent_slug' => 'plain-one', 'runtime_id' => 'user-8-host' ) === $ability( 'register-runtime-agent', array( 'agent_slug' => 'plain-one', 'label' => 'Host', 'runtime_id' => 'host' ) ) );
+$current_user_id = 7;
 
 // Exercise the runtime from the routed handler boundary. Agents API owns
 // mention selection and passes the selected agent, ingress and claim here.

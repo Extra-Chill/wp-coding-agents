@@ -15,8 +15,8 @@
  * The `wp-coding-agents-runtime` dispatch connector (`wp_agent_dispatch_message_handler`)
  * queues a message for a configured runtime ID as a `dispatch` inbound event.
  *
- * Remote runtimes register their own agents and claim and acknowledge their
- * turns through the `wp-coding-agents/register-runtime-agent`,
+ * Remote runtimes register their own agents, or offer to run agents the site
+ * already has, and claim and acknowledge their turns through the `wp-coding-agents/register-runtime-agent`,
  * `wp-coding-agents/claim-runtime-turn` and `wp-coding-agents/ack-runtime-turn` abilities.
  */
 
@@ -34,8 +34,11 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		private const TABLE_SUFFIX = 'wp_coding_agents_inbound_events';
 		// Keep the existing table name: only the session-to-runtime routing remains.
 		private const BINDINGS_SUFFIX = 'wp_coding_agents_runtime_' . 'conversations';
-		private const SCHEMA_VERSION = 6;
+		private const SCHEMA_VERSION = 7;
 		private const MAX_ENVELOPE_BYTES = 8192;
+		/** A chat turn holds a person's whole message, up to 64 KB before JSON escapes it. */
+		private const MAX_CHAT_ENVELOPE_BYTES = 524288;
+		private const STALLED_SECONDS = 60;
 		private const SCHEMA_OPTION = 'wp_coding_agents_inbound_events_schema';
 		private const LEASE_SECONDS = 300;
 
@@ -79,11 +82,15 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 				user_id bigint unsigned NOT NULL,
 				label varchar(191) NOT NULL,
 				active tinyint unsigned NOT NULL DEFAULT 1,
+				site_agent tinyint unsigned NOT NULL DEFAULT 0,
 				PRIMARY KEY  (agent_slug),
-				UNIQUE KEY runtime (runtime_id),
+				KEY runtime_agents (runtime_id),
 				KEY owner (user_id)
 			) {$charset};" );
 			if ( $registrations !== $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $registrations ) ) ) { return; }
+			// A runtime can serve several agents. dbDelta never drops the unique key that allowed only one.
+			$has_unique_runtime = $wpdb->get_var( $wpdb->prepare( 'SHOW INDEX FROM %i WHERE Key_name = %s', $registrations, 'runtime' ) );
+			if ( ! empty( $wpdb->last_error ) || ( null !== $has_unique_runtime && false === $wpdb->query( $wpdb->prepare( 'ALTER TABLE %i DROP INDEX %i', $registrations, 'runtime' ) ) ) ) { return; }
 			if ( $version >= 5 ) {
 				update_option( self::SCHEMA_OPTION, self::SCHEMA_VERSION, false );
 				return;
@@ -205,11 +212,12 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			}
 			if ( array() !== $clean_attachments ) { $normalized['attachments'] = $clean_attachments; }
 			$json = wp_json_encode( $normalized );
-			if ( false === $json || strlen( $json ) > self::MAX_ENVELOPE_BYTES ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event is too large.', array( 'status' => 400 ) ); }
+			$is_chat = 'agents-chat' === $normalized['source'] && 'chat_message' === $normalized['type'];
+			if ( false === $json || strlen( $json ) > ( $is_chat ? self::MAX_CHAT_ENVELOPE_BYTES : self::MAX_ENVELOPE_BYTES ) ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event is too large.', array( 'status' => 400 ) ); }
 			// Chat transcript context is separate from the prompt and uses only
 			// the remaining envelope budget. Keep the newest entries that fit.
 			$history = $event['conversation_history'] ?? null;
-			if ( 'agents-chat' === $normalized['source'] && 'chat_message' === $normalized['type'] && is_array( $history ) ) {
+			if ( $is_chat && is_array( $history ) ) {
 				$budget = self::MAX_ENVELOPE_BYTES - strlen( $json ) - strlen( ',"conversation_history":[]' );
 				$recent = array();
 				foreach ( array_reverse( $history ) as $entry ) {
@@ -319,20 +327,61 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . self::table() . ' WHERE source = %s AND created_at > %s', $source, gmdate( 'Y-m-d H:i:s', time() - $seconds ) ) );
 		}
 
-		/** Atomically recover stale leases and claim one available event. */
-		public static function claim( ?string $runtime_id = null, ?int $user_id = null ): ?array {
+		/** Whether this event was queued for this runtime. */
+		public static function queued_for( string $source, string $external_id, string $runtime_id ): bool {
 			global $wpdb;
-			$now = current_time( 'mysql', true ); $token = wp_generate_uuid4(); $until = gmdate( 'Y-m-d H:i:s', time() + self::LEASE_SECONDS );
+			return null !== $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM ' . self::table() . ' WHERE source = %s AND external_id = %s AND runtime_id = %s', $source, $external_id, $runtime_id ) );
+		}
+
+		/** Atomically recover stale leases and claim one available event, optionally of one conversation or one request only. */
+		public static function claim( ?string $runtime_id = null, ?int $user_id = null, ?string $conversation_id = null, int $lease_seconds = self::LEASE_SECONDS, ?string $request_id = null ): ?array {
+			global $wpdb;
+			$now = current_time( 'mysql', true ); $token = wp_generate_uuid4(); $until = gmdate( 'Y-m-d H:i:s', time() + $lease_seconds );
 			$wpdb->query( $wpdb->prepare( "UPDATE " . self::table() . " SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at = %s WHERE status = 'leased' AND lease_expires_at < %s", $now, $now ) );
 			$owner = null === $runtime_id ? "runtime_id <> ''" : $wpdb->prepare( 'runtime_id = %s', $runtime_id );
 			if ( null !== $user_id ) { $owner .= ' AND ' . self::registered_runtime_scope( $user_id ); }
-			$row = $wpdb->get_row( $wpdb->prepare( "SELECT id FROM " . self::table() . " WHERE {$owner} AND status = 'queued' AND available_at <= %s ORDER BY id ASC LIMIT 1", $now ), ARRAY_A );
+			$row = null === $conversation_id && null === $request_id
+				? $wpdb->get_row( $wpdb->prepare( "SELECT id FROM " . self::table() . " WHERE {$owner} AND status = 'queued' AND available_at <= %s ORDER BY id ASC LIMIT 1", $now ), ARRAY_A )
+				: self::first_matching( $owner . $wpdb->prepare( " AND status = 'queued' AND available_at <= %s", $now ), $conversation_id, $request_id );
 			if ( ! is_array( $row ) ) { return null; }
 			$changed = $wpdb->query( $wpdb->prepare( "UPDATE " . self::table() . " SET status = 'leased', lease_token = %s, lease_expires_at = %s, attempts = attempts + 1, updated_at = %s WHERE id = %d AND status = 'queued' AND {$owner}", $token, $until, $now, $row['id'] ) );
 			if ( 1 !== $changed ) { return null; }
 			$event = $wpdb->get_row( $wpdb->prepare( 'SELECT id, envelope, attempts FROM ' . self::table() . ' WHERE id = %d AND lease_token = %s', $row['id'], $token ), ARRAY_A );
 			$envelope = is_array( $event ) ? json_decode( $event['envelope'], true ) : null;
 			return is_array( $envelope ) ? array( 'id' => (int) $row['id'], 'lease_token' => $token, 'attempts' => (int) ( $event['attempts'] ?? 1 ), 'event' => $envelope ) : null;
+		}
+
+		/** LIKE only narrows the rows: it ignores case and also matches attachment data, so the envelope decides. */
+		private static function first_matching( string $scope, ?string $conversation_id, ?string $request_id ): ?array {
+			global $wpdb;
+			$like = '';
+			$args = array();
+			foreach ( array_filter( array( 'conversation_id' => $conversation_id, 'request_id' => $request_id ), 'is_string' ) as $key => $value ) {
+				$like  .= ' AND envelope LIKE %s';
+				$args[] = '%' . $wpdb->esc_like( '"' . $key . '":' . wp_json_encode( $value ) ) . '%';
+			}
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, envelope, status, updated_at FROM " . self::table() . " WHERE {$scope}{$like} ORDER BY id ASC", $args ), ARRAY_A );
+			foreach ( (array) $rows as $row ) {
+				$event = json_decode( $row['envelope'], true );
+				if ( ( null === $conversation_id || $conversation_id === ( $event['conversation_id'] ?? null ) ) && ( null === $request_id || $request_id === ( $event['attributes']['request_id'] ?? null ) ) ) { return $row; }
+			}
+			return null;
+		}
+
+		/**
+		 * The oldest turn of this conversation that a runtime still has to run or finish, and the request it belongs to.
+		 *
+		 * @return array{state:'running'|'queued'|'stalled',request_id:?string}|null `stalled` once nobody has claimed it for a while.
+		 */
+		public static function open_turn( string $runtime_id, string $conversation_id ): ?array {
+			global $wpdb;
+			$row = self::first_matching( $wpdb->prepare( "runtime_id = %s AND status IN ('queued', 'leased')", $runtime_id ), $conversation_id, null );
+			if ( null === $row ) { return null; }
+			$waiting = $row['updated_at'] < gmdate( 'Y-m-d H:i:s', time() - self::STALLED_SECONDS ) ? 'stalled' : 'queued';
+			return array(
+				'state' => 'leased' === $row['status'] ? 'running' : $waiting,
+				'request_id' => json_decode( $row['envelope'], true )['attributes']['request_id'] ?? null,
+			);
 		}
 
 		public static function acknowledge( int $id, string $token, ?int $user_id = null ): bool {
@@ -391,7 +440,8 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
  * of the inbound adapter config map agent slugs to the IDs that claim their
  * queued events, for example
  * `array( 'runtime-chat' => array( 'agents' => array( '<agent-slug>' => '<runtime-id>' ) ) )`.
- * Unconfigured agents are untouched. Each accepted turn validates permission as the authenticated WP
+ * Unconfigured agents are untouched. An agent the site already had goes to its
+ * registered runtime only for turns whose `client_context.runtime_id` names it. Each accepted turn validates permission as the authenticated WP
  * user and is durably queued as one inbound event with conversation_id = the
  * WP session_id; the runtime claims it with the existing claim/ack contract.
  * A session-less turn creates an owned session in the agents-api store and
@@ -432,7 +482,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 		public static function route( $handler, array $input ) {
 			if ( null !== $handler ) { return $handler; }
 			$agent = self::text( $input['agent'] ?? null );
-			return null !== $agent && null !== self::agent_runtime( $agent ) ? array( self::class, 'handle' ) : $handler;
+			return null !== $agent && null !== self::turn_runtime( $agent, $input ) ? array( self::class, 'handle' ) : $handler;
 		}
 
 		/** Claim cancellation only for sessions this layer durably mapped to a configured runtime. @param mixed $handler @return mixed */
@@ -444,7 +494,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 		/** @return array<string,mixed>|WP_Error */
 		public static function handle( array $input ) {
 			$agent = self::text( $input['agent'] ?? null );
-			$runtime_id = null === $agent ? null : self::agent_runtime( $agent );
+			$runtime_id = null === $agent ? null : self::turn_runtime( $agent, $input );
 			if ( null === $runtime_id ) { return new WP_Error( 'wp_coding_agents_runtime_chat_not_configured', 'Agent is not configured for a managed runtime.', array( 'status' => 404 ) ); }
 			$actor = self::authenticated_actor( $input );
 			if ( is_wp_error( $actor ) ) { return $actor; }
@@ -484,6 +534,9 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				$write_url = rest_url( self::RUN_WRITE_NAMESPACE . self::RUN_WRITE_ROUTE );
 				if ( strlen( $write_url ) <= 191 ) { $attributes['run_write_url'] = $write_url; }
 			}
+			// The sender's own ID for its message rides along to every turn the message leads to, so the sender can claim just those.
+			$request_id = self::text( $input['client_context']['request_id'] ?? null );
+			if ( null !== $request_id && strlen( $request_id ) <= 191 ) { $attributes['request_id'] = $request_id; }
 			$workspace = is_array( $input['workspace'] ?? null ) ? $input['workspace'] : array();
 			foreach ( array( 'workspace_type', 'workspace_id' ) as $key ) {
 				$value = $workspace[ $key ] ?? null;
@@ -719,6 +772,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				$agent = self::text( $run['metadata']['agent'] ?? null );
 			}
 			$runtime_id = null === $agent ? null : self::agent_runtime( $agent );
+			// The site may have run this turn itself, in a conversation the runtime also joined.
+			if ( null !== $runtime_id && null !== $run_id && self::runs_on_request( $agent ) && ! WpCodingAgents_Inbound_Events::queued_for( self::SOURCE, 'turn-' . $run_id, $runtime_id ) ) { return null; }
 			return null !== $runtime_id && in_array( $runtime_id, self::configured_runtime_ids(), true ) ? self::conversation_mapping( $session_id, $runtime_id ) : null;
 		}
 
@@ -844,6 +899,16 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			return ( self::configured_agents() + WpCodingAgents_Runtime_Pull::agents() )[ $agent ] ?? null;
 		}
 
+		/** The runtime for one turn. An agent the site already had uses its runtime only when the sender asked for it. */
+		private static function turn_runtime( string $agent, array $input ): ?string {
+			$runtime_id = self::agent_runtime( $agent );
+			return self::runs_on_request( $agent ) && $runtime_id !== self::text( $input['client_context']['runtime_id'] ?? null ) ? null : $runtime_id;
+		}
+
+		private static function runs_on_request( string $agent ): bool {
+			return ! isset( self::configured_agents()[ $agent ] ) && WpCodingAgents_Runtime_Pull::is_site_agent( $agent );
+		}
+
 		/** Installer-written config only: agent slug to runtime ID. @return array<string,string> */
 		public static function configured_agents(): array {
 			$config = WpCodingAgents_Inbound_Events::adapter_config( 'runtime-chat' );
@@ -871,7 +936,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 	}
 }
 
-/** User-owned agents whose runtimes pull turns through the Abilities REST API. */
+/** Agents, brought by a user or already on the site, whose runtimes pull turns through the Abilities REST API. */
 if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 	class WpCodingAgents_Runtime_Pull {
 		public static function register(): void {
@@ -889,7 +954,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 			$slug = array( 'type' => 'string', 'pattern' => '^[a-z0-9][a-z0-9_-]{0,190}$' );
 			$runtime = array( 'type' => 'string', 'pattern' => '^[a-z0-9][a-z0-9._-]{0,190}$' );
 			$abilities = array(
-				'register-runtime-agent' => array( 'Register Runtime Agent', 'Register or remove a remote agent owned by the current user.', 'register_agent', array( 'agent_slug' ), array(
+				'register-runtime-agent' => array( 'Register Runtime Agent', 'Register or remove the current user\'s runtime for its own agent or for an agent the site already has.', 'register_agent', array( 'agent_slug' ), array(
 					'agent_slug' => $slug,
 					'label' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 191 ),
 					'runtime_id' => $runtime,
@@ -897,7 +962,10 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 				) ),
 				'claim-runtime-turn' => array( 'Claim Runtime Turn', 'Lease the next event for a runtime owned by the current user.', 'claim', array( 'runtime_id' ), array(
 					'runtime_id' => $runtime,
+					'session_id' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 191 ),
+					'request_id' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 191 ),
 					'wait_seconds' => array( 'type' => 'integer', 'minimum' => 0, 'maximum' => 25 ),
+					'lease_seconds' => array( 'type' => 'integer', 'minimum' => 30, 'maximum' => 3600 ),
 				) ),
 				'ack-runtime-turn' => array( 'Acknowledge Runtime Turn', 'Acknowledge a leased event for a runtime owned by the current user.', 'acknowledge', array( 'claim_id', 'lease_token' ), array(
 					'claim_id' => array( 'type' => 'integer', 'minimum' => 1 ),
@@ -926,7 +994,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 
 		public static function register_agents(): void {
 			foreach ( self::registrations() as $row ) {
-				if ( wp_has_agent( $row['agent_slug'] ) ) { continue; }
+				if ( $row['site_agent'] || wp_has_agent( $row['agent_slug'] ) ) { continue; }
 				wp_register_agent( $row['agent_slug'], array( 'label' => $row['label'], 'meta' => array( 'wp_coding_agents_runtime_id' => $row['runtime_id'] ) ) );
 			}
 		}
@@ -936,9 +1004,14 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 			return array_column( self::registrations(), 'runtime_id', 'agent_slug' );
 		}
 
+		/** Whether the site had this agent before a runtime was registered for it. */
+		public static function is_site_agent( string $slug ): bool {
+			return (bool) ( array_column( self::registrations(), 'site_agent', 'agent_slug' )[ $slug ] ?? false );
+		}
+
 		private static function registrations(): array {
 			global $wpdb;
-			return (array) $wpdb->get_results( 'SELECT agent_slug, runtime_id, label FROM ' . WpCodingAgents_Inbound_Events::registrations_table() . ' WHERE active = 1', ARRAY_A );
+			return (array) $wpdb->get_results( 'SELECT agent_slug, runtime_id, label, site_agent FROM ' . WpCodingAgents_Inbound_Events::registrations_table() . ' WHERE active = 1', ARRAY_A );
 		}
 
 		/** @return array<string,mixed>|WP_Error */
@@ -947,12 +1020,13 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 			$user_id = get_current_user_id();
 			$slug = $input['agent_slug'];
 			$table = WpCodingAgents_Inbound_Events::registrations_table();
-			$existing = $wpdb->get_row( $wpdb->prepare( "SELECT runtime_id, user_id FROM {$table} WHERE agent_slug = %s", $slug ), ARRAY_A );
+			$existing = $wpdb->get_row( $wpdb->prepare( "SELECT runtime_id, user_id, site_agent FROM {$table} WHERE agent_slug = %s", $slug ), ARRAY_A );
 			if ( $existing && (int) $existing['user_id'] !== $user_id ) { return self::forbidden(); }
 			if ( 'remove' === ( $input['operation'] ?? '' ) ) {
 				if ( ! $existing ) { return self::forbidden(); }
-				// Retain ownership: old roster entries, bindings and events still reference these IDs.
-				$saved = $wpdb->update( $table, array( 'active' => 0 ), array( 'agent_slug' => $slug, 'user_id' => $user_id ) );
+				$owned = array( 'agent_slug' => $slug, 'user_id' => $user_id );
+				// Release a site agent. Keep the owner of a brought one: old roster entries, bindings and events still reference these IDs.
+				$saved = $existing['site_agent'] ? $wpdb->delete( $table, $owned ) : $wpdb->update( $table, array( 'active' => 0 ), $owned );
 				$runtime_id = $existing['runtime_id'];
 			} else {
 				$label = sanitize_text_field( $input['label'] ?? '' );
@@ -961,13 +1035,13 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 					return new WP_Error( 'wp_coding_agents_runtime_invalid_registration', 'A canonical agent slug, label and bounded runtime ID are required.', array( 'status' => 400 ) );
 				}
 				$configured = WpCodingAgents_Runtime_Chat::configured_agents();
-				if ( isset( $configured[ $slug ] ) || self::installer_runtime( $runtime_id ) || ( $existing ? $runtime_id !== $existing['runtime_id'] : wp_has_agent( $slug ) ) ) {
+				if ( isset( $configured[ $slug ] ) || self::installer_runtime( $runtime_id ) || ( $existing && $runtime_id !== $existing['runtime_id'] ) ) {
 					return self::conflict();
 				}
 				if ( $existing ) {
 					$saved = $wpdb->update( $table, array( 'label' => $label, 'active' => 1 ), array( 'agent_slug' => $slug, 'user_id' => $user_id ) );
 				} else {
-					$saved = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$table} (agent_slug, runtime_id, user_id, label) VALUES (%s, %s, %d, %s)", $slug, $runtime_id, $user_id, $label ) );
+					$saved = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$table} (agent_slug, runtime_id, user_id, label, site_agent) VALUES (%s, %s, %d, %s, %d)", $slug, $runtime_id, $user_id, $label, (int) wp_has_agent( $slug ) ) );
 					if ( 0 === $saved ) { return self::conflict(); }
 				}
 			}
@@ -985,13 +1059,15 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 			$deadline = microtime( true ) + min( 25, max( 0, (int) ( $input['wait_seconds'] ?? 0 ) ) );
 			do {
 				if ( ! $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$table} WHERE runtime_id = %s AND user_id = %d AND active = 1", $runtime_id, $user_id ) ) ) { return self::forbidden(); }
-				$claim = WpCodingAgents_Inbound_Events::claim( $runtime_id, $user_id );
+				$claim = WpCodingAgents_Inbound_Events::claim( $runtime_id, $user_id, $input['session_id'] ?? null, (int) ( $input['lease_seconds'] ?? WpCodingAgents_Inbound_Events::lease_seconds() ), $input['request_id'] ?? null );
 				if ( null !== $claim ) { return array( 'status' => 'claimed', 'claim' => $claim ); }
+				$open = isset( $input['session_id'] ) ? WpCodingAgents_Inbound_Events::open_turn( $runtime_id, $input['session_id'] ) : null;
 				$remaining = $deadline - microtime( true );
-				if ( $remaining <= 0 ) { break; }
+				// A message leads to more turns only while its conversation has one open.
+				if ( $remaining <= 0 || ( null === $open && isset( $input['session_id'], $input['request_id'] ) ) ) { break; }
 				usleep( (int) min( 500000, $remaining * 1000000 ) );
 			} while ( microtime( true ) < $deadline );
-			return array( 'status' => 'empty' );
+			return array( 'status' => 'empty' ) + ( isset( $input['session_id'] ) ? array( 'open_turn' => $open ) : array() );
 		}
 
 		/** @return array{acknowledged:bool}|WP_Error */
