@@ -28,10 +28,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import http from 'node:http'
+import https from 'node:https'
 import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolveBinding } from './wordpress-context.mjs'
-import { runAbility as runSiteAbility } from './wordpress-ability.mjs'
+import { lookupTimeoutMs, parseResolverStdout, runAbility as runSiteAbility } from './wordpress-ability.mjs'
 
 export const PLATFORM_ID = 'wordpress'
 export const EVENT_SOURCE = 'agents-chat'
@@ -62,6 +63,7 @@ const DEFAULT_ENDPOINT = 'http://127.0.0.1:3712/wordpress/events'
 const MAX_REMEMBERED_DELIVERIES = 1000
 const MAX_BODY_BYTES = 64 * 1024
 const SIGNATURE_TOLERANCE_SECONDS = 300
+const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]']
 
 // ---------------------------------------------------------------------------
 // Config: the same wordpress-context.json that binds Roadie contexts to a
@@ -98,7 +100,7 @@ export function ingressConfig(env = process.env) {
   const endpoint = env.WP_CODING_AGENTS_INBOUND_WORDPRESS_ENDPOINT ?? DEFAULT_ENDPOINT
   let url
   try { url = new URL(endpoint) } catch { return new Error(`WordPress ingress endpoint is not a URL: ${endpoint}`) }
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+  const loopback = LOOPBACK_HOSTS.includes(url.hostname)
   if (!['http:', 'https:'].includes(url.protocol) || !loopback || url.username || url.password || !url.port) {
     return new Error('WordPress ingress endpoint must be an http(s) loopback URL with an explicit port')
   }
@@ -143,17 +145,67 @@ export function validateEvent(event) {
 
 // ---------------------------------------------------------------------------
 // Write path: every operation is one `agents/*` ability call bound to the
-// run claim, executed inside WordPress through the context's transport.
+// run claim. It is posted to the site when the turn event carried a usable
+// `run_write_url`, and otherwise runs through the context's transport.
 // ---------------------------------------------------------------------------
 
-const runAbility = (binding, ability, input) => runSiteAbility(binding, ability, input, { errorsAsJson: true }, { label: 'WordPress chat run write failed', invalidJson: 'WordPress chat run write returned invalid JSON' })
+const WRITE_FAILED = 'WordPress chat run write failed'
+
+const runAbility = (binding, ability, input) => runSiteAbility(binding, ability, input, { errorsAsJson: true }, { label: WRITE_FAILED, invalidJson: 'WordPress chat run write returned invalid JSON' })
+
+/** The claim token is only sent over https or to this host. */
+function usableWriteUrl(value) {
+  if (typeof value !== 'string' || !URL.canParse(value)) return null
+  const url = new URL(value)
+  return url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK_HOSTS.includes(url.hostname)) ? url : null
+}
+
+/**
+ * Post one write to the site. Resolves with the ability's result or refusal,
+ * or with null when the write certainly did not run: no connection (including
+ * an untrusted certificate), or a site that has no such route or refused the
+ * request before it. Any other failure rejects, because the site may have
+ * applied the write. node:http follows no redirects, and `agent: false` avoids
+ * reusing a connection the site is about to close.
+ */
+async function postAbility(url, ability, input, timeout) {
+  const signal = AbortSignal.timeout(timeout)
+  let status
+  let text = ''
+  let connected = false
+  try {
+    const response = await new Promise((resolve, reject) => {
+      const body = Buffer.from(JSON.stringify({ ability, input }))
+      const headers = { 'content-type': 'application/json', accept: 'application/json', 'content-length': body.length }
+      const [client, ready] = url.protocol === 'https:' ? [https, 'secureConnect'] : [http, 'connect']
+      client.request(url, { method: 'POST', agent: false, signal, headers }, resolve)
+        .on('socket', (socket) => socket.once(ready, () => { connected = true }))
+        .on('error', reject)
+        .end(body)
+    })
+    status = response.statusCode
+    response.setEncoding('utf8')
+    for await (const chunk of response) text += chunk
+  } catch (error) {
+    if (!connected) return null
+    throw new Error(`${WRITE_FAILED}: ${signal.aborted ? `timed out after ${timeout}ms` : (error.code ?? error.message)}`, { cause: error })
+  }
+  let result = null
+  try { result = parseResolverStdout(text) } catch {}
+  // The route's own refusals carry `error`; a bare 401 or 403 came from in front of it.
+  if (!result?.error && (status === 401 || status === 403 || (status === 404 && result?.code === 'rest_no_route'))) return null
+  if (result?.error?.code || (result && status >= 200 && status < 300)) return result
+  throw new Error(`${WRITE_FAILED}: HTTP ${status}${typeof result?.code === 'string' ? ` (${result.code})` : ' without a JSON result'}`)
+}
 
 export function createRunWriter(binding) {
   const call = async (ability, run, extra = {}) => {
     if (!run || typeof run.runId !== 'string' || !run.runId || typeof run.claimToken !== 'string' || !run.claimToken) {
       throw new Error('No claimed run to write through; the turn event carried no claim_token')
     }
-    const result = await runAbility(binding, ability, { run_id: run.runId, claim_token: run.claimToken, ...extra })
+    const input = { run_id: run.runId, claim_token: run.claimToken, ...extra }
+    const url = usableWriteUrl(run.writeUrl)
+    const result = (url && await postAbility(url, ability, input, lookupTimeoutMs(binding))) ?? await runAbility(binding, ability, input)
     if (result.error) throw new Error(`${ability} refused: ${result.error.code ?? 'unknown'}`)
     return result
   }
@@ -194,6 +246,8 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
   let abortObserved = false // Roadie-initiated abort seen since the run began
   let pendingQuestion = null // { kind, requestId?, messageId, maxFiles?, resolveUpload? }
   const permissions = new Map() // contextHash -> Set(requestId)
+  const unconfirmed = new Map() // text of a part whose write failed -> its message id
+  let lostReplyRun = null // the run whose latest part could not be written
 
   const requireRun = () => {
     if (!currentRun) throw new Error(`No active run for WordPress conversation ${conversationId}`)
@@ -305,7 +359,23 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
       return error ?? { id }
     },
     async sendMessage(content) { return appendOne(envelope('text', content), content) },
-    async sendPart(content) { return appendOne(envelope('text', content), content) },
+    // Roadie only logs a rejected part and may send it again later. The site
+    // skips a message id it already has, so a resend keeps the id: the first
+    // write may have been applied even though its response was lost.
+    async sendPart(content) {
+      const run = requireRun()
+      const id = unconfirmed.get(content) ?? crypto.randomUUID()
+      try {
+        const sent = await appendOne({ id, ...envelope('text', content) }, content)
+        unconfirmed.delete(content)
+        if (lostReplyRun === run) lostReplyRun = null
+        return sent
+      } catch (error) {
+        unconfirmed.set(content, id)
+        lostReplyRun = run
+        throw error
+      }
+    },
     async readMessageText(messageId) {
       const found = history.find((message) => message.id === messageId)
       return found ? found.text : new Error(`No message ${messageId} in ${threadIdFor(contextKey, conversationId)}`)
@@ -345,15 +415,18 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
       const previous = currentRun
       if (previous && previous.runId !== run.runId && !finalized.has(previous.runId)) {
         await writer.events(previous, [{ type: 'run_superseded', metadata: { next_run_id: run.runId } }]).catch(() => {})
-        await writer.status(previous, 'completed').catch(() => {})
+        await writer.status(previous, lostReplyRun === previous ? 'failed' : 'completed').catch(() => {})
         finalized.add(previous.runId)
       }
       currentRun = run
       abortObserved = false
+      unconfirmed.clear()
     },
     markFinalized(runId) { finalized.add(runId) },
     isFinalized: (runId) => finalized.has(runId),
     currentRun: () => currentRun,
+    /** Whether the current run's latest part never reached the site. */
+    replyLost: () => currentRun !== null && lostReplyRun === currentRun,
     /** True once if Roadie aborted since the current run began. */
     consumeAbortObservation() { const seen = abortObserved; abortObserved = false; return seen },
     onAbortRequested(fn) { abortRequested = fn },
@@ -516,7 +589,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       return { status: 422, error: 'Turn event carried no claim_token; run writes cannot be authorized (agents-api#585)' }
     }
     const state = stateFor(parsed.conversationId, found)
-    const run = { runId: parsed.attributes.run_id, claimToken }
+    const run = { runId: parsed.attributes.run_id, claimToken, writeUrl: parsed.attributes.run_write_url }
     state.runs.set(run.runId, run)
     // Adopting the new run supersedes an unfinalized previous one (linking
     // event + terminal status), so a turn that takes over a waiting session
@@ -694,7 +767,9 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     // A Roadie-initiated abort settles as a plain idle (MessageAbortedError
     // is swallowed by handleSessionError); finalize as cancelled instead.
     const aborted = state.threadState.consumeAbortObservation()
-    await state.threadState.heartbeat(status === 'completed' && aborted ? 'cancelled' : status).catch(() => {})
+    // A turn whose final reply was not saved has not completed.
+    const completed = aborted ? 'cancelled' : state.threadState.replyLost() ? 'failed' : 'completed'
+    await state.threadState.heartbeat(status === 'completed' ? completed : status).catch(() => {})
   }
 
   // Seed Roadie's session-start context without enqueueing any historical

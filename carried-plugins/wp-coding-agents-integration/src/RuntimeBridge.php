@@ -113,6 +113,10 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			register_rest_route( 'wp-coding-agents/v1', '/inbound/(?P<adapter>[a-z0-9_-]+)', array(
 				'methods' => 'POST', 'callback' => array( self::class, 'ingress' ), 'permission_callback' => '__return_true',
 			) );
+			// Each ability checks the run's claim token itself.
+			register_rest_route( WpCodingAgents_Runtime_Chat::RUN_WRITE_NAMESPACE, WpCodingAgents_Runtime_Chat::RUN_WRITE_ROUTE, array(
+				'methods' => 'POST', 'callback' => array( WpCodingAgents_Runtime_Chat::class, 'run_write' ), 'permission_callback' => '__return_true',
+			) );
 		}
 
 		/** The adapter owns signature verification and URL-verification replies. */
@@ -408,6 +412,15 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 	class WpCodingAgents_Runtime_Chat {
 		private const SOURCE = 'agents-chat';
+		public const RUN_WRITE_NAMESPACE = 'wp-coding-agents/v1';
+		public const RUN_WRITE_ROUTE = '/run-write';
+		private const RUN_WRITE_ABILITIES = array(
+			'agents/append-chat-run-messages',
+			'agents/update-chat-run-message',
+			'agents/append-chat-run-events',
+			'agents/set-chat-run-status',
+			'agents/claim-chat-run-input',
+		);
 
 		public static function register(): void {
 			add_filter( 'wp_agent_chat_handler', array( self::class, 'route' ), 10, 2 );
@@ -465,7 +478,12 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			// claim token; the runtime presents it back to the claim-bound write
 			// abilities. It rides the durable event to the claiming runtime only.
 			$claim_token = self::text( $input['_agents_run_claim_token'] ?? null );
-			if ( null !== $claim_token && strlen( $claim_token ) <= 191 ) { $attributes['claim_token'] = $claim_token; }
+			if ( null !== $claim_token && strlen( $claim_token ) <= 191 ) {
+				$attributes['claim_token'] = $claim_token;
+				// Without a URL that fits, the runtime writes through WP-CLI.
+				$write_url = rest_url( self::RUN_WRITE_NAMESPACE . self::RUN_WRITE_ROUTE );
+				if ( strlen( $write_url ) <= 191 ) { $attributes['run_write_url'] = $write_url; }
+			}
 			$workspace = is_array( $input['workspace'] ?? null ) ? $input['workspace'] : array();
 			foreach ( array( 'workspace_type', 'workspace_id' ) as $key ) {
 				$value = $workspace[ $key ] ?? null;
@@ -522,6 +540,28 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				return new WP_Error( 'wp_coding_agents_runtime_chat_message_not_saved', 'The conversation store did not save the message.' );
 			}
 			return true;
+		}
+
+		/**
+		 * Run one claim-bound write ability for a runtime, with `{ability, input}` as the JSON body.
+		 * The body keeps the claim token out of access logs.
+		 */
+		public static function run_write( WP_REST_Request $request ) {
+			$body = $request->get_json_params();
+			$name = $body['ability'] ?? null;
+			$input = $body['input'] ?? null;
+			if ( ! in_array( $name, self::RUN_WRITE_ABILITIES, true ) || ! is_array( $input ) ) {
+				$result = new WP_Error( 'wp_coding_agents_run_write_invalid', 'A run write needs one of the run-write abilities and its input.' );
+			} else {
+				$ability = function_exists( 'wp_get_ability' ) ? wp_get_ability( $name ) : null;
+				$result = $ability ? $ability->execute( $input ) : new WP_Error( 'wp_coding_agents_run_write_unavailable', 'The run-write ability is not registered.', array( 'status' => 501 ) );
+			}
+			if ( ! is_wp_error( $result ) ) { return rest_ensure_response( $result ); }
+			$data = $result->get_error_data();
+			return new WP_REST_Response(
+				array( 'error' => array( 'code' => $result->get_error_code(), 'message' => $result->get_error_message() ) ),
+				is_array( $data ) ? (int) ( $data['status'] ?? 400 ) : 400
+			);
 		}
 
 		/** Write to the same claim-bound run abilities used by queue consumers. */
