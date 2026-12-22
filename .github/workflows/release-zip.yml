@@ -1,0 +1,38 @@
+# Attach wp-coding-agents-integration.zip to every release, with the managed-plugin
+# lock (versions plus release-asset SHA-256s) resolved at package time. Sites
+# self-update the integration plugin from this asset, so a release without it
+# is a failed update on every site.
+#
+# It runs on the published release because more than one workflow releases:
+# release.yml on a push to main, and deps-refresh.yml on its own.
+
+name: Release zip
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach the zip to.'
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  integration-zip:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.TAG }}
+      - name: Package and attach the integration plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          zip_path="$(bash scripts/package-integration-plugin.sh dist)"
+          gh release upload "$TAG" "$zip_path" --clobber
