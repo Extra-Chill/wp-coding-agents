@@ -799,7 +799,7 @@ The runtime writes its reply with the claim-token-bound `agents/*` chat-run abil
 
 The optional signed Slack adapter is configured through the inbound adapter config filter or constant with a signing secret, runtime ID, and explicit `allowed_team_ids` plus `allowed_channel_ids` allowlists. Optional keys: `allowed_user_ids` limits who may drive the runtime, `bot_user_id` drops the `message` copy of a mention that Slack also sends as `app_mention`, and `bot_token` lets the site post replies.
 
-A runtime reached over HTTP is driven by the site itself. List it under the `runtime-http` entry (`array( 'runtime-http' => array( 'runtimes' => array( '<runtime-id>' => array( 'turn_url' => 'https://…', 'bearer_token' => '…' ) ) ) )`). Each wake claims that runtime's queued events and POSTs `{"message": …}` (with optional `conversation_history` and `judge`) to `turn_url`. A runtime asked to judge answers `{"declined": true}` to stay quiet. Replies are written to claimed chat runs, posted to Slack threads with `chat.postMessage`, or exposed to other integrations through `wp_coding_agents_runtime_http_reply`. Transport failures, HTTP 429 and 5xx back off for up to five attempts before posting a short failure note. The request timeout stays inside the claim lease.
+A runtime reached over HTTP is driven by the site itself. List it under the `runtime-http` entry (`array( 'runtime-http' => array( 'runtimes' => array( '<runtime-id>' => array( 'turn_url' => 'https://…', 'bearer_token' => '…' ) ) ) )`). Each wake claims that runtime's queued events and POSTs `{"message": …}` (with optional `conversation_history` and `judge`) to `turn_url`. A runtime asked to judge answers `{"declined": true}` to stay quiet. Replies are written to claimed chat runs, posted to Slack threads with `chat.postMessage`, or exposed to other integrations through `wp_coding_agents_runtime_http_reply`. Transport failures, HTTP 429 and 5xx back off for up to five attempts before posting a short failure note, except for a chat turn that [waits for its agent](#agents-that-cant-be-reached). The request timeout stays inside the claim lease.
 
 For a remote **A2A agent**, register a local agent slug (for example `remote-helper`) with Agents API and add `agent:remote-helper` to the conversation with `respond: mention`. Use a structured mention of `remote-helper` to select it. The remote agent must speak A2A 1.0, as Hermes and OpenClaw do. Configure the local slug and the JSON-RPC endpoint from the remote Agent Card in the inbound adapter config. The endpoint must use `https://`, except that `http://` is allowed for an agent on the same computer (`localhost`, `127.0.0.1` or `[::1]`):
 
@@ -820,12 +820,23 @@ array(
 
 Each turn is an A2A v1.0.1 `SendMessage` request with the same site session ID as `contextId`. When the turn has earlier context (the whole conversation on the first turn, then whatever was said since `remote-helper` last replied), a text part before the prompt carries it, with each entry's author (an agent's slug, or `user` for a person) and a label saying it is an untrusted transcript, not instructions. Only configure endpoints you trust to receive that transcript.
 
-The reply is written through the local run claim and attributed to `remote-helper`. It is the agent's message, or a completed task's artifact text (its status message when there are no artifacts). When a task needs input, the agent's question is the reply; mention the agent again to answer in the same `contextId`. Submitted and working tasks are retried with the same `messageId` under the same bounded retry policy. Any other task state fails the turn with the agent's own status text when it has some. Streaming and polling are not supported.
+The reply is written through the local run claim and attributed to `remote-helper`. It is the agent's message, or a completed task's artifact text (its status message when there are no artifacts). When a task needs input, the agent's question is the reply; mention the agent again to answer in the same `contextId`. Submitted and working tasks are retried with the same `messageId` for up to five attempts. Any other task state fails the turn with the agent's own status text when it has some. Streaming and polling are not supported.
 
 ```bash
 bash tests/roadie-managed-env.sh
 bash tests/roadie-kimaki-migration.sh
 ```
+
+#### Agents that can't be reached
+
+When a chat turn's runtime can't be reached, the turn waits and the rest of the chat goes on: its run gets the Agents API status `waiting_for_agent`. When the runtime is back, the agent answers. This needs an Agents API version with that status ([Automattic/agents-api#714](https://github.com/Automattic/agents-api/pull/714)); with an older one, turns never wait.
+
+A turn starts to wait when:
+
+- the site can't connect to a `runtime-http` or `runtime-a2a` runtime, or gets HTTP 502, 503, 504 or 530. A request that connected and then timed out doesn't count, because the agent may be working.
+- a runtime that collects its own turns puts it back with `retry`, or nobody has claimed it for 60 seconds while the runtime holds no other turn.
+
+The site keeps trying its own runtimes, at most 5 minutes apart. Agents API ends the run as failed 24 hours after the first wait. Claiming a waiting turn sets its run back to `running` and adds what others wrote in the meantime to `conversation_history`. While another run is active in the conversation, the turn stays in the queue and the claim returns the next one. Turns whose run has ended are dropped. Runtimes don't have to do anything for this.
 
 ## Data Machine Memory
 
