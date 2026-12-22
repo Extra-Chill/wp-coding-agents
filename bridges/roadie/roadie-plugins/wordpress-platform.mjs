@@ -433,7 +433,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
 
   const abortState = async (state, runId) => {
     const threadId = state.threadState.thread.id
-    if (state.runtime?.abort) await state.runtime.abort('Cancelled from WordPress')
+    if (state.runtime) await state.runtime.abortActiveRun('Cancelled from WordPress')
     else if (runtime?.disposeRuntime) runtime.disposeRuntime(threadId)
     const run = (runId && state.runs.get(runId)) ?? state.threadState.currentRun()
     if (run) {
