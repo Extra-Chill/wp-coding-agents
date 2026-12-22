@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.4.5] - 2026-12-22
+
+### Changed
+- Update homeboy to 0.562.2
+  - Cook workspace binding as typed fields
+  - count replacement blockers from run states without loading results
+  - fold placement and admission leftovers into typed fields
+  - delete retired compatibility paths and the tests that guard them
+  - keep a partial delivery's remaining scope on its source issue
+  - say Closes when the agent completed the task, even without a repro
+  - recover active jobs of a dead daemon scope on a shared store
+  - honor ordered .buildignore includes in packages
+
 ## [5.4.4] - 2026-12-22
 
 ### Fixed
