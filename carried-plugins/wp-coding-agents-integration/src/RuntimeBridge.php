@@ -307,6 +307,12 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			return array( 'id' => (int) $id, 'new' => false );
 		}
 
+		/** How many events a source queued in the last $seconds. */
+		public static function count_since( string $source, int $seconds ): int {
+			global $wpdb;
+			return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . self::table() . ' WHERE source = %s AND created_at > %s', $source, gmdate( 'Y-m-d H:i:s', time() - $seconds ) ) );
+		}
+
 		/** Atomically recover stale leases and claim one available event. */
 		public static function claim( ?string $runtime_id = null, ?int $user_id = null ): ?array {
 			global $wpdb;
