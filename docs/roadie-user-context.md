@@ -93,6 +93,24 @@ and logs the cause: command not found (transport or service PATH), timed out
 (raise `lookupTimeoutMs`), or the exit status with the tail of stderr, such as
 a PHP fatal error.
 
+## WordPress chat writes
+
+Replies, notices and run status in a WordPress chat go to the site over HTTP:
+each turn event carries the URL of `POST wp-coding-agents/v1/run-write`, and
+the run's claim token in the JSON body authorizes the write. The route runs
+only the five `agents/*` run-write abilities. Roadie uses the URL only when it
+is https, or http on a loopback host, follows no redirects, and bounds each
+request with `lookupTimeoutMs`.
+
+The write goes through the context's `transport` instead when the event has no
+usable URL (an older plugin sends none), or when the request certainly did not
+run: no connection (which includes a certificate Node does not trust), a 404
+saying the route does not exist, or a site that blocks REST requests without a
+login. Any other failure is an error and is not tried over the transport,
+because the site may already have applied the write.
+
+A turn whose final reply could not be saved ends as `failed`.
+
 ## AGENTS.md WP-CLI commands run as the speaker
 
 Composed AGENTS.md routes WP-CLI through the generated wrapper
