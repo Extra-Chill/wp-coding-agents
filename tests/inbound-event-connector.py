@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
@@ -18,9 +19,11 @@ MESSAGE = "private event body"
 class Receiver(http.server.BaseHTTPRequestHandler):
     requests = []
     status = 200
+    delay = 0
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         self.__class__.requests.append((self.headers, body))
+        time.sleep(self.__class__.delay)
         self.send_response(self.__class__.status)
         if self.__class__.status == 302:
             self.send_header("Location", "http://198.51.100.1/not-loopback")
@@ -143,6 +146,12 @@ with tempfile.TemporaryDirectory() as temp:
     result = subprocess.run([str(connector), "--once"], env=env, capture_output=True, text=True)
     outputs.append(result.stdout + result.stderr)
     assert result.returncode == 1 and len(Receiver.requests) == 6, "WordPress delivery must be explicitly enabled"
+    # A slow runtime is not an offline one: its turn is delivered once.
+    Receiver.delay = 12
+    log.write_text("")
+    result = subprocess.run([str(connector), "--once"], env=env_wp, capture_output=True, text=True)
+    outputs.append(result.stdout + result.stderr)
+    assert result.returncode == 0 and len(Receiver.requests) == 7 and " retry " not in log.read_text()
     observed = connector.read_text() + log.read_text() + "".join(outputs)
     assert SECRET not in observed and WP_SECRET not in observed and MESSAGE not in observed
     assert all(private not in "".join(outputs) for private in ("lease-9", "lease-11", "tok-1"))

@@ -20,6 +20,9 @@ ATTRIBUTE_KEYS = {"team_id", "channel_id", "actor_id", "message_ts", "thread_ts"
 TIMESTAMP = re.compile(r"^\d{1,20}\.\d{1,6}$")
 RUNTIME_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,190}$")
 CONTROL_TIMEOUT = 15
+# A busy runtime can take many seconds to accept a turn. Giving up early marks it
+# offline and delivers the turn twice. Stays well under the 300-second lease.
+DELIVERY_TIMEOUT = 60
 POLL_WAIT = 25
 
 def stop(signum, frame):
@@ -98,7 +101,7 @@ def post_signed(endpoint, secret, body, timestamp_header, signature_header):
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, request, fp, code, msg, headers, url):
             return None
-    with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(request, timeout=10) as response:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(request, timeout=DELIVERY_TIMEOUT) as response:
         if not 200 <= response.status < 300:
             raise DeliveryError(f"local delivery returned HTTP {response.status}")
 
