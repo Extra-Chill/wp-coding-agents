@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.5.9] - 2026-12-23
+
+### Changed
+- Update homeboy to 0.565.12
+  - keep step start and finish times after job compaction
+  - confirm a timed-out agent's diff before publishing it
+  - ignore the primary checkout's untracked files at Cook admission
+- Update intelligence to 1.6.0
+  - limit an article to certain people or roles
+
 ## [5.5.8] - 2026-12-23
 
 ### Changed
