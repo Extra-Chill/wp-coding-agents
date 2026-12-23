@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.5.5] - 2026-12-23
+
+### Changed
+- Update homeboy to 0.565.9
+  - stop adopting controller jobs without a scope
+  - kill a descendant adopted after the kill deadline
+  - stop rewriting the lease file on every request
+  - size unseen gates by measured demand and honor priority
+  - keep the destination worktree consistent when a Cook publishes its branch
+  - settle gate runs that have no daemon job
+
 ## [5.5.4] - 2026-12-23
 
 ### Changed
