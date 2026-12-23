@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.5.15] - 2026-12-23
+
+### Changed
+- Update homeboy to 0.565.19
+  - notice a finished provider without waiting out the poll interval
+  - delete the reverse-broker job claim fields
+  - keep a Cook cancelled during launch cancelled
+  - wait for a head's workflow runs to finish, not only its listed checks
+  - show the tool call in flight and tell agents to search only their workspace
+  - keep Cook identity on runs recorded before it became a typed field
+
 ## [5.5.14] - 2026-12-23
 
 ### Changed
