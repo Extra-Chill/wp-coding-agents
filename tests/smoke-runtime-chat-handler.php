@@ -71,6 +71,8 @@ namespace AgentsAPI\AI {
 	}
 
 	class WP_Agent_Chat_Run_Control {
+		public const STATUS_WAITING_FOR_AGENT = 'waiting_for_agent';
+		public static function is_terminal_status( mixed $status ): bool { return in_array( $status, array( 'completed', 'failed', 'cancelled' ), true ); }
 		public static mixed $queue_result = null;
 		public static array $runs = array();
 
@@ -139,6 +141,10 @@ class FakeRunWriteAbility {
 		$run = &WP_Agent_Chat_Run_Control::$runs[ $input['run_id'] ];
 		if ( $input['claim_token'] !== ( $run['metadata']['_claim_token'] ?? null ) ) { return new WP_Error( 'claim_forbidden', 'Wrong claim.' ); }
 		if ( 'agents/set-chat-run-status' === $this->name ) {
+			if ( ! empty( $run['refuses_waiting'] ) && 'waiting_for_agent' === $input['status'] ) { return new WP_Error( 'agents_chat_run_write_failed' ); }
+			if ( WP_Agent_Chat_Run_Control::is_terminal_status( $run['status'] ) ) { return $run; }
+			$others = array_filter( WP_Agent_Chat_Run_Control::$runs, static fn( ?array $other ): bool => $run['session_id'] === ( $other['session_id'] ?? null ) && $run['run_id'] !== ( $other['run_id'] ?? null ) && 'running' === ( $other['status'] ?? null ) );
+			if ( 'waiting_for_agent' === $run['status'] && 'running' === $input['status'] && $others ) { return new WP_Error( 'agents_chat_run_session_busy' ); }
 			$run['status'] = $input['status'];
 		} else {
 			foreach ( $input['messages'] as $message ) {
@@ -192,16 +198,18 @@ class FakeDb {
 		if ( str_contains( $sql, "SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at") && str_contains( $sql, "lease_expires_at <") ) { foreach ( $this->rows as &$r ) if ( $r['status'] === 'leased' && $r['lease_expires_at'] < $a[1] ) { $r['status'] = 'queued'; $r['lease_token'] = null; $r['lease_expires_at'] = null; } return 1; }
 		if ( str_contains( $sql, "SET status = 'leased'" ) ) { preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', $sql, $owner ); foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[3] && $r['status'] === 'queued' && ( empty( $owner[1] ) || $r['runtime_id'] === $owner[1] ) && $this->owned( $sql, $r['runtime_id'] ) ) { $r['status'] = 'leased'; $r['lease_token'] = $a[0]; $r['lease_expires_at'] = $a[1]; ++$r['attempts']; return 1; } return 0; }
 		if ( str_contains( $sql, "SET status = 'acked'" ) ) { foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[1] && $r['status'] === 'leased' && $r['lease_token'] === $a[2] && $this->owned( $sql, $r['runtime_id'] ) ) { $r['status'] = 'acked'; return 1; } return 0; }
-		if ( str_contains( $sql, "SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, available_at") ) { foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[2] && $r['status'] === 'leased' && $r['lease_token'] === $a[3] ) { $r['status'] = 'queued'; $r['lease_token'] = null; return 1; } return 0; }
+		if ( str_contains( $sql, "SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, available_at") ) { foreach ( $this->rows as &$r ) if ( $r['id'] === (int) $a[2] && $r['status'] === 'leased' && $r['lease_token'] === $a[3] ) { $r['status'] = 'queued'; $r['lease_token'] = null; $r['available_at'] = $a[0]; $r['updated_at'] = $a[1]; return 1; } return 0; }
+		if ( str_contains( $sql, 'SET envelope = %s, attempts = attempts - %d' ) ) { foreach ( $this->rows as &$r ) if ( $r['id'] === $a[2] && $r['status'] === 'leased' && $r['lease_token'] === $a[3] ) { $r['envelope'] = $a[0]; $r['attempts'] -= $a[1]; return 1; } return 0; }
 		return 0;
 	}
-	public function get_var( string $prepared ): mixed { [$sql, $a] = json_decode( $prepared, true ); if ( str_starts_with( $sql, 'SHOW TABLES LIKE' ) ) return $a[0]; if ( str_starts_with( $sql, 'SELECT 1 FROM' ) ) { foreach ( $this->agents as $agent ) if ( $agent['runtime_id'] === $a[0] && $agent['user_id'] === $a[1] && 1 === $agent['active'] ) return '1'; return null; } foreach ( $this->rows as $r ) if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] && $r['runtime_id'] === ( $a[2] ?? $r['runtime_id'] ) ) return $r['id']; return null; }
+	public function get_var( string $prepared ): mixed { [$sql, $a] = json_decode( $prepared, true ); if ( str_starts_with( $sql, 'SHOW TABLES LIKE' ) ) return $a[0]; if ( str_starts_with( $sql, 'SELECT 1 FROM' ) ) { foreach ( $this->agents as $agent ) if ( $agent['runtime_id'] === $a[0] && $agent['user_id'] === $a[1] && 1 === $agent['active'] ) return '1'; return null; } if ( str_contains( $sql, "status = 'leased' LIMIT 1" ) ) { foreach ( $this->rows as $r ) if ( $r['runtime_id'] === $a[0] && 'leased' === $r['status'] ) return $r['id']; return null; } foreach ( $this->rows as $r ) if ( $r['source'] === $a[0] && $r['external_id'] === $a[1] && $r['runtime_id'] === ( $a[2] ?? $r['runtime_id'] ) ) return $r['id']; return null; }
 	public function get_row( string $prepared, mixed $format ): ?array {
 		[$sql, $a] = json_decode( $prepared, true );
 		if ( str_starts_with( $sql, 'SELECT runtime_id, user_id' ) ) { $agent = $this->agents[ $a[0] ] ?? null; return $agent ? array( 'runtime_id' => $agent['runtime_id'], 'user_id' => (string) $agent['user_id'], 'site_agent' => (string) $agent['site_agent'] ) : null; }
 		if ( str_contains( $sql, 'wp_coding_agents_runtime_conversations' ) ) { foreach ( $this->maps as $m ) if ( $m['session_id'] === $a[0] && $m['runtime_id'] === $a[1] ) return array( 'runtime_id' => $m['runtime_id'] ); return null; }
-		if ( str_contains( $sql, "status = 'queued'") ) { preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', $sql, $owner ); foreach ( $this->rows as $r ) if ( $r['status'] === 'queued' && '' !== $r['runtime_id'] && ( empty( $owner[1] ) || $r['runtime_id'] === $owner[1] ) && $this->owned( $sql, $r['runtime_id'] ) ) return array( 'id' => $r['id'] ); return null; }
-		foreach ( $this->rows as $r ) if ( $r['id'] === (int) $a[0] && $r['lease_token'] === $a[1] ) return array( 'id' => $r['id'], 'envelope' => $r['envelope'] );
+		if ( str_starts_with( $sql, 'SELECT status, envelope' ) ) { foreach ( $this->rows as $r ) if ( $r['id'] === $a[0] ) return $r; return null; }
+		if ( str_contains( $sql, "status = 'queued'") ) { preg_match( '/\["runtime_id = %s",\["([^"]+)"\]\]/', $sql, $owner ); foreach ( $this->rows as $r ) if ( $r['status'] === 'queued' && $r['available_at'] <= $a[0] && '' !== $r['runtime_id'] && ( empty( $owner[1] ) || $r['runtime_id'] === $owner[1] ) && $this->owned( $sql, $r['runtime_id'] ) ) return array( 'id' => $r['id'] ); return null; }
+		foreach ( $this->rows as $r ) if ( $r['id'] === (int) $a[0] && $r['lease_token'] === $a[1] ) return array( 'id' => $r['id'], 'envelope' => $r['envelope'], 'attempts' => $r['attempts'] );
 		return null;
 	}
 	public function get_results( string $sql, mixed $format ): array {
@@ -612,6 +620,119 @@ $refused = $run_write( 'agents/set-chat-run-status', 'wrong' );
 $assert( 'a run write with the wrong claim is refused with the ability error', 400 === $refused->status && array( 'error' => array( 'code' => 'claim_forbidden', 'message' => 'Wrong claim.' ) ) === $refused->data && 'running' === WP_Agent_Chat_Run_Control::$runs['run_write']['status'] );
 $written = $run_write( 'agents/set-chat-run-status', 'write-claim' );
 $assert( 'a run write with the run claim returns the ability result', is_array( $written ) && 'completed' === $written['status'] );
+
+// Agents that can't be reached (#1118).
+$http_answer = null;
+$filters['pre_http_request'] = array( static function( mixed $preempt, array $args ) use ( &$http_answer, &$http_bodies ): array|WP_Error { $http_bodies[] = json_decode( $args['body'], true ); return $http_answer; } );
+add_filter( 'wp_coding_agents_inbound_event_adapter_config', static function( array $config ): array {
+	$config['runtime-chat']['agents'] += array( 'laptop' => 'http-laptop', 'collector' => 'collecting' );
+	$config['runtime-http']['runtimes']['http-laptop'] = array( 'turn_url' => 'https://laptop.example/turn', 'bearer_token' => 'laptop-bearer' );
+	return $config;
+} );
+$http_code = static fn( int $code ): array => array( 'response' => array( 'code' => $code ), 'body' => '{"reply":"Here I am"}' );
+$say = static function( string $session, string $id, string $text, string $slug = '' ) use ( $store ): void { $store->sessions[ $session ]['messages'][] = array( 'id' => $id, 'role' => '' === $slug ? 'user' : 'assistant', 'content' => $text, 'metadata' => '' === $slug ? array( '_agents_chat_ingress_id' => $id ) : array( 'agent_slug' => $slug ) ); };
+// Start a turn in its own session and return the key of its queued event.
+$ask = static function( string $agent, string $run_id, string $session = '' ) use ( $store, $say, $wpdb ): int {
+	$session = '' === $session ? 'ctx-' . $run_id : $session;
+	$store->sessions[ $session ] ??= array( 'messages' => array() ) + $store->sessions['ctx-with-history'];
+	$say( $session, 'ask-' . $run_id, 'Question ' . $run_id );
+	WP_Agent_Chat_Run_Control::$runs[ $run_id ] = array( 'run_id' => $run_id, 'session_id' => $session, 'status' => 'running', 'metadata' => array( 'agent' => $agent, '_claim_token' => 'claim-' . $run_id ) );
+	$input = array( 'agent' => $agent, 'session_id' => $session, 'run_id' => $run_id, '_agents_run_claim_token' => 'claim-' . $run_id, '_agents_routed_turn' => true );
+	apply_filters( 'wp_agent_chat_handler', null, $input )( $input );
+	return array_key_last( $wpdb->rows );
+};
+$run_status = static fn( string $run_id ): string => WP_Agent_Chat_Run_Control::$runs[ $run_id ]['status'];
+$make_due = static function( int $key, int $ago = 0 ) use ( $wpdb ): void { $wpdb->rows[ $key ]['available_at'] = $wpdb->rows[ $key ]['updated_at'] = gmdate( 'Y-m-d H:i:s', time() - $ago ); };
+$delay_of = static fn( int $key ): int => strtotime( $wpdb->rows[ $key ]['available_at'] . ' UTC' ) - time();
+$wake = static fn( int $key ) => WpCodingAgents_Inbound_Events::wake_runtime( $wpdb->rows[ $key ]['runtime_id'], 'unclaimed_' . $wpdb->rows[ $key ]['id'] );
+
+$curl = static fn( string $message ): WP_Error => new WP_Error( 'http_request_failed', 'cURL error ' . $message );
+$waits = array();
+foreach ( array(
+	'refused' => $curl( '7: Failed to connect to laptop.example port 443' ), 'connect timeout' => $curl( '28: Connection timed out after 10001 milliseconds' ),
+	'HTTP 502' => $http_code( 502 ), 'HTTP 503' => $http_code( 503 ), 'HTTP 504' => $http_code( 504 ), 'HTTP 530' => $http_code( 530 ),
+	'answer timeout' => $curl( '28: Operation timed out after 240001 milliseconds with 0 bytes received' ), 'HTTP 500' => $http_code( 500 ), 'HTTP 429' => $http_code( 429 ),
+) as $name => $http_answer ) {
+	$key = $ask( 'laptop', 'run_' . md5( $name ) );
+	WpCodingAgents_Runtime_Http::deliver( 'http-laptop' );
+	$waits[ $name ] = 'queued' === $wpdb->rows[ $key ]['status'] ? $run_status( 'run_' . md5( $name ) ) : 'gone';
+	$wpdb->rows[ $key ]['status'] = 'acked';
+}
+$assert( 'a turn waits after the first failed connection, and only then', array_fill_keys( array( 'refused', 'connect timeout', 'HTTP 502', 'HTTP 503', 'HTTP 504', 'HTTP 530' ), 'waiting_for_agent' ) + array_fill_keys( array( 'answer timeout', 'HTTP 500', 'HTTP 429' ), 'running' ) === $waits );
+
+$http_answer = $http_code( 530 );
+$key = $ask( 'laptop', 'run_away' );
+$delays = array();
+for ( $i = 0; $i < 8; ++$i ) {
+	$scheduled = array();
+	$make_due( $key );
+	WpCodingAgents_Runtime_Http::deliver( 'http-laptop' );
+	$next = wp_next_scheduled( 'wp_coding_agents_runtime_wake', array( 'http-laptop', 'retry_' . $wpdb->rows[ $key ]['id'] ) ) - time();
+	$delays[] = abs( $next - $delay_of( $key ) ) <= 1 ? (int) round( $next / 15 ) * 15 : null;
+}
+$assert( 'a waiting turn is tried past five attempts, up to 5 minutes apart', array( 15, 30, 60, 120, 240, 300, 300, 300 ) === $delays && 'waiting_for_agent' === $run_status( 'run_away' ) );
+$http_answer = $http_code( 500 );
+$make_due( $key );
+WpCodingAgents_Runtime_Http::deliver( 'http-laptop' );
+$assert( 'another failure after coming back still has its five attempts', 'queued' === $wpdb->rows[ $key ]['status'] && 'running' === $run_status( 'run_away' ) );
+$http_answer = $http_code( 530 );
+$make_due( $key );
+WpCodingAgents_Runtime_Http::deliver( 'http-laptop' );
+$say( 'ctx-run_away', 'news-1', 'Others went on', 'second-agent' );
+$say( 'ctx-run_away', 'news-2', 'My other answer', 'laptop' );
+$say( 'ctx-run_away', 'news-3', 'Still there?' );
+$http_answer = $http_code( 200 );
+$make_due( $key );
+WpCodingAgents_Runtime_Http::deliver( 'http-laptop' );
+$assert( 'when the runtime is back the agent answers its own message, knowing what others wrote since', 'acked' === $wpdb->rows[ $key ]['status'] && 'completed' === $run_status( 'run_away' ) && 'Here I am' === end( $store->sessions['ctx-run_away']['messages'] )['content']
+	&& array( 'message' => 'Question run_away', 'conversation_history' => array( $heard( 'Others went on', 'second-agent' ), $heard( 'Still there?' ) ) ) === end( $http_bodies ) );
+
+$http_answer = $http_code( 530 );
+$key = $ask( 'laptop', 'run_unreported' );
+WP_Agent_Chat_Run_Control::$runs['run_unreported']['refuses_waiting'] = true;
+for ( $i = 0; $i < 5; ++$i ) {
+	$make_due( $key );
+	WpCodingAgents_Runtime_Http::deliver( 'http-laptop' );
+}
+$assert( 'a turn whose waiting cannot be reported still ends after five attempts', 'acked' === $wpdb->rows[ $key ]['status'] && 'failed' === $run_status( 'run_unreported' ) );
+
+// A runtime that collects its own turns.
+$scheduled = array();
+$first = $ask( 'collector', 'run_first' );
+$assert( 'a queued turn is looked at again after a minute', abs( wp_next_scheduled( 'wp_coding_agents_runtime_wake', array( 'collecting', 'unclaimed_' . $wpdb->rows[ $first ]['id'] ) ) - time() - 60 ) <= 1 );
+$wake( $first );
+$fresh = $run_status( 'run_first' );
+$working = WpCodingAgents_Inbound_Events::claim( 'collecting' );
+$second = $ask( 'collector', 'run_second' );
+$make_due( $second, 61 );
+$scheduled = array();
+$wake( $second );
+$assert( 'a turn does not wait while it is new, or while its runtime works on another one', array( 'running', 'running' ) === array( $fresh, $run_status( 'run_second' ) ) && false !== wp_next_scheduled( 'wp_coding_agents_runtime_wake', array( 'collecting', 'unclaimed_' . $wpdb->rows[ $second ]['id'] ) ) );
+WpCodingAgents_Inbound_Events::acknowledge( $working['id'], $working['lease_token'] );
+$wake( $second );
+$assert( 'a turn nobody collects for a minute waits, ready to be collected', 'waiting_for_agent' === $run_status( 'run_second' ) && 'queued' === $wpdb->rows[ $second ]['status'] && $delay_of( $second ) <= 0 );
+
+WP_Agent_Chat_Run_Control::$runs['run_busy'] = array( 'run_id' => 'run_busy', 'session_id' => 'ctx-run_second', 'status' => 'running', 'metadata' => array() );
+$third = $ask( 'collector', 'run_third' );
+$claim = WpCodingAgents_Inbound_Events::claim( 'collecting' );
+$assert( 'a turn whose conversation is busy stays queued and the next one is claimed', 'run_third' === $claim['event']['attributes']['run_id'] && 'waiting_for_agent' === $run_status( 'run_second' ) && 'queued' === $wpdb->rows[ $second ]['status'] && $delay_of( $second ) > 0 );
+class WP_CLI { public static function success( string $message ): void {} public static function halt( int $code ): void { throw new RuntimeException( (string) $code ); } }
+WpCodingAgents_Inbound_Events::cli( array( 'retry', (string) $claim['id'] ), array( 'lease-token' => $claim['lease_token'], 'delay' => '30' ) );
+$assert( 'a turn the runtime puts back waits', 'waiting_for_agent' === $run_status( 'run_third' ) && 'queued' === $wpdb->rows[ $third ]['status'] && abs( $delay_of( $third ) - 30 ) <= 1 );
+
+WP_Agent_Chat_Run_Control::$runs['run_busy']['status'] = 'completed';
+WP_Agent_Chat_Run_Control::$runs['run_third']['status'] = 'cancelled';
+for ( $i = 0; $i < 9; ++$i ) { $say( 'ctx-run_second', 'long-' . $i, $i . str_repeat( 'x', 1500 ) ); }
+$make_due( $second );
+$make_due( $third );
+$claim = WpCodingAgents_Inbound_Events::claim( 'collecting' );
+$news = $claim['event']['conversation_history'];
+$assert( 'a claimed waiting turn is running again, in the usual claim shape and size, with the newest messages', 'running' === $run_status( 'run_second' ) && 'Question run_second' === $claim['event']['message']
+	&& array( 'id', 'lease_token', 'attempts', 'event' ) === array_keys( $claim ) && ! array_diff( array_keys( $claim['event'] ), array( 'source', 'external_id', 'type', 'conversation_id', 'runtime_id', 'message', 'attributes', 'conversation_history' ) )
+	&& strlen( wp_json_encode( $claim['event'] ) ) <= 8192 && count( $news ) < 9 && '8' === end( $news )['content'][0] );
+$fourth = $ask( 'collector', 'run_fourth' );
+$claim = WpCodingAgents_Inbound_Events::claim( 'collecting' );
+$assert( 'a waiting turn whose run has ended is dropped and the next one is claimed', 'acked' === $wpdb->rows[ $third ]['status'] && 'run_fourth' === $claim['event']['attributes']['run_id'] );
 
 exit( $failures ? 1 : 0 );
 }

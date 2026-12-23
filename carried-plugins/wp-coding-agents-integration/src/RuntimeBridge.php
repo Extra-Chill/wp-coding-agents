@@ -18,6 +18,10 @@
  * Remote runtimes register their own agents, or offer to run agents the site
  * already has, and claim and acknowledge their turns through the `wp-coding-agents/register-runtime-agent`,
  * `wp-coding-agents/claim-runtime-turn` and `wp-coding-agents/ack-runtime-turn` abilities.
+ *
+ * A chat turn whose runtime can't be reached waits (run status `waiting_for_agent`) and the rest
+ * of the chat goes on. wait_for_agent() reports it and claim() takes the turn back. The stored
+ * envelope keeps `wait` and `last_message_id` for this; a claim never contains them.
  */
 
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
@@ -41,6 +45,8 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		private const STALLED_SECONDS = 60;
 		private const SCHEMA_OPTION = 'wp_coding_agents_inbound_events_schema';
 		private const LEASE_SECONDS = 300;
+		/** How long a turn waits when its agent is back but another run holds the session. */
+		private const BUSY_SECONDS = 15;
 
 		public static function register(): void {
 			add_action( 'rest_api_init', array( self::class, 'routes' ) );
@@ -159,12 +165,41 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 				do_action( 'wp_coding_agents_inbound_event_queued', $normalized, $queued['id'] );
 			}
 			$queued['wake'] = self::schedule_runtime_wake( $normalized['runtime_id'] );
+			if ( $queued['new'] && WpCodingAgents_Runtime_Chat::can_wait( $normalized ) ) {
+				self::schedule_runtime_wake( $normalized['runtime_id'], self::STALLED_SECONDS, 'unclaimed_' . $queued['id'] );
+			}
 			return $queued;
 		}
 
 		/** Dispatch the runtime request only from the asynchronous cron callback. */
 		public static function wake_runtime( string $runtime_id, string $wake_reason ): void {
 			do_action( 'wp_coding_agents_runtime_requested', $runtime_id, $wake_reason );
+			if ( 1 === sscanf( $wake_reason, 'unclaimed_%d', $id ) ) { self::report_unclaimed( $runtime_id, $id ); }
+		}
+
+		/** Let a turn wait for its agent when nobody has claimed it for a while, or look again later. */
+		private static function report_unclaimed( string $runtime_id, int $id ): void {
+			global $wpdb;
+			self::recover_leases();
+			$row = $wpdb->get_row( $wpdb->prepare( 'SELECT status, envelope, available_at, updated_at, lease_expires_at FROM ' . self::table() . ' WHERE id = %d', $id ), ARRAY_A );
+			$event = is_array( $row ) ? json_decode( $row['envelope'], true ) : null;
+			if ( ! is_array( $event ) || 'acked' === $row['status'] || ! empty( $event['wait']['active'] ) || ! WpCodingAgents_Runtime_Chat::can_wait( $event ) ) { return; }
+			if ( 'leased' === $row['status'] ) {
+				$again = strtotime( $row['lease_expires_at'] . ' UTC' ) - time() + 1;
+			} else {
+				$again = self::STALLED_SECONDS - ( time() - strtotime( max( $row['available_at'], $row['updated_at'] ) . ' UTC' ) );
+				if ( $again <= 0 ) {
+					$working = null !== $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM ' . self::table() . " WHERE runtime_id = %s AND status = 'leased' LIMIT 1", $runtime_id ) );
+					// Holding the lease keeps the runtime from starting the turn while it is reported.
+					$claim = $working ? null : self::lease( $id, $wpdb->prepare( 'runtime_id = %s', $runtime_id ), self::LEASE_SECONDS );
+					if ( null !== $claim ) {
+						if ( self::wait_for_agent( $id, $claim['lease_token'], 0 ) ) { return; }
+						self::retry( $id, $claim['lease_token'] );
+					}
+					$again = self::STALLED_SECONDS;
+				}
+			}
+			self::schedule_runtime_wake( $runtime_id, $again, 'unclaimed_' . $id );
 		}
 
 		/**
@@ -235,6 +270,7 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 				}
 				if ( $recent ) { $normalized['conversation_history'] = array_reverse( $recent ); }
 			}
+			if ( $is_chat && is_string( $event['last_message_id'] ?? null ) && strlen( $event['last_message_id'] ) <= 191 ) { $normalized['last_message_id'] = $event['last_message_id']; }
 			return $normalized;
 		}
 
@@ -337,19 +373,109 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		/** Atomically recover stale leases and claim one available event, optionally of one conversation or one request only. */
 		public static function claim( ?string $runtime_id = null, ?int $user_id = null, ?string $conversation_id = null, int $lease_seconds = self::LEASE_SECONDS, ?string $request_id = null ): ?array {
 			global $wpdb;
-			$now = current_time( 'mysql', true ); $token = wp_generate_uuid4(); $until = gmdate( 'Y-m-d H:i:s', time() + $lease_seconds );
-			$wpdb->query( $wpdb->prepare( "UPDATE " . self::table() . " SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at = %s WHERE status = 'leased' AND lease_expires_at < %s", $now, $now ) );
+			self::recover_leases();
 			$owner = null === $runtime_id ? "runtime_id <> ''" : $wpdb->prepare( 'runtime_id = %s', $runtime_id );
 			if ( null !== $user_id ) { $owner .= ' AND ' . self::registered_runtime_scope( $user_id ); }
-			$row = null === $conversation_id && null === $request_id
-				? $wpdb->get_row( $wpdb->prepare( "SELECT id FROM " . self::table() . " WHERE {$owner} AND status = 'queued' AND available_at <= %s ORDER BY id ASC LIMIT 1", $now ), ARRAY_A )
-				: self::first_matching( $owner . $wpdb->prepare( " AND status = 'queued' AND available_at <= %s", $now ), $conversation_id, $request_id );
-			if ( ! is_array( $row ) ) { return null; }
-			$changed = $wpdb->query( $wpdb->prepare( "UPDATE " . self::table() . " SET status = 'leased', lease_token = %s, lease_expires_at = %s, attempts = attempts + 1, updated_at = %s WHERE id = %d AND status = 'queued' AND {$owner}", $token, $until, $now, $row['id'] ) );
-			if ( 1 !== $changed ) { return null; }
-			$event = $wpdb->get_row( $wpdb->prepare( 'SELECT id, envelope, attempts FROM ' . self::table() . ' WHERE id = %d AND lease_token = %s', $row['id'], $token ), ARRAY_A );
-			$envelope = is_array( $event ) ? json_decode( $event['envelope'], true ) : null;
-			return is_array( $envelope ) ? array( 'id' => (int) $row['id'], 'lease_token' => $token, 'attempts' => (int) ( $event['attempts'] ?? 1 ), 'event' => $envelope ) : null;
+			do {
+				$now = current_time( 'mysql', true );
+				$row = null === $conversation_id && null === $request_id
+					? $wpdb->get_row( $wpdb->prepare( "SELECT id FROM " . self::table() . " WHERE {$owner} AND status = 'queued' AND available_at <= %s ORDER BY id ASC LIMIT 1", $now ), ARRAY_A )
+					: self::first_matching( $owner . $wpdb->prepare( " AND status = 'queued' AND available_at <= %s", $now ), $conversation_id, $request_id );
+				$claim = is_array( $row ) ? self::lease( (int) $row['id'], $owner, $lease_seconds ) : null;
+				if ( null === $claim ) { return null; }
+				$claim = self::take_back( $claim, $lease_seconds );
+			} while ( null === $claim );
+			return $claim;
+		}
+
+		private static function recover_leases(): void {
+			global $wpdb;
+			$now = current_time( 'mysql', true );
+			$wpdb->query( $wpdb->prepare( "UPDATE " . self::table() . " SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at = %s WHERE status = 'leased' AND lease_expires_at < %s", $now, $now ) );
+		}
+
+		/** Lease one queued event. Its envelope still has the queue's own fields. */
+		private static function lease( int $id, string $owner, int $lease_seconds ): ?array {
+			global $wpdb;
+			$now = current_time( 'mysql', true ); $token = wp_generate_uuid4(); $until = gmdate( 'Y-m-d H:i:s', time() + $lease_seconds );
+			$changed = $wpdb->query( $wpdb->prepare( "UPDATE " . self::table() . " SET status = 'leased', lease_token = %s, lease_expires_at = %s, attempts = attempts + 1, updated_at = %s WHERE id = %d AND status = 'queued' AND {$owner}", $token, $until, $now, $id ) );
+			return 1 === $changed ? self::leased( $id, $token ) : null;
+		}
+
+		private static function leased( int $id, string $token ): ?array {
+			global $wpdb;
+			$row = $wpdb->get_row( $wpdb->prepare( 'SELECT id, envelope, attempts FROM ' . self::table() . ' WHERE id = %d AND lease_token = %s', $id, $token ), ARRAY_A );
+			$envelope = is_array( $row ) ? json_decode( $row['envelope'], true ) : null;
+			return is_array( $envelope ) ? array( 'id' => $id, 'lease_token' => $token, 'attempts' => (int) ( $row['attempts'] ?? 1 ), 'event' => $envelope ) : null;
+		}
+
+		/** Make a leased event ready to hand over, or return null when its turn ended or has to wait longer. */
+		private static function take_back( array $claim, int $lease_seconds ): ?array {
+			[ 'id' => $id, 'lease_token' => $token, 'event' => $stored ] = $claim;
+			$claim['event'] = array_diff_key( $stored, array( 'wait' => true, 'last_message_id' => true ) );
+			if ( ! isset( $stored['wait'] ) ) { return $claim; }
+			if ( $stored['wait']['active'] ) {
+				$status = WpCodingAgents_Runtime_Chat::set_status( $stored, 'running' );
+				if ( null === $status ) {
+					self::update_leased( $id, $token, $stored, 1 );
+					self::retry( $id, $token, self::BUSY_SECONDS );
+					self::schedule_runtime_wake( $stored['runtime_id'], self::BUSY_SECONDS, 'retry_' . $id );
+					return null;
+				}
+				if ( WP_Agent_Chat_Run_Control::is_terminal_status( $status ) ) {
+					self::acknowledge( $id, $token );
+					return null;
+				}
+				$stored['wait']['active'] = false;
+				self::update_leased( $id, $token, $stored );
+				self::schedule_runtime_wake( $stored['runtime_id'], $lease_seconds + 1, 'unclaimed_' . $id );
+			}
+			$since = WpCodingAgents_Runtime_Chat::messages_since( $claim['event'], $stored['last_message_id'] ?? '' );
+			if ( $since ) {
+				$claim['event']['conversation_history'] = array_merge( $claim['event']['conversation_history'] ?? array(), $since );
+				$claim['event'] = self::normalize( $claim['event'] );
+			}
+			return $claim;
+		}
+
+		/**
+		 * Put a leased turn back because its runtime can't be reached, and let its run wait for the agent.
+		 * That doesn't use up one of the turn's attempts. Without a delay, the delay grows with every wait.
+		 *
+		 * @return bool False when the turn can't wait, and is still leased.
+		 */
+		public static function wait_for_agent( int $id, string $token, ?int $delay = null ): bool {
+			$event = self::leased( $id, $token )['event'] ?? null;
+			if ( null === $event || ! WpCodingAgents_Runtime_Chat::can_wait( $event ) ) { return false; }
+			$before = $event;
+			$count = 1 + ( $event['wait']['count'] ?? 0 );
+			$event['wait'] = array( 'active' => true, 'count' => $count );
+			// Saved first: the report starts the agents behind this one, which can outlast the lease.
+			if ( ! self::update_leased( $id, $token, $event, 1 ) ) { return false; }
+			$status = WpCodingAgents_Runtime_Chat::set_status( $event, WP_Agent_Chat_Run_Control::STATUS_WAITING_FOR_AGENT );
+			if ( null === $status ) {
+				// Not reported, so this try counts like any other failure.
+				self::update_leased( $id, $token, $before, -1 );
+				return false;
+			}
+			if ( WP_Agent_Chat_Run_Control::is_terminal_status( $status ) ) {
+				self::acknowledge( $id, $token );
+				return true;
+			}
+			$delay ??= self::retry_delay( $count );
+			self::retry( $id, $token, $delay );
+			// Its own reason, so that no other turn's wake hides this one.
+			self::schedule_runtime_wake( $event['runtime_id'], $delay, 'retry_' . $id );
+			return true;
+		}
+
+		/** The delay after this many tries, up to 5 minutes. */
+		public static function retry_delay( int $tries ): int { return (int) min( 300, 15 * ( 2 ** ( $tries - 1 ) ) ); }
+
+		/** Save the envelope of a leased event, and give back attempts that don't count. */
+		private static function update_leased( int $id, string $token, array $envelope, int $uncounted = 0 ): bool {
+			global $wpdb;
+			return 1 === $wpdb->query( $wpdb->prepare( 'UPDATE ' . self::table() . " SET envelope = %s, attempts = attempts - %d WHERE id = %d AND status = 'leased' AND lease_token = %s", wp_json_encode( $envelope ), $uncounted, $id, $token ) );
 		}
 
 		/** LIKE only narrows the rows: it ignores case and also matches attachment data, so the envelope decides. */
@@ -428,7 +554,8 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 				return;
 			}
 			$id = isset( $args[1] ) ? (int) $args[1] : 0; $token = isset( $assoc['lease-token'] ) ? (string) $assoc['lease-token'] : '';
-			$ok = 'ack' === $verb ? self::acknowledge( $id, $token ) : ( 'retry' === $verb ? self::retry( $id, $token, isset( $assoc['delay'] ) ? (int) $assoc['delay'] : 0 ) : false );
+			$delay = (int) ( $assoc['delay'] ?? 0 );
+			$ok = 'ack' === $verb ? self::acknowledge( $id, $token ) : ( 'retry' === $verb && ( self::wait_for_agent( $id, $token, $delay ) || self::retry( $id, $token, $delay ) ) );
 			$ok ? WP_CLI::success( $verb . 'nowledged.' ) : WP_CLI::halt( 1 );
 		}
 	}
@@ -560,6 +687,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			$history = self::ensure_conversation_mapping( $session_id, $runtime_id, $agent, $new_session, $input, $turn, $created );
 			if ( is_wp_error( $history ) ) { return $history; }
 			$event['conversation_history'] = $history;
+			// What comes after this message is news to an agent that has to wait. An unrouted turn saves its own message below.
+			$event['last_message_id'] = $routed ? $turn['last_message_id'] : 'wca-turn-' . $run_id;
 			// Save before queueing, so the runtime's reply always follows the message.
 			// Routed chat already saved it.
 			$saved = empty( $input['_agents_routed_turn'] ) ? self::save_person_message( $input, $session_id, 'wca-turn-' . $run_id, $message, $actor, $run_id ) : true;
@@ -627,10 +756,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			$append = wp_get_ability( 'agents/append-chat-run-messages' );
 			$finish = wp_get_ability( 'agents/set-chat-run-status' );
 			if ( ! $append || ! $finish ) { return false; }
-			$run = array_intersect_key( $attributes, array_flip( array( 'run_id', 'claim_token' ) ) );
-			if ( isset( $attributes['workspace_type'], $attributes['workspace_id'] ) ) {
-				$run['workspace'] = array_intersect_key( $attributes, array_flip( array( 'workspace_type', 'workspace_id' ) ) );
-			}
+			$run = self::claimed_run( $attributes );
 			// Agents API attributes the assistant message to the claimed run's
 			// agent, not to the remote response or the session's starting agent.
 			$written = '' === $text ? null : $append->execute( $run + array( 'messages' => array( array(
@@ -641,6 +767,48 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			) ) ) );
 			if ( is_wp_error( $written ) ) { return 'agents_chat_run_already_finished' === $written->get_error_code(); }
 			return ! is_wp_error( $finish->execute( $run + array( 'status' => $status ) ) );
+		}
+
+		/** The run a claim-bound write addresses. */
+		private static function claimed_run( array $attributes ): array {
+			$run = array_intersect_key( $attributes, array_flip( array( 'run_id', 'claim_token' ) ) );
+			if ( isset( $attributes['workspace_type'], $attributes['workspace_id'] ) ) {
+				$run['workspace'] = array_intersect_key( $attributes, array_flip( array( 'workspace_type', 'workspace_id' ) ) );
+			}
+			return $run;
+		}
+
+		/** Whether this event is a claimed chat turn, and Agents API lets a run wait for its agent. */
+		public static function can_wait( array $event ): bool {
+			return self::SOURCE === $event['source'] && 'chat_message' === $event['type'] && isset( $event['attributes']['claim_token'], $event['attributes']['run_id'] )
+				&& defined( WP_Agent_Chat_Run_Control::class . '::STATUS_WAITING_FOR_AGENT' );
+		}
+
+		/** Set the status of a turn's run. Returns the status it has now, or null when it could not be set for the moment. */
+		public static function set_status( array $event, string $status ): ?string {
+			$ability = function_exists( 'wp_get_ability' ) ? wp_get_ability( 'agents/set-chat-run-status' ) : null;
+			$run = $ability ? $ability->execute( self::claimed_run( $event['attributes'] ) + array( 'status' => $status ) ) : null;
+			if ( is_wp_error( $run ) ) {
+				// Agents API forgets ended runs after a while.
+				return in_array( $run->get_error_code(), array( 'agents_chat_run_not_found', 'agents_chat_run_claim_forbidden' ), true ) ? 'failed' : null;
+			}
+			return $run['status'] ?? null;
+		}
+
+		/** What others wrote in a turn's conversation after the given message. @return list<array<string,mixed>> */
+		public static function messages_since( array $event, string $message_id ): array {
+			$agent = $event['attributes']['agent'] ?? null;
+			$context = WP_Agent_Chat_Run_Control::context_from_input( array( 'agent' => $agent, 'session_id' => $event['conversation_id'] ) );
+			$store = is_wp_error( $context ) ? null : $context['conversation_store'];
+			$session = $store instanceof WP_Agent_Conversation_Store ? $store->get_session( $event['conversation_id'] ) : null;
+			$since = array();
+			foreach ( array_reverse( $session['messages'] ?? array() ) as $entry ) {
+				if ( $message_id === ( $entry['id'] ?? null ) ) { return array_reverse( $since ); }
+				$slug = self::text( $entry['metadata']['agent_slug'] ?? null );
+				$content = self::message_text( $entry );
+				if ( null !== $content && ( null === $slug || $agent !== $slug ) ) { $since[] = array( 'role' => $entry['role'], 'content' => $content, 'agent_slug' => $slug ); }
+			}
+			return array();
 		}
 
 		/** @return string|WP_Error */
@@ -825,7 +993,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 		 * since this agent last spoke, without the message being answered. Any other turn gets the
 		 * input's message and the whole transcript.
 		 *
-		 * @return array{message:?string,history:list<array<string,mixed>>}|WP_Error
+		 * @return array{message:?string,history:list<array<string,mixed>>,last_message_id:?string}|WP_Error
 		 */
 		private static function saved_turn( string $session_id, string $agent, array $input ) {
 			if ( ! class_exists( WP_Agent_Chat_Run_Control::class ) ) { return self::unmapped(); }
@@ -861,7 +1029,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				}
 				if ( ! $own_seen ) { $history[] = array( 'role' => $role, 'content' => $content, 'agent_slug' => $slug ); }
 			}
-			return array( 'message' => $message, 'history' => array_reverse( $history ) );
+			return array( 'message' => $message, 'history' => array_reverse( $history ), 'last_message_id' => self::text( end( $session['messages'] )['id'] ?? null ) );
 		}
 
 		/** The text of a user or assistant message, or null for any other entry. */
@@ -1147,6 +1315,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Http', false ) ) {
 				$result = self::send( $runtime, $event );
 			}
 			if ( null !== $result ) {
+				if ( ! empty( $result['unreachable'] ) && WpCodingAgents_Inbound_Events::wait_for_agent( $claim['id'], $claim['lease_token'] ) ) { return; }
 				if ( $result['retry'] && self::retry( $runtime_id, $claim ) ) { return; }
 				if ( ! self::reply( $event, $result['text'], $result['status'] ) && self::retry( $runtime_id, $claim ) ) { return; }
 			}
@@ -1172,16 +1341,20 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Http', false ) ) {
 			return array( 'text' => is_string( $text ) && '' !== trim( $text ) ? $text : 'The agent finished without a reply.', 'status' => 'completed', 'retry' => false );
 		}
 
-		/** @return array{text:string,status:string,retry:bool}|null */
+		/** @return array{text:string,status:string,retry:bool,unreachable:bool}|null */
 		public static function http_failure( array|WP_Error $response ): ?array {
 			$status = is_wp_error( $response ) ? 0 : (int) wp_remote_retrieve_response_code( $response );
 			if ( $status >= 200 && $status < 300 ) { return null; }
-			return array( 'text' => sprintf( 'The agent runtime did not answer (%s). Please try again.', 0 === $status ? 'unreachable' : 'HTTP ' . $status ), 'status' => 'failed', 'retry' => 0 === $status || 429 === $status || $status >= 500 );
+			// cURL reports a timeout after connecting as "Operation timed out": the agent may be working. 530 is a tunnel without its computer.
+			$unreachable = is_wp_error( $response )
+				? 1 === preg_match( '/^cURL error (?:[567]|35|28(?!: Operation timed out)):/', $response->get_error_message() )
+				: in_array( $status, array( 502, 503, 504, 530 ), true );
+			return array( 'text' => sprintf( 'The agent runtime did not answer (%s). Please try again.', 0 === $status ? 'unreachable' : 'HTTP ' . $status ), 'status' => 'failed', 'retry' => 0 === $status || 429 === $status || $status >= 500, 'unreachable' => $unreachable );
 		}
 
 		private static function retry( string $runtime_id, array $claim ): bool {
 			if ( $claim['attempts'] >= self::MAX_ATTEMPTS ) { return false; }
-			$delay = min( 300, 15 * ( 2 ** ( $claim['attempts'] - 1 ) ) );
+			$delay = WpCodingAgents_Inbound_Events::retry_delay( $claim['attempts'] );
 			if ( WpCodingAgents_Inbound_Events::retry( $claim['id'], $claim['lease_token'], $delay ) ) {
 				WpCodingAgents_Inbound_Events::schedule_runtime_wake( $runtime_id, $delay, 'retry' );
 			}

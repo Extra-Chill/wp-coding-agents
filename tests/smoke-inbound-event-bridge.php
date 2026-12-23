@@ -217,6 +217,20 @@ $allowed = array_filter( array( 'http://localhost:9000/a2a', 'http://127.0.0.1/a
 } );
 $assert( 'A2A allows http:// only for an agent on the same computer', array( 0, 1, 2 ) === array_keys( $allowed ) );
 
+// This test has no Agents API that knows `waiting_for_agent` (#1118): a runtime that is away uses up five attempts, as before.
+$http_responses = array( 'https://runtime.example' => array_fill( 0, 5, array( 'code' => 530, 'body' => '' ) ) );
+$scheduled = array();
+WpCodingAgents_Inbound_Events::submit( array_merge( $event, array( 'source' => 'agents-chat', 'external_id' => 'turn-away', 'type' => 'chat_message', 'runtime_id' => 'http-runtime', 'attributes' => array( 'run_id' => 'away', 'claim_token' => 'local-only' ) ) ) );
+$key = array_key_last( $wpdb->rows );
+$envelope = $wpdb->rows[ $key ]['envelope'];
+$tries = array();
+for ( $i = 0; $i < 5; ++$i ) {
+	$wpdb->rows[ $key ]['available_at'] = current_time( 'mysql', true );
+	WpCodingAgents_Runtime_Http::deliver( 'http-runtime' );
+	$tries[] = $wpdb->rows[ $key ]['status'];
+}
+$assert( 'without the waiting status a turn fails after five attempts', array( 'queued', 'queued', 'queued', 'queued', 'acked' ) === $tries && $envelope === $wpdb->rows[ $key ]['envelope'] && array( 'inbound_event', 'retry' ) === array_column( array_column( $scheduled, 'args' ), 1 ) );
+
 // The constant replaces the option per adapter (defined last so earlier cases stay constant-free).
 $options['wp_coding_agents_inbound_event_adapter_config'] = array( 'probe' => array( 'from' => 'option' ), 'probe-option' => array( 'from' => 'option' ) );
 define( 'WP_CODING_AGENTS_INBOUND_EVENT_ADAPTER_CONFIG', array( 'probe' => array( 'from' => 'constant' ) ) );
