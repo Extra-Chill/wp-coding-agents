@@ -256,13 +256,13 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 				if ( '' !== $wpdb->last_error ) { return self::database_error(); }
 			}
 			// A null cursor means the existing transcript is the upgrade baseline.
-			$pushed ??= $session['message_count'] ?? null;
-			if ( null === $pushed && ! $created ) {
+			// Notices are left out: the site wrote them, so the runtime's file doesn't have them.
+			if ( null === $pushed && ! $created && 0 !== ( $session['message_count'] ?? null ) ) {
 				$transcript = $store->get_session( $session_id );
 				if ( ! is_array( $transcript['messages'] ?? null ) ) {
 					return new WP_Error( 'wp_coding_agents_session_write_failed', 'Could not read the existing conversation transcript.' );
 				}
-				$pushed = count( $transcript['messages'] );
+				$pushed = count( array_filter( $transcript['messages'], static fn( $message ): bool => ! isset( $message['metadata']['wp_coding_agents_notice'] ) ) );
 			}
 			$messages = self::project( $raw );
 			// A shorter projection resets the cursor without truncating the transcript.

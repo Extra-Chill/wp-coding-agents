@@ -483,6 +483,26 @@ for m in (messages[0], messages[3]):
 PY
 step 'push saves a new conversation as its agent, appends newly projected messages with authors, and preserves the other agent reply'
 
+# The site can write in a conversation before the runtime first saves it.
+cat > "$TMP/notice.php" <<'PHP'
+<?php
+$store = AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions::get_store();
+$scope = AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope::from_parts( 'site', (string) get_current_blog_id() );
+$store->create_named_session( 'noticed', $scope, array( 'type' => 'user', 'key' => (string) get_current_user_id() ), 'runtime-agent' );
+$result = wp_get_ability( 'agents/append-conversation-session' )->execute( array( 'session_id' => 'noticed', 'messages' => array( array(
+    'id' => 'wca-notice-1', 'role' => 'assistant', 'type' => 'text', 'content' => 'Out of credits',
+    'metadata' => array( 'wp_coding_agents_notice' => 'ai_credit_allowance_exhausted' ),
+) ) ) );
+if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); }
+PHP
+wp --user=agent eval-file "$TMP/notice.php"
+wp --user=agent coding-agents session push noticed --agent=runtime-agent --porcelain < "$TMP/multi-agent.jsonl" > /dev/null
+wp --user=agent eval-file "$TMP/get-session.php" noticed | python3 -c '
+import json, sys
+messages = json.load(sys.stdin)["session"]["messages"]
+assert [m["content"] for m in messages] == ["Out of credits", "Ask the runtime", "Runtime reply", "Ask again", "Second runtime reply"], messages'
+step 'the first save after a notice from the site keeps every message'
+
 # Shrinking the projection keeps history and lets the next save append again.
 head -n 1 "$TMP/multi-agent.jsonl" > "$TMP/reset.jsonl"
 wp --user=agent coding-agents session push shared --porcelain < "$TMP/reset.jsonl" > /dev/null
