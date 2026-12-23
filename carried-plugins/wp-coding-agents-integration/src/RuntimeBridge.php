@@ -479,7 +479,7 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		}
 
 		/** LIKE only narrows the rows: it ignores case and also matches attachment data, so the envelope decides. */
-		private static function first_matching( string $scope, ?string $conversation_id, ?string $request_id ): ?array {
+		private static function first_matching( string $scope, ?string $conversation_id, ?string $request_id, bool $skip_waiting = false ): ?array {
 			global $wpdb;
 			$like = '';
 			$args = array();
@@ -490,21 +490,26 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, envelope, status, updated_at FROM " . self::table() . " WHERE {$scope}{$like} ORDER BY id ASC", $args ), ARRAY_A );
 			foreach ( (array) $rows as $row ) {
 				$event = json_decode( $row['envelope'], true );
+				if ( $skip_waiting && ! empty( $event['wait']['active'] ) ) { continue; }
 				if ( ( null === $conversation_id || $conversation_id === ( $event['conversation_id'] ?? null ) ) && ( null === $request_id || $request_id === ( $event['attributes']['request_id'] ?? null ) ) ) { return $row; }
 			}
 			return null;
 		}
 
 		/**
-		 * The oldest turn of this conversation that a runtime still has to run or finish, and the request it belongs to.
+		 * The oldest turn of this conversation that this runtime, or else another one, still has to run or finish, and the request it belongs to.
 		 *
 		 * @return array{state:'running'|'queued'|'stalled',request_id:?string}|null `stalled` once nobody has claimed it for a while.
 		 */
 		public static function open_turn( string $runtime_id, string $conversation_id ): ?array {
 			global $wpdb;
-			$row = self::first_matching( $wpdb->prepare( "runtime_id = %s AND status IN ('queued', 'leased')", $runtime_id ), $conversation_id, null );
+			$open = "status IN ('queued', 'leased')";
+			$row = self::first_matching( $wpdb->prepare( "runtime_id = %s AND {$open}", $runtime_id ), $conversation_id, null );
+			// Another runtime's turn can lead to one of this runtime's, unless it waits for its agent. Only its own runtime can take it over, so it never counts as stalled here.
+			$other = null === $row ? self::first_matching( $wpdb->prepare( "runtime_id NOT IN (%s, '') AND {$open}", $runtime_id ), $conversation_id, null, true ) : null;
+			$row ??= $other;
 			if ( null === $row ) { return null; }
-			$waiting = $row['updated_at'] < gmdate( 'Y-m-d H:i:s', time() - self::STALLED_SECONDS ) ? 'stalled' : 'queued';
+			$waiting = null === $other && $row['updated_at'] < gmdate( 'Y-m-d H:i:s', time() - self::STALLED_SECONDS ) ? 'stalled' : 'queued';
 			return array(
 				'state' => 'leased' === $row['status'] ? 'running' : $waiting,
 				'request_id' => json_decode( $row['envelope'], true )['attributes']['request_id'] ?? null,

@@ -215,7 +215,7 @@ class FakeDb {
 	public function get_results( string $sql, mixed $format ): array {
 		if ( str_contains( $sql, 'envelope LIKE' ) ) {
 			$open = str_contains( $sql, "'leased')" ) ? array( 'queued', 'leased' ) : array( 'queued' );
-			return array_values( array_filter( $this->rows, fn( $r ) => in_array( $r['status'], $open, true ) && str_contains( $sql, trim( json_encode( $r['runtime_id'] ), '"' ) ) && $this->owned( $sql, $r['runtime_id'] ) ) );
+			return array_values( array_filter( $this->rows, fn( $r ) => in_array( $r['status'], $open, true ) && str_contains( $sql, 'runtime_id NOT IN' ) !== str_contains( $sql, trim( json_encode( $r['runtime_id'] ), '"' ) ) && $this->owned( $sql, $r['runtime_id'] ) ) );
 		}
 		return str_contains( $sql, 'wp_coding_agents_runtime_agents' ) ? array_values( array_filter( $this->agents, static fn( $agent ) => 1 === $agent['active'] ) ) : array();
 	}
@@ -711,6 +711,14 @@ $assert( 'a turn does not wait while it is new, or while its runtime works on an
 WpCodingAgents_Inbound_Events::acknowledge( $working['id'], $working['lease_token'] );
 $wake( $second );
 $assert( 'a turn nobody collects for a minute waits, ready to be collected', 'waiting_for_agent' === $run_status( 'run_second' ) && 'queued' === $wpdb->rows[ $second ]['status'] && $delay_of( $second ) <= 0 );
+
+$ability( 'register-runtime-agent', array( 'agent_slug' => 'host-agent', 'label' => 'Host', 'runtime_id' => 'open-host' ) );
+$open_turn = static fn( string $session ): mixed => $ability( 'claim-runtime-turn', array( 'runtime_id' => 'user-7-open-host', 'session_id' => $session ) );
+$assert( 'a turn that waits for its agent on another runtime holds up nobody', array( 'status' => 'empty', 'open_turn' => null ) === $open_turn( 'ctx-run_second' ) );
+$elsewhere = $ask( 'collector', 'run_elsewhere' );
+$make_due( $elsewhere, 61 );
+$assert( 'another runtime\'s old turn is queued, never stalled: only its own runtime can take it over', array( 'state' => 'queued', 'request_id' => null ) === $open_turn( 'ctx-run_elsewhere' )['open_turn'] );
+$wpdb->rows[ $elsewhere ]['status'] = 'acked';
 
 WP_Agent_Chat_Run_Control::$runs['run_busy'] = array( 'run_id' => 'run_busy', 'session_id' => 'ctx-run_second', 'status' => 'running', 'metadata' => array() );
 $third = $ask( 'collector', 'run_third' );
