@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.5.11] - 2026-12-23
+
+### Fixed
+- tell the user when a scheduled job gets no answer
+
 ## [5.5.10] - 2026-12-23
 
 ### Changed
