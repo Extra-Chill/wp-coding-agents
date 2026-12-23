@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.5.8] - 2026-12-23
+
+### Changed
+- Update homeboy to 0.565.11
+  - delete the unused reserved-CPU gate lane
+
 ## [5.5.7] - 2026-12-23
 
 ### Fixed
