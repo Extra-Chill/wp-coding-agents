@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.5.10] - 2026-12-23
+
+### Changed
+- Update homeboy to 0.565.13
+  - repository, controller and fanout identity as typed fields
+  - start the next ordered child as soon as a merge is confirmed
+  - stop a finished preview phase waiting for its heartbeat
+
 ## [5.5.9] - 2026-12-23
 
 ### Changed
