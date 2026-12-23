@@ -1,5 +1,24 @@
 # Changelog
 
+## [5.5.4] - 2026-12-23
+
+### Changed
+- Update homeboy to 0.565.8
+  - skip the service restart when the daemon already runs the selected binary
+  - pack the dependency cache with zstd
+  - settle runs whose runner job has ended
+  - stop without waiting for an unanswered health probe
+  - make progress saves cheap and skip unchanged ones
+  - drop recovery for old Lab Git label refusals
+  - give cancelled workloads their full shutdown grace
+  - let a starting step finish launching before the daemon stops
+- Update intelligence to 1.5.0
+  - require WordPress 7.0
+  - add a media library file to the wiki
+
+### Fixed
+- keep the chat going while an agent is offline
+
 ## [5.5.3] - 2026-12-22
 
 ### Changed
