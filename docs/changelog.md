@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.5.18] - 2026-12-23
+
+### Changed
+- Update homeboy to 0.565.24
+  - candidate adoption and acceptance as typed fields
+
 ## [5.5.17] - 2026-12-23
 
 ### Changed
