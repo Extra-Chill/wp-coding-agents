@@ -15,7 +15,7 @@ namespace {
 	const ABSPATH = __DIR__ . '/';
 	const MINUTE_IN_SECONDS = 60;
 	const DAY_IN_SECONDS = 86400;
-	class WP_Error { public function __construct( private string $code = '', private string $message = '', public mixed $data = null ) {} public function get_error_code(): string { return $this->code; } public function get_error_message(): string { return $this->message; } }
+	class WP_Error { public function __construct( private string $code = '', private string $message = '', public mixed $data = null ) {} public function get_error_data(): mixed { return $this->data; } public function get_error_code(): string { return $this->code; } public function get_error_message(): string { return $this->message; } }
 	class Jetpack_Options { public static function get_option( string $name ): int { return 42; } }
 	class WpCodingAgents_Runtime_Sessions {}
 	/** The queue itself is covered by smoke-inbound-event-bridge.php. */
@@ -28,8 +28,12 @@ namespace {
 		public static function acknowledge( int $id, string $lease ): bool { self::$outcome[] = 'acknowledged'; return true; }
 		public static function schedule_runtime_wake( string $runtime, int $delay, string $reason ): bool { self::$outcome[] = "wake in $delay"; return true; }
 	}
+	$options = array(); $abilities = array();
 	$user = 7; $logged = array(); $sent = array(); $answer = null;
 	function is_wp_error( mixed $value ): bool { return $value instanceof WP_Error; }
+	function get_option( string $name, mixed $default = false ): mixed { return $GLOBALS['options'][ $name ] ?? $default; }
+	function update_option( string $name, mixed $value, ?bool $autoload = null ): bool { $GLOBALS['options'][ $name ] = $value; return true; }
+	function wp_get_ability( string $name ): object { return new class( $name ) { public function __construct( private string $name ) {} public function execute( array $input ): array { $GLOBALS['abilities'][] = array( $this->name, $input, get_current_user_id() ); return array(); } }; }
 	function wp_json_encode( mixed $value ): string { return json_encode( $value ); }
 	function wp_generate_uuid4(): string { return '00000000-0000-4000-8000-000000000001'; }
 	function add_filter( ...$args ): void {}
@@ -101,5 +105,38 @@ namespace {
 	Conversations::queue( $input );
 	$actions['action_scheduler_run_queue']();
 	$assert( 'a message whose wake was lost goes out with the next scheduler run', array( 'acknowledged' ) === Queue::$outcome );
+
+	// What the user reads in the conversation when a scheduled message gets no answer.
+	$refused = static fn( string $code, string $text, string $session = 'chat-1' ): array => array( 'code' => 200, 'body' => json_encode( array( 'result' => array( 'task' => array( 'contextId' => $session, 'status' => array( 'state' => 'TASK_STATE_FAILED', 'message' => array( 'parts' => array( array( 'text' => $text ), array( 'data' => array( 'code' => $code ) ) ) ) ) ) ) ) ) );
+	$run     = static function ( mixed $wpcom, ?string $conversation = 'chat-1' ) use ( $input, &$answer, &$abilities ): array {
+		$answer        = $wpcom;
+		$abilities     = array();
+		Queue::$queued = array();
+		Conversations::queue( array( 'conversation_id' => $conversation ) + $input );
+		wp_set_current_user( 0 );
+		Conversations::deliver( 'wordpress-com' );
+		wp_set_current_user( 7 );
+		return $abilities;
+	};
+	$notices = static fn( array $calls ): array => array_column( array_filter( $calls, static fn( $call ) => 'agents/append-conversation-session' === $call[0] ), 1 );
+	$out     = $refused( 'ai_credit_allowance_exhausted', 'No credits until January 1.' );
+	$done    = $task( 'TASK_STATE_COMPLETED' );
+	$options = array();
+
+	$first = $run( $out );
+	$text  = $notices( $first )[0]['messages'][0]['content'] ?? '';
+	$assert( 'a job refused for credits says so in its conversation, as its user', 'chat-1' === $notices( $first )[0]['session_id'] && 7 === $first[0][2] && str_contains( $text, 'Count the posts.' ) && str_contains( $text, 'No credits until January 1.' ) );
+	$assert( 'the next refused run adds nothing', array() === $run( $out ) );
+	$assert( 'another conversation hears it too', 1 === count( $notices( $run( $refused( 'ai_credit_allowance_exhausted', 'None.', 'chat-2' ), 'chat-2' ) ) ) );
+	$run( $done, 'chat-2' );
+	$assert( 'once credits are back, the next time they run out is said again', 1 === count( $notices( $run( $out ) ) ) );
+
+	$assert( 'a job that starts a conversation each run says so in the first', 'new-1' === $notices( $run( $refused( 'ai_credit_allowance_exhausted', 'None.', 'new-1' ), null ) )[0]['session_id'] );
+	$again = $run( $refused( 'ai_credit_allowance_exhausted', 'None.', 'new-2' ), null );
+	$assert( 'and leaves no empty conversation for the later ones', 1 === count( $again ) && array( 'agents/delete-conversation-session', array( 'session_id' => 'new-2' ) ) === array_slice( $again[0], 0, 2 ) );
+
+	$run( $done );
+	$assert( 'another failure is said too', str_contains( $notices( $run( $refused( 'agent_runtime_turn_failed', 'It broke.' ) ) )[0]['messages'][0]['content'], 'It broke.' ) );
+	$assert( 'a lost connection says nothing, because the agent may still answer', array() === $run( array( 'code' => 504, 'body' => '' ) ) );
 	exit( $failures ? 1 : 0 );
 }
