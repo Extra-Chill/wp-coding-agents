@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.5.7] - 2026-12-23
+
+### Fixed
+- tell a runtime about another runtime's open turn
+
 ## [5.5.6] - 2026-12-23
 
 ### Changed
