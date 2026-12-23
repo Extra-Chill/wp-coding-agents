@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.5.6] - 2026-12-23
+
+### Changed
+- Update homeboy to 0.565.10
+  - Cook identity as typed run fields
+  - run every SSH runner as a host service
+
+### Fixed
+- give a busy runtime time to accept a turn
+
 ## [5.5.5] - 2026-12-23
 
 ### Changed
