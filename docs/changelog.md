@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.5.13] - 2026-12-23
+
+### Changed
+- Update homeboy to 0.565.16
+  - notice a finished command without waiting out the poll interval
+  - delete uncalled runner and contract code
+  - follow payload references in every run record reader
+  - delete uncalled worktree and cleanup code
+
 ## [5.5.12] - 2026-12-23
 
 ### Changed
