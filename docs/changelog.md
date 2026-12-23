@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.5.12] - 2026-12-23
+
+### Changed
+- Update homeboy to 0.565.14
+  - start the next step as soon as a step ends
+  - replace a macOS daemon that lost its login session
+  - keep Latest on the highest version
+
 ## [5.5.11] - 2026-12-23
 
 ### Fixed
