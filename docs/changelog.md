@@ -1,5 +1,17 @@
 # Changelog
 
+## [5.5.19] - 2026-12-23
+
+### Changed
+- Update homeboy to 0.565.28
+  - stop refetching full history for partial-clone bundles
+  - provider execution state as one typed field
+  - run the full suite when a changed file may affect tests
+  - terminal failure and stale-run evidence as typed fields
+  - tell agents how to wait for background work
+  - report a detached Cook as launched when its step starts first
+  - stop the hermetic runner script racing other tests
+
 ## [5.5.18] - 2026-12-23
 
 ### Changed
