@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.5.17] - 2026-12-23
+
+### Changed
+- Update homeboy to 0.565.23
+  - delivery and publication state as typed fields
+  - deliver finished steps without waiting for the next poll
+  - optimize SQLite, clap and serde_json in dev builds
+  - run the full suite when a build manifest changes
+  - skip a needless process scan and make the steer test wait for its provider
+  - settle a Cook whose pull request already merged or closed without an alert
+
 ## [5.5.16] - 2026-12-23
 
 ### Changed
