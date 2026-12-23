@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.5.14] - 2026-12-23
+
+### Changed
+- Update homeboy to 0.565.17
+  - repair a check that still fails after one base update
+
 ## [5.5.13] - 2026-12-23
 
 ### Changed
