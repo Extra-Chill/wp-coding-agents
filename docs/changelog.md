@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.5.16] - 2026-12-23
+
+### Changed
+- Update homeboy to 0.565.20
+  - keep waiting through a GitHub connection failure
+  - keep submission identity on runs recorded before it became typed
+
 ## [5.5.15] - 2026-12-23
 
 ### Changed
