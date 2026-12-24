@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.5.28] - 2026-12-24
+
+### Changed
+- Update homeboy to 0.566.1
+  - drop triggers this version does not declare
+
 ## [5.5.27] - 2026-12-24
 
 ### Changed
