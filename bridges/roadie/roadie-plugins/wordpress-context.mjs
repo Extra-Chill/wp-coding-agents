@@ -20,6 +20,14 @@ import {
   runAbility as runSiteAbility,
   stripPhpDiagnostics,
 } from './wordpress-ability.mjs'
+import {
+  AGENT_TOOLS_API_VERSION,
+  abilityToolsFor,
+  describeAbilityTools,
+  runAbilityTool,
+  ttlCache,
+  warnOnce,
+} from './wordpress-ability-tools.mjs'
 
 // The WP-CLI helpers moved to wordpress-ability.mjs; re-exported for callers
 // that import them from here.
@@ -50,6 +58,13 @@ export function resolveBinding(config, request) {
   const transport = binding.transport ?? ['wp']
   if (!Array.isArray(transport) || !transport.length || transport.some((arg) => typeof arg !== 'string' || !arg || arg.includes('\0'))) return null
   return { ...binding, transport }
+}
+
+// The binding for a turn's trusted conversation fields. In a thread the parent
+// channel's binding applies.
+function conversationBinding(config, request) {
+  const channels = config.channelContexts ?? {}
+  return resolveBinding(config, { ...request, contextId: request?.contextId ?? channels[request?.parentChannelId] ?? channels[request?.channelId] })
 }
 
 // Session rules for a team seat (Data Machine operator/viewer). In Roadie the
@@ -132,7 +147,7 @@ export const TEAM_SEAT_SECTION_ID = 'wordpress-team-seat-tools'
 // outside [A-Za-z0-9_] to `_`.
 const toolSegment = (name) => name.replace(/[^A-Za-z0-9_]/g, '_')
 
-export function teamSeatGuidance(binding) {
+export function teamSeatGuidance(binding, toolNames = []) {
   const servers = mcpServersFor(binding)
   const lines = [
     '## Tools on this turn',
@@ -140,6 +155,7 @@ export function teamSeatGuidance(binding) {
     "The current speaker holds a team seat. Follow this turn's tool guidance when shared instructions give shell, file-edit, or Roadie CLI steps. Use Roadie's chat tools to coordinate in chat. For code research, use the read-only `read`, `grep`, `find` and `ls` tools on permitted paths inside `wp-content` (plugins, themes, mu-plugins).",
     '',
   ]
+  if (toolNames.length) lines.push(`The site also offers these tools to this speaker: ${toolNames.map((name) => `\`${name}\``).join(', ')}. Call them directly when a request matches their description.`, '')
   if (!servers.length) {
     lines.push('Answer from the conversation and the context provided. When a request needs the site itself, say so plainly and suggest asking a site admin.')
     return { id: TEAM_SEAT_SECTION_ID, content: lines.join('\n') }
@@ -275,6 +291,17 @@ function actorInput(actor) {
   return { platform: actor.platform, actor_id: actor.id }
 }
 
+// Data Machine roles that may use ability tools; it enforces this again itself.
+const mayUseAbilityTools = (role) => role === 'admin' || role === 'operator'
+
+// The WordPress user id in a Roadie person id for this site, or 0. Roadie sets
+// personId only for a platform-authenticated person.
+function personUser(binding, personId) {
+  const prefix = `wordpress:${binding.sitePath}:`
+  const user = typeof personId === 'string' && personId.startsWith(prefix) ? Number(personId.slice(prefix.length)) : 0
+  return Number.isSafeInteger(user) && user > 0 ? user : 0
+}
+
 const denied = () => ({ allowed: false, capabilities: new Set(), permissions: [] })
 const notLinked = (reason) => ({ linked: false, reason })
 
@@ -313,6 +340,22 @@ export async function linkIdentity(binding, link, { actor, token }) {
 export function register(roadie) {
   const configPath = process.env.WP_CODING_AGENTS_ROADIE_CONTEXT_CONFIG ?? fileURLToPath(new URL('../wordpress-context.json', import.meta.url))
   if (!fs.existsSync(configPath)) return
+  // Roadie's `agent_tools` filter (#575) gives chosen abilities to the agent.
+  // Without it, say so once and treat every context as having none.
+  const toolsSupported = roadie.apiVersion >= AGENT_TOOLS_API_VERSION
+  const configuredTools = (binding) => {
+    const tools = abilityToolsFor(binding)
+    if (!tools.length || toolsSupported) return tools
+    warnOnce('`abilityTools` needs a newer Roadie with the agent_tools hook (roadie#575); no ability tools are offered')
+    return []
+  }
+  const availableTools = async (binding) => (configuredTools(binding).length ? describeAbilityTools(binding) : [])
+  // Who an actor is on an agent, kept briefly so listing tools does not wait on
+  // WP-CLI each turn. It only decides what is offered: Data Machine resolves
+  // the actor again on every call.
+  const seats = ttlCache()
+  const seatKey = (binding, who) => JSON.stringify([binding.sitePath, binding.transport, binding.agentSlug, who.platform, who.actor_id])
+  const seatOf = (result) => (result.allowed === true ? { user: result.user_id, role: result.role } : { user: 0, role: '' })
   // Resolve fresh per callback. Roadie's own identity cache is opt-in TTL;
   // this provider does not retain users or context across conversations.
   roadie.addFilter('person', async (_person, { actor, context }) => {
@@ -322,9 +365,13 @@ export function register(roadie) {
     if (!binding || !who) return denied()
     // Links are platform-scoped, so the server/guild never takes part.
     const result = await resolvePerson(binding, { agent_slug: binding.agentSlug, ...who, event: 'person' }, { withSections: false })
+    const tools = configuredTools(binding)
+    if (tools.length) seats.set(seatKey(binding, who), seatOf(result))
     if (result.allowed !== true || !Number.isSafeInteger(result.user_id) || result.user_id <= 0) return denied()
     const mcpServers = mcpServersFor(binding)
-    return { allowed: true, personId: `wordpress:${binding.sitePath}:${result.user_id}`, ...seatFor(result.role), ...(mcpServers.length ? { mcpServers } : {}) }
+    const seat = seatFor(result.role)
+    if (seat.permissions.length && mayUseAbilityTools(result.role)) seat.permissions.push(...tools.map((tool) => `${tool.name}:allow`))
+    return { allowed: true, personId: `wordpress:${binding.sitePath}:${result.user_id}`, ...seat, ...(mcpServers.length ? { mcpServers } : {}) }
   })
   // roadie#292: offer self-serve linking only for contexts with `selfLink`.
   const selfLinkContext = (context) => {
@@ -346,18 +393,19 @@ export function register(roadie) {
   })
   roadie.addFilter('context_sections', async (sections, request) => {
     const config = loadConfig(configPath)
-    const binding = resolveBinding(config, { ...request, contextId: request.contextId ?? config.channelContexts?.[request.channelId] })
+    const binding = conversationBinding(config, request)
     if (!binding) return sections
     if (request.event === 'turn') {
       // Personal memory needs a platform-authenticated person (Roadie sets
       // personId only for those) whose actor still resolves to that user.
-      const prefix = `wordpress:${binding.sitePath}:`
-      const user = typeof request.personId === 'string' && request.personId.startsWith(prefix) ? Number(request.personId.slice(prefix.length)) : 0
+      const user = personUser(binding, request.personId)
       const who = actorInput(request.actor)
-      if (!Number.isSafeInteger(user) || user <= 0 || !who) return sections
+      if (!user || !who) return sections
       const result = await resolvePerson(binding, { agent_slug: binding.agentSlug, ...who, event: 'turn' })
       if (result.allowed !== true || result.user_id !== user) return sections
-      const seat = seatFor(result.role).permissions.length ? [teamSeatGuidance(binding)] : []
+      const teamSeat = seatFor(result.role).permissions.length > 0
+      const tools = teamSeat && mayUseAbilityTools(result.role) ? await availableTools(binding) : []
+      const seat = teamSeat ? [teamSeatGuidance(binding, tools.map((tool) => tool.definition.name))] : []
       return [...sections, ...deliverableSections(roadieSections(result.sections), request.directory), ...seat]
     }
     // Shared context is pinned without a speaker: ask for agent-layer memory
@@ -366,4 +414,37 @@ export function register(roadie) {
     if (result.reason !== 'no_actor') throw new Error(`WordPress agent context unavailable (${result.reason || 'unexpected response'}); needs Data Machine with actorless resolve-chat-person (data-machine#3615)`)
     return [...sections, ...deliverableSections(roadieSections(result.sections), request.directory)]
   })
+  roadie.addFilter('agent_tools', async (tools, request) => {
+    const binding = conversationBinding(loadConfig(configPath), request)
+    if (!binding || !configuredTools(binding).length) return tools
+    const user = personUser(binding, request.personId)
+    const who = actorInput(request.actor)
+    if (!user || !who) return tools
+    let seat
+    try {
+      seat = await seats.get(seatKey(binding, who), async () => seatOf(await resolvePerson(binding, { agent_slug: binding.agentSlug, ...who, event: 'person' }, { withSections: false })))
+    } catch (error) {
+      warnOnce(`ability tools are not offered while the speaker's access can't be checked: ${error.message}`)
+      return tools
+    }
+    if (seat.user !== user || !mayUseAbilityTools(seat.role)) return tools
+    const offered = await availableTools(binding)
+    return [...tools, ...offered.map(({ definition, takesInput }) => ({
+      ...definition,
+      // It only makes the one configured call, so a sandboxed session may use it.
+      sandboxSafe: true,
+      // Site, agent, pinned input and speaker are taken from the config and the
+      // turn's trusted context at call time, never from the arguments.
+      async execute(args, context) {
+        const current = conversationBinding(loadConfig(configPath), context)
+        const configured = current && configuredTools(current).find((entry) => entry.name === definition.name)
+        if (!configured) return 'This tool is not configured for this conversation.'
+        const speaker = actorInput(context?.actor)
+        if (!speaker || !personUser(current, context.personId)) return 'This tool needs a speaker whose chat account is linked to the site.'
+        return runAbilityTool(current, configured, speaker, args, { takesInput })
+      },
+    }))]
+  })
+  // Name missing Roadie support at startup rather than on the first message.
+  try { Object.values(loadConfig(configPath).contexts).forEach(configuredTools) } catch {}
 }

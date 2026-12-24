@@ -1,5 +1,6 @@
 // Shared WP-CLI plumbing for the WordPress Roadie plugins
-// (wordpress-context.mjs and wordpress-platform.mjs).
+// (wordpress-context.mjs, wordpress-ability-tools.mjs and
+// wordpress-platform.mjs).
 // Every call runs `<transport> --path=<sitePath> eval '<php>' --allow-root`
 // through the context binding, so remote control transports work unchanged.
 // This module registers nothing; it is copied with the plugins but is not
@@ -65,9 +66,11 @@ export function describeLookupFailure(error, stderr, timeout) {
 // drops memory from the output when only the admission decision is needed.
 // `errorsAsJson` prints a WP_Error as {"error":{"code","message"}} (exit 0) so
 // the caller can tell an expected refusal from a transport failure.
+// `envelope` prints any other result as {"result": …}, so a scalar result, or
+// one with its own `error` field, stays distinguishable.
 export const ABILITY_NAME = /^[a-z0-9-]+\/[a-z0-9-]+$/
 
-export function abilityPhp(ability, input, { withSections = true, errorsAsJson = false } = {}) {
+export function abilityPhp(ability, input, { withSections = true, errorsAsJson = false, envelope = false } = {}) {
   if (!ABILITY_NAME.test(ability)) throw new Error(`Invalid ability name: ${ability}`)
   const encoded = Buffer.from(JSON.stringify(input)).toString('base64')
   return [
@@ -78,7 +81,7 @@ export function abilityPhp(ability, input, { withSections = true, errorsAsJson =
       ? `if ( is_wp_error( $result ) ) { echo wp_json_encode( array( 'error' => array( 'code' => $result->get_error_code(), 'message' => $result->get_error_message() ) ) ); return; }`
       : `if ( is_wp_error( $result ) ) { fwrite( STDERR, $result->get_error_code() . ': ' . $result->get_error_message() . PHP_EOL ); exit( 1 ); }`,
     ...(withSections ? [] : [`if ( is_array( $result ) ) { $result['sections'] = array(); }`]),
-    `echo wp_json_encode( $result, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );`,
+    `echo wp_json_encode( ${envelope ? "array( 'result' => $result )" : '$result'}, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );`,
   ].join(' ')
 }
 
