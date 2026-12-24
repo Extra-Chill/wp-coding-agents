@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.6.5] - 2026-12-24
+
+### Changed
+- Update homeboy to 0.566.5
+  - take the run resource's state and phase from the run projection
+  - end a cancelled step's runner wait promptly; merge service tests
+  - no needs-attention alert for an attempt that has a successor
+  - log the daemon's own resource use and slow requests
+
 ## [5.6.4] - 2026-12-24
 
 ### Changed
