@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.5.26] - 2026-12-24
+
+### Changed
+- Update homeboy to 0.565.36
+  - provider executions as a typed ledger
+
 ## [5.5.25] - 2026-12-24
 
 ### Changed
