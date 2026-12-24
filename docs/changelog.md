@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.6.7] - 2026-12-24
+
+### Fixed
+- answer Roadie's WordPress lookups from a warm worker
+
 ## [5.6.6] - 2026-12-24
 
 ### Changed
