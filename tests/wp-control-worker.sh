@@ -151,6 +151,14 @@ warm_read option get blogname
 [ "$(cat "$TMP/warm.out")" = Updated ] || fail 'option get after update did not read the new value'
 step 'option update restarts the worker at once; the next option get is warm and reads the new value'
 
+# Every chat message schedules an event, so that must not restart the worker.
+before=$(boots)
+warm eval 'wp_schedule_single_event( time() + 3600, "wpc_later" );'
+warm eval 'var_dump( (bool) wp_next_scheduled( "wpc_later" ) );'
+[ "$(cat "$TMP/warm.out")" = 'bool(true)' ] || fail 'the scheduled event was not read back'
+[ "$(boots)" = "$before" ] || fail 'scheduling an event restarted the worker'
+step 'scheduling an event keeps the worker'
+
 # plugin activate, then that plugin's command: a fingerprint restart.
 before=$(boots)
 warm plugin activate wpc-hello
@@ -363,5 +371,23 @@ warm_read option get blogname
 [ "$(wc -l < "$TMP/worker-boots")" = 1 ] || fail 'a warm call booted through the worker transport'
 unset WP_CONTROL_WORKER_TRANSPORT_JSON
 step 'WP_CONTROL_WORKER_TRANSPORT_JSON boots the worker; the first, cold call keeps the control transport'
+
+# Roadie's site calls, with the files its bridge installs.
+mkdir "$TMP/roadie-plugins"
+cp "$SCRIPT_DIR/scripts/wp-control-transport.py" "$SCRIPT_DIR/bridges/roadie/roadie-plugins/wordpress-ability.mjs" "$TMP/roadie-plugins/"
+before=$(boots)
+roadie_eval() {
+  SITE="$SITE" PHP_CODE="$1" node --input-type=module - "$TMP/roadie-plugins/wordpress-ability.mjs" <<'JS'
+const { runWpEval } = await import(process.argv[2])
+const binding = { transport: JSON.parse(process.env.WP_CONTROL_TRANSPORT_JSON), sitePath: process.env.SITE }
+console.log(await runWpEval(binding, process.env.PHP_CODE).catch((error) => error.message))
+JS
+}
+[ "$(roadie_eval 'echo 1;')" = 1 ] || fail "Roadie's first call"
+wait_boots $((before + 2))
+[ "$(roadie_eval 'echo 2;')" = 2 ] || fail "Roadie's second call"
+roadie_eval 'fwrite( STDERR, "refused" ); exit( 1 );' | grep -Fq 'exit 1: refused' || fail "Roadie's failing call lost its reason"
+[ "$(boots)" = $((before + 2)) ] || fail "Roadie's later calls booted WordPress"
+step "Roadie's site calls are served warm after the first"
 
 echo 'PASS: wp-control serves plain calls from a warm WordPress worker'

@@ -418,12 +418,13 @@ worker problem run cold as before. Other piped stdin stays cold: the child's
 `STDIN` constant is closed (the worker reaches WordPress only through the
 transport's stdio, so fd 0 cannot be handed a fresh stream), and WP-CLI's own
 `-`/stdin helpers read that constant. The worker restarts when an included file,
-the plugin, mu-plugin or theme directories, or any autoloaded option changes,
-after a command dies by a signal or its client disconnects, and after
+the plugin, mu-plugin or theme directories, or any autoloaded option except `cron`
+changes, after a command dies by a signal or its client disconnects, and after
 `WP_CONTROL_WORKER_MAX_AGE` seconds (default 600). A command that makes such a
 change (`option update`, `plugin activate`) restarts the worker as soon as it
 finishes, so the next call waits for the new worker instead of running cold. The daemon exits after
-`WP_CONTROL_WORKER_IDLE` seconds without calls (default 600). The worker boots
+`WP_CONTROL_WORKER_IDLE` seconds without calls (default 600). Roadie's WordPress
+plugins use the same worker for their site calls, with both limits at an hour. The worker boots
 through `WP_CONTROL_WORKER_TRANSPORT_JSON` when it is set, else through the
 control transport: a transport that limits how long each command runs can give
 the worker, which outlives the calls it serves, one without that limit. The

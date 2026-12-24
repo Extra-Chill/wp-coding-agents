@@ -140,14 +140,21 @@ $wp_control_fingerprint = static function () use ( $wpdb ) {
 		return null;
 	}
 	$wpdb->suppress_errors( true );
-	$where = "autoload NOT IN ( 'no', 'off', 'auto-off' )";
-	if ( defined( 'DB_ENGINE' ) && 'sqlite' === DB_ENGINE ) {
-		// SQLite has no MD5() and a different GROUP_CONCAT, so hash the rows here.
-		$rows    = $wpdb->get_results( "SELECT option_name, option_value FROM {$wpdb->options} WHERE $where ORDER BY option_name", ARRAY_N );
-		$options = '' === $wpdb->last_error ? md5( serialize( $rows ) ) : null;
-	} else {
+	// Any scheduled event changes `cron`, which each call reads again anyway.
+	$options = null;
+	if ( ! defined( 'DB_ENGINE' ) || 'sqlite' !== DB_ENGINE ) {
 		$wpdb->query( 'SET SESSION group_concat_max_len = 4294967295' );
-		$options = $wpdb->get_var( "SELECT MD5( GROUP_CONCAT( option_name, '=', option_value ORDER BY option_name SEPARATOR '\n' ) ) FROM {$wpdb->options} WHERE $where" );
+		$options = $wpdb->get_var( "SELECT MD5( GROUP_CONCAT( option_name, '=', option_value ORDER BY option_name SEPARATOR '\n' ) ) FROM {$wpdb->options} WHERE autoload NOT IN ( 'no', 'off', 'auto-off' ) AND option_name <> 'cron'" );
+	}
+	if ( ! $options ) {
+		// Database drop-ins without MySQL's functions run the query WordPress itself loads options with.
+		$autoload = "'" . implode( "', '", wp_autoload_values_to_autoload() ) . "'";
+		$rows     = $wpdb->get_results( "SELECT option_name, option_value FROM {$wpdb->options} WHERE autoload IN ( $autoload )", ARRAY_N );
+		if ( $rows ) {
+			$rows = array_filter( $rows, static fn( $row ) => 'cron' !== $row[0] );
+			sort( $rows );
+			$options = md5( serialize( $rows ) );
+		}
 	}
 	$wpdb->close();
 	if ( ! $options ) {
