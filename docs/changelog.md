@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.6.2] - 2026-12-24
+
+### Changed
+- Update @extrachill/roadie to 0.111.0
+  - let host plugins give the agent tools with an agent_tools filter
+
 ## [5.6.1] - 2026-12-24
 
 ### Changed
