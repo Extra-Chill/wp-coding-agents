@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.5.20] - 2026-12-24
+
+### Changed
+- Update homeboy to 0.565.29
+  - count deleted and renamed files when choosing tests
+
 ## [5.5.19] - 2026-12-23
 
 ### Changed
