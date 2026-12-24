@@ -16,6 +16,7 @@ cd "$(dirname "$0")/.." || exit 1
 # Files in tests/ that a shell test runs itself. Anything not listed here runs.
 HELPERS="
 onboarding-intro.php
+roadie-ability-tools.mjs
 roadie-fork-workspace.mjs
 roadie-recorder-migration.php
 roadie-wordpress-context.mjs

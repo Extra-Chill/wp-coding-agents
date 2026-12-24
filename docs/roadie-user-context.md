@@ -152,6 +152,70 @@ and only for that speaker's turns. The person connects once in chat with
 that WordPress user, within their own capabilities. Until they connect, the
 server is simply absent.
 
+## Ability tools
+
+An agent without WP-CLI (for example in a sandboxed channel) can still use
+chosen site abilities. List them per context, and Roadie offers each one to the
+agent as a tool:
+
+```json
+"site-agent": {
+  "sitePath": "/srv/site",
+  "agentSlug": "site-agent",
+  "abilityTools": [
+    {
+      "name": "remember",
+      "ability": "datamachine/write-self-memory",
+      "input": { "file": "MEMORY.md" }
+    }
+  ]
+}
+```
+
+This lets the agent save notes to its own `MEMORY.md`, and to no other file.
+
+**Saved memory is read in every later session of that agent, including an
+admin's.** Anyone with operator access can therefore influence what the agent
+does for others. Offer such a tool only where you trust the operators with that.
+
+- **`name`** is the tool name: `^[a-z][a-z0-9_]{0,39}$`, not starting with
+  `roadie_` or `mcp__`, and not a built-in tool or permission name such as
+  `bash` or `edit`.
+- **`ability`** is one full ability name. There is no wildcard, and nothing is
+  offered unless it is listed. The description and input schema come from the
+  ability as registered on the site.
+- **`input`** (optional) pins fields. The agent does not see them, and they
+  override anything it sends. A pin the ability has no field for is treated as
+  a mistake, and the tool is not offered. Fields you do not pin are the
+  agent's to fill in.
+
+Only a speaker with a linked chat account and `operator` or `admin` access to
+the agent gets the tools. The site and agent come from the context and the
+speaker from Roadie's authenticated actor, never from the tool arguments. In a
+thread, the parent channel's context applies, then `defaultContext`. Each call
+runs `datamachine/run-chat-agent-ability`, which resolves the speaker again and
+runs the ability as that agent.
+
+WP-CLI passes most WordPress permission checks, so this list is what decides
+which abilities can be reached. List only what every operator of the agent may
+use.
+
+For an operator's team seat, the configured names are added to the permission
+rules (`<name>:allow`), and the offered tools are named in the seat guidance.
+The tools are marked `sandboxSafe`, because each makes only its one configured
+call.
+
+The ability's description and schema, and the speaker's access, are cached for
+up to five minutes (a failed lookup for 30 seconds), so a new ability or grant
+can take that long to show up. Revoked access is refused on the next call.
+A refusal is returned to the agent as text; tool input and results are not
+logged.
+
+This needs a Roadie release with the `agent_tools` hook (roadie#575) and a Data
+Machine release with `datamachine/run-chat-agent-ability` (data-machine#4598).
+If either is missing, or a listed ability is not registered, that tool is
+absent, one warning is logged, and everything else keeps working.
+
 ## Self-serve identity linking
 
 A person nobody has linked yet can link themselves by signing in at the site
@@ -212,7 +276,7 @@ owner and WordPress administrators are `admin`, otherwise the grant's role
 | Role | Roadie capabilities | Session permission rules |
 |------|---------------------|--------------------------|
 | `admin` | `sessions`, `shell`, `admin` | none (full toolset) |
-| `operator`, `viewer`, missing/unknown | `sessions` only | `bash:deny`, `edit:deny`, `external_directory:deny`; `read`/`grep`/`find`/`ls` allowed only under `wp-content` (see below) |
+| `operator`, `viewer`, missing/unknown | `sessions` only | `bash:deny`, `edit:deny`, `external_directory:deny`; `read`/`grep`/`find`/`ls` allowed only under `wp-content` (see below); for `operator`, configured [ability tools](#ability-tools) allowed |
 
 Roadie's `shell` capability only gates user-typed raw shell (`!cmd`,
 `/run-shell-command`). The agent's own tools follow the host runtime config,
@@ -265,7 +329,8 @@ and calendar lookups. Roadie keeps the tokens, so the plugin cannot tell
 whether the speaker has connected. The section states it conditionally: if the
 server's tools are missing or refused as not connected, ask the speaker to run
 `/connect`. A context without `mcpServers` gets only the shell notice. Admin
-turns get no such section.
+turns get no such section. An operator's section also names the context's
+[ability tools](#ability-tools), when the site offers them.
 
 Shared/agent memory is supplied on `session_start`, without a speaker. User
 and agent-user memory is supplied on `turn`, for the speaker Roadie
@@ -290,7 +355,9 @@ Layer selection, size caps and memory reads belong to the ability.
 This identity link supplies **context and chat admission**, not impersonation for
 WordPress abilities. It does not set the acting WP user, credentials, approval
 owner, or asynchronous run owner. Those require their own explicit execution
-principal contract. CLI-asserted actors cannot obtain personal context.
+principal contract. The one exception is a listed [ability tool](#ability-tools),
+which Data Machine runs as the agent. CLI-asserted actors cannot obtain personal
+context.
 
 A shared conversation still contains the prior participants' messages and
 context. Use separate sessions for private conversations.
@@ -314,6 +381,9 @@ relinking, refusal when the actor is linked elsewhere, linking without a
 grant (still denied), a 401, a 500, a non-JSON body, a body with no id,
 redirects, timeouts, a missing token or actor, transport failure, config
 validation, and that the token never leaks. It also runs the generated PHP
-against a stub ability. Before activation, run the plugin read-only against the target's
+against a stub ability.
+
+`tests/roadie-ability-tools.mjs` covers ability tools against a fake Roadie and
+a fake WordPress. Before activation, run the plugin read-only against the target's
 registered agent with a linked actor and a `session_start`, checking section
 ids without printing private content.

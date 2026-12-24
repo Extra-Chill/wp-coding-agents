@@ -919,8 +919,8 @@ roadie_plugins_dir() {
 }
 
 roadie_plugins_value() {
-  # wordpress-ability.mjs is a shared helper module the WordPress plugins
-  # import; it is synced with them but registers nothing, so it is not listed.
+  # wordpress-ability.mjs and wordpress-ability-tools.mjs are helpers these
+  # plugins import; they are synced but register nothing, so are not listed.
   local dir
   dir="$(roadie_plugins_dir)"
   printf '%s/host-upgrade.mjs,%s/wordpress-context.mjs,%s/wordpress-platform.mjs,%s/wordpress-recorder.mjs,%s/fork-workspace.mjs\n' "$dir" "$dir" "$dir" "$dir" "$dir"
