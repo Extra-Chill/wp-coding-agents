@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.6.1] - 2026-12-24
+
+### Changed
+- Update @extrachill/roadie to 0.110.0
+  - run a channel's agent shell in a per-channel sandbox
+
 ## [5.6.0] - 2026-12-24
 
 ### Added
