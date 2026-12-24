@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.6.4] - 2026-12-24
+
+### Changed
+- Update homeboy to 0.566.4
+  - decide ownership and recovery from one run projection
+  - drop handoff re-checks the store already makes
+- Update @extrachill/roadie to 0.111.1
+  - pass commands to bash exactly as written
+
 ## [5.6.3] - 2026-12-24
 
 ### Changed
