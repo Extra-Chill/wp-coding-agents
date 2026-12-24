@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.5.22] - 2026-12-24
+
+### Changed
+- Update homeboy to 0.565.31
+  - reuse just-fetched tags when planning a release
+  - give local agents and gates their own admission slots
+
 ## [5.5.21] - 2026-12-24
 
 ### Changed
