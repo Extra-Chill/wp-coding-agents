@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.6.6] - 2026-12-24
+
+### Changed
+- Update homeboy to 0.566.6
+  - resolve the component once per gate environment
+  - give step children the state directory of the daemon that spawned them
+
 ## [5.6.5] - 2026-12-24
 
 ### Changed
