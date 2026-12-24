@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.5.23] - 2026-12-24
+
+### Changed
+- Update homeboy to 0.565.32
+  - progress and workspace evidence as typed fields
+
 ## [5.5.22] - 2026-12-24
 
 ### Changed
