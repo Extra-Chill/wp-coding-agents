@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.5.24] - 2026-12-24
+
+### Changed
+- Update homeboy to 0.565.33
+  - stop one job's processes from holding every gate
+
 ## [5.5.23] - 2026-12-24
 
 ### Changed
