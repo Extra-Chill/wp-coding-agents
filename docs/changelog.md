@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.6.3] - 2026-12-24
+
+### Changed
+- Update homeboy to 0.566.3
+  - give every private run-record field a sealed row
+
 ## [5.6.2] - 2026-12-24
 
 ### Changed
