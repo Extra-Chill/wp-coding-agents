@@ -1,11 +1,13 @@
 // Shared WP-CLI plumbing for the WordPress Roadie plugins
 // (wordpress-context.mjs, wordpress-ability-tools.mjs and
 // wordpress-platform.mjs).
-// Every call runs `<transport> --path=<sitePath> eval '<php>' --allow-root`
-// through the context binding, so remote control transports work unchanged.
+// Every call runs `wp eval '<php>'` on the context's site through its transport,
+// so remote control transports work unchanged.
 // This module registers nothing; it is copied with the plugins but is not
 // listed in ROADIE_PLUGINS.
 import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 export const DEFAULT_LOOKUP_TIMEOUT_MS = 12000
 
@@ -85,16 +87,41 @@ export function abilityPhp(ability, input, { withSections = true, errorsAsJson =
   ].join(' ')
 }
 
+// The installer copies scripts/wp-control-transport.py next to the plugins. It
+// runs the call in a WordPress that is already booted when it can, and through
+// the transport otherwise. Roadie asks who is speaking on every message, so the
+// worker stays up through an hour of quiet.
+const WORKER = fileURLToPath(new URL('./wp-control-transport.py', import.meta.url))
+const WORKER_SECONDS = '3600'
+
+function wpEvalCommand(binding, php, extraArgs) {
+  const transport = [...binding.transport, ...extraArgs]
+  if (!fs.existsSync(WORKER)) return { command: transport[0], args: [...transport.slice(1), `--path=${binding.sitePath}`, 'eval', php, '--allow-root'] }
+  return {
+    // The worker only takes calls whose stdin is /dev/null; execFile always opens a pipe.
+    command: '/bin/sh',
+    args: ['-c', 'exec python3 "$@" </dev/null', 'sh', WORKER, 'eval', php],
+    env: {
+      WP_CONTROL_WORKER_IDLE: WORKER_SECONDS,
+      WP_CONTROL_WORKER_MAX_AGE: WORKER_SECONDS,
+      ...process.env,
+      WP_CONTROL_TRANSPORT_JSON: JSON.stringify([...transport, '--allow-root']),
+      WORDPRESS_PATH: binding.sitePath,
+      WORDPRESS_USER: '',
+    },
+  }
+}
+
 /**
  * Run `wp eval <php>` for a binding. Resolves with the raw stdout; rejects
  * with `<label>: <cause>` and attaches the partial stdout (`error.stdout`) so
  * a caller that streams progress can still read what completed.
  */
 export function runWpEval(binding, php, { label = 'WordPress call failed', extraArgs = [], timeoutMs, maxBuffer = 1024 * 1024 } = {}) {
-  const [command, ...prefix] = binding.transport
+  const { command, args, env } = wpEvalCommand(binding, php, extraArgs)
   const timeout = timeoutMs ?? lookupTimeoutMs(binding)
   return new Promise((resolve, reject) => {
-    execFile(command, [...prefix, ...extraArgs, `--path=${binding.sitePath}`, 'eval', php, '--allow-root'], { timeout, maxBuffer }, (error, stdout, stderr) => {
+    execFile(command, args, { timeout, maxBuffer, env }, (error, stdout, stderr) => {
       if (error) {
         const failure = new Error(`${label}: ${describeLookupFailure(error, stderr, timeout)}`, { cause: error })
         failure.stdout = String(stdout ?? '')

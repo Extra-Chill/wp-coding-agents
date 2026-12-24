@@ -1319,13 +1319,15 @@ _roadie_sync_assets() {
   run_cmd mkdir -p "$plugins_dir"
 
   run_cmd mkdir -p "$(roadie_plugins_dir)"
+  # wordpress-ability.mjs runs its site calls through wp-control-transport.py.
   for src in "$SCRIPT_DIR/bridges/roadie/prompt-config.yaml" \
+              "$SCRIPT_DIR/scripts/wp-control-transport.py" \
               "$SCRIPT_DIR"/bridges/roadie/roadie-plugins/*.mjs; do
     [ -f "$src" ] || continue
     local name dest
     name="$(basename "$src")"
     case "$src" in
-      */roadie-plugins/*) dest="$(roadie_plugins_dir)/$name" ;;
+      */roadie-plugins/*|*/scripts/*) dest="$(roadie_plugins_dir)/$name" ;;
       *)    dest="$config_dir/$name" ;;
     esac
     if cmp -s "$src" "$dest" 2>/dev/null; then
