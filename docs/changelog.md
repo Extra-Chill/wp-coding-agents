@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.5.27] - 2026-12-24
+
+### Changed
+- Update homeboy to 0.566.0
+  - let a gate declare its failure final
+  - run metadata accepts only a closed set of annotations
+  - do not re-run the gates of a red candidate on a moved target
+  - controller failure and staging ownership as typed fields
+
 ## [5.5.26] - 2026-12-24
 
 ### Changed
