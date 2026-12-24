@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.5.25] - 2026-12-24
+
+### Changed
+- Update homeboy to 0.565.35
+  - count a timed-out provider execution once
+  - let an agent declare that no change is needed
+
 ## [5.5.24] - 2026-12-24
 
 ### Changed
