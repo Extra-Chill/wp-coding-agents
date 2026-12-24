@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.5.21] - 2026-12-24
+
+### Changed
+- Update homeboy to 0.565.30
+  - materialization evidence as typed fields
+  - check only a run's own leases when removing scratch
+
 ## [5.5.20] - 2026-12-24
 
 ### Changed
