@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.5.29] - 2026-12-24
+
+### Changed
+- Update homeboy to 0.566.2
+  - seal the remaining run-record fields
+
 ## [5.5.28] - 2026-12-24
 
 ### Changed
