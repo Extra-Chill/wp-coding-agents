@@ -154,8 +154,8 @@ step 'option update restarts the worker at once; the next option get is warm and
 # Every chat message schedules an event, so that must not restart the worker.
 before=$(boots)
 warm eval 'wp_schedule_single_event( time() + 3600, "wpc_later" );'
-warm eval 'var_dump( (bool) wp_next_scheduled( "wpc_later" ) );'
-[ "$(cat "$TMP/warm.out")" = 'bool(true)' ] || fail 'the scheduled event was not read back'
+warm eval 'echo wp_next_scheduled( "wpc_later" ) ? "scheduled" : "missing";'
+[ "$(cat "$TMP/warm.out")" = scheduled ] || fail 'the scheduled event was not read back'
 [ "$(boots)" = "$before" ] || fail 'scheduling an event restarted the worker'
 step 'scheduling an event keeps the worker'
 
