@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.6.0] - 2026-12-24
+
+### Added
+- offer chosen WordPress abilities as agent tools
+
 ## [5.5.29] - 2026-12-24
 
 ### Changed
