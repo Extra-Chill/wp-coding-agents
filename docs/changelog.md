@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.9.0] - 2026-12-25
+
+### Added
+- ship runtime sessions in the integration plugin
+
+### Changed
+- Update homeboy to 0.569.0
+  - log a daily storage line with recorded category sizes
+  - finish interrupted runner execs from one daemon pass
+  - keep runs with referenced command arguments writable
+
 ## [5.8.1] - 2026-12-25
 
 ### Changed
