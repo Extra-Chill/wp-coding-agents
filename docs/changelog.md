@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.6.8] - 2026-12-25
+
+### Changed
+- Update homeboy to 0.566.7
+  - delete 60 public items nothing calls
+  - recover opens the pull request after a failed publication pushed the branch
+
 ## [5.6.7] - 2026-12-24
 
 ### Fixed
