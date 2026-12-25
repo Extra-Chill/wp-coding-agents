@@ -496,7 +496,17 @@ $result = wp_get_ability( 'agents/append-conversation-session' )->execute( array
 if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); }
 PHP
 wp --user=agent eval-file "$TMP/notice.php"
+# Agents API announces each save to other plugins, such as one that titles conversations.
+printf '%s\n' '<?php add_action( "agents_api_conversation_messages_saved", fn( $event ) => file_put_contents( ABSPATH . "saved.json", wp_json_encode( $event ) . "\n", FILE_APPEND ) );' > "$SITE/wp-content/mu-plugins/saved-listener.php"
 wp --user=agent coding-agents session push noticed --agent=runtime-agent --porcelain < "$TMP/multi-agent.jsonl" > /dev/null
+wp --user=agent coding-agents session push noticed --agent=runtime-agent --porcelain < "$TMP/multi-agent.jsonl" > /dev/null
+python3 -c '
+import json, sys
+event, = [json.loads(line) for line in open(sys.argv[1])]
+assert (event["session_id"], event["agent_slug"]) == ("noticed", "runtime-agent"), event
+assert [m["role"] for m in event["messages"]] == ["user", "assistant"] * 2, event' "$SITE/saved.json"
+rm "$SITE/wp-content/mu-plugins/saved-listener.php"
+step 'push announces the messages it saved, once'
 wp --user=agent eval-file "$TMP/get-session.php" noticed | python3 -c '
 import json, sys
 messages = json.load(sys.stdin)["session"]["messages"]
