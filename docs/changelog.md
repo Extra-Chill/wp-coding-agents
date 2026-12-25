@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.6.14] - 2026-12-25
+
+### Changed
+- Update homeboy to 0.568.0
+  - add --withhold-gate-output to keep gate output off the forge
+
 ## [5.6.13] - 2026-12-25
 
 ### Changed
