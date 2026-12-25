@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.6.11] - 2026-12-25
+
+### Changed
+- Update homeboy to 0.567.1
+  - answer task history from run rows over one store connection
+
 ## [5.6.10] - 2026-12-25
 
 ### Changed
