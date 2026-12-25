@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.6.15] - 2026-12-25
+
+### Changed
+- Update homeboy to 0.568.1
+  - retry a continued pull request after its agent merged the target branch
+
 ## [5.6.14] - 2026-12-25
 
 ### Changed
