@@ -13,6 +13,7 @@ declare( strict_types = 1 );
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\AI\WP_Agent_Message;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Owner_Access;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Events;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Summary_Store;
@@ -297,6 +298,10 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 				$pushed += count( $batch );
 				if ( false === $wpdb->update( self::table(), array( 'pushed_messages' => $pushed ), array( 'session_id' => $session_id ) ) ) {
 					return self::database_error();
+				}
+				// The store announces nothing itself. Agents API before 0.64 has no action to fire.
+				if ( method_exists( WP_Agent_Conversation_Events::class, 'messages_saved' ) ) {
+					WP_Agent_Conversation_Events::messages_saved( $store, $session_id, $batch );
 				}
 			}
 			return true;
