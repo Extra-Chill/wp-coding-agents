@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.8.1] - 2026-12-25
+
+### Changed
+- Update homeboy to 0.568.2
+  - report CPU by thread group in the usage line
+
 ## [5.8.0] - 2026-12-25
 
 ### Added
