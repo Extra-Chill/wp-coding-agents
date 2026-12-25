@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.6.9] - 2026-12-25
+
+### Changed
+- Update homeboy to 0.566.8
+  - delete public items only tests call
+  - a foreach step never finishes before its last item
+
 ## [5.6.8] - 2026-12-25
 
 ### Changed
