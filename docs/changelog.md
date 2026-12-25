@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.6.13] - 2026-12-25
+
+### Changed
+- Update homeboy to 0.567.3
+  - delete refusals no stored run can trigger
+  - retry a tagged release that never got a build runner
+  - remove the finished run-record conversions
+
 ## [5.6.12] - 2026-12-25
 
 ### Changed
