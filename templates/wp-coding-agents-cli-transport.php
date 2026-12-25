@@ -19,6 +19,9 @@ if ( ! class_exists( 'WpCodingAgents_Cli_Channel_Registry', false ) ) {
 		/** Retired key read once so installed bridge channels are not lost. */
 		private const RETIRED_REGISTRY_KEY = 'datamachine_code_cli_channels';
 
+		/** Dispatch input fields available to argv templates as {field}. */
+		private const TOKEN_FIELDS = array( 'recipient', 'message', 'conversation_id', 'connector' );
+
 		/**
 		 * Return the normalized registered channel map.
 		 *
@@ -116,7 +119,10 @@ if ( ! class_exists( 'WpCodingAgents_Cli_Channel_Registry', false ) ) {
 
 			$normalized_args = array();
 			foreach ( $args as $arg ) {
-				if ( ! is_string( $arg ) ) {
+				if ( is_array( $arg ) ) {
+					$arg = self::normalize_arg_group( $arg );
+				}
+				if ( ! is_string( $arg ) && ! is_array( $arg ) ) {
 					return null;
 				}
 				$normalized_args[] = $arg;
@@ -154,23 +160,70 @@ if ( ! class_exists( 'WpCodingAgents_Cli_Channel_Registry', false ) ) {
 		}
 
 		/**
+		 * Validate a conditional argument group.
+		 *
+		 * A malformed group rejects the whole channel: dropping it would run the
+		 * command with arguments missing.
+		 *
+		 * @param array<mixed> $group Raw group.
+		 * @return array{if: string, then: array<int, string>, else: array<int, string>}|null
+		 */
+		private static function normalize_arg_group( array $group ): ?array {
+			$token = $group['if'] ?? null;
+			if ( ! is_string( $token ) || ! in_array( $token, self::token_names(), true ) || array_diff_key( $group, array_flip( array( 'if', 'then', 'else' ) ) ) ) {
+				return null;
+			}
+
+			$normalized = array( 'if' => $token );
+			foreach ( array( 'then', 'else' ) as $branch ) {
+				$branch_args = $group[ $branch ] ?? array();
+				if ( ! is_array( $branch_args ) || array_filter( $branch_args, 'is_string' ) !== $branch_args ) {
+					return null;
+				}
+				$normalized[ $branch ] = array_values( $branch_args );
+			}
+
+			return $normalized;
+		}
+
+		/** @return array<int, string> */
+		private static function token_names(): array {
+			return array_map( static fn( string $field ): string => '{' . $field . '}', self::TOKEN_FIELDS );
+		}
+
+		/**
 		 * Substitute canonical dispatch-message tokens into argv templates.
 		 *
-		 * @param array<int, string>   $args  Template args.
-		 * @param array<string, mixed> $input Dispatch input.
+		 * An entry is either a string, which always yields one argument, or a group
+		 * that yields its 'then' arguments when the 'if' token has a value and its
+		 * 'else' arguments when that token is the empty string:
+		 *
+		 *   array( 'if' => '{token}', 'then' => array( ... ), 'else' => array( ... ) )
+		 *
+		 * Either branch may be omitted. Branches hold strings only; groups do not nest.
+		 * Groups are chosen from the template before substitution and each string is
+		 * substituted once, so token values are never read as template syntax and
+		 * never split into several arguments.
+		 *
+		 * @param array<int, string|array<string, mixed>> $args  Template args.
+		 * @param array<string, mixed>                    $input Dispatch input.
 		 * @return array<int, string>
 		 */
 		public static function substitute_tokens( array $args, array $input ): array {
-			$replacements = array(
-				'{recipient}'       => self::stringify( $input['recipient'] ?? '' ),
-				'{message}'         => self::stringify( $input['message'] ?? '' ),
-				'{conversation_id}' => self::stringify( $input['conversation_id'] ?? '' ),
-				'{connector}'       => self::stringify( $input['connector'] ?? '' ),
-			);
+			$replacements = array();
+			foreach ( self::TOKEN_FIELDS as $field ) {
+				$replacements[ '{' . $field . '}' ] = self::stringify( $input[ $field ] ?? '' );
+			}
 
 			$result = array();
 			foreach ( $args as $arg ) {
-				$result[] = strtr( $arg, $replacements );
+				$selected = array( $arg );
+				if ( is_array( $arg ) ) {
+					$selected = $arg[ '' !== $replacements[ $arg['if'] ] ? 'then' : 'else' ] ?? array();
+				}
+				foreach ( $selected as $template ) {
+					$result[] = strtr( $template, $replacements );
+				}
 			}
 
 			return $result;

@@ -14,7 +14,9 @@
 #   2. pass ROADIE_SERVICE_TOKEN_FILE, the service's ROADIE_DATA_DIR and
 #      ROADIE_LOCK_PORT so `roadie send` takes the remote path to the right
 #      bot;
-#   3. use `send --channel {recipient} --prompt {message}`;
+#   3. use `send --thread {conversation_id} --prompt {message}` when the dispatch
+#      names a conversation and `send --channel {recipient} --prompt {message}`
+#      otherwise (issue #769), with roadie-notify always on the channel form;
 #   4. register the PATH binary on local installs (same user, no prefix).
 
 set -euo pipefail
@@ -72,7 +74,7 @@ case "$got" in
   /root/*|/home/*) fail "registered command is under a private home: $got" ;;
   *) ok "registered command is outside private homes" ;;
 esac
-[ "$(registered roadie args)" = '["send","--channel","{recipient}","--prompt","{message}"]' ] \
+[ "$(registered roadie args)" = '["send",{"if":"{conversation_id}","then":["--thread","{conversation_id}"],"else":["--channel","{recipient}"]},"--prompt","{message}"]' ] \
   && ok "send argv" || fail "argv: $(registered roadie args)"
 [ "$(registered roadie-notify name)" = roadie-notify ] && ok "notify channel name" || fail "notify channel name: '$(registered roadie-notify name)'"
 [ "$(registered roadie-notify command)" = "$got" ] && ok "notify uses same binary" || fail "notify command: '$(registered roadie-notify command)'"
@@ -128,6 +130,52 @@ printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/roadie"
 chmod 0755 "$TMP/bin/roadie"
 LOCAL_MODE=true ROADIE_DATA_DIR="$TMP/.roadie" PATH="$TMP/bin:/usr/bin:/bin" _roadie_register_cli_channel
 [ "$(registered roadie command)" = "$TMP/bin/roadie" ] && ok "local PATH binary" || fail "local command: '$(registered roadie command)'"
+
+echo "==> the installed transport builds argv from the installed channel config"
+# Real writers and the real transport, over a transport that predates groups.
+# shellcheck disable=SC1091
+source "$ROOT/lib/cli-channel.sh"
+# shellcheck disable=SC1091
+source "$ROOT/lib/cli-transport.sh"
+log() { :; }
+SCRIPT_DIR="$ROOT"
+SITE_PATH="$TMP/site"
+MU_DIR="$SITE_PATH/wp-content/mu-plugins"
+mkdir -p "$MU_DIR"
+printf '<?php // older transport\n' > "$MU_DIR/wp-coding-agents-cli-transport.php"
+LOCAL_MODE=true ROADIE_DATA_DIR="$TMP/.roadie" PATH="$TMP/bin:/usr/bin:/bin" _roadie_register_cli_channel
+cmp -s "$ROOT/templates/wp-coding-agents-cli-transport.php" "$MU_DIR/wp-coding-agents-cli-transport.php" \
+  && ok "registration refreshes an older transport" || fail "older transport left in place"
+
+# assert_argv <label> <connector> <dispatch input JSON> <expected argv JSON>
+assert_argv() {
+  local got
+  got="$(php -r '
+    define( "ABSPATH", "/" );
+    function add_filter( $hook, $callback ) { $GLOBALS["hooks"][ $hook ][] = $callback; }
+    function apply_filters( $hook, $value ) {
+      foreach ( $GLOBALS["hooks"][ $hook ] ?? array() as $callback ) { $value = $callback( $value ); }
+      return $value;
+    }
+    foreach ( glob( $argv[1] . "/*.php" ) as $file ) { require $file; }
+    $config = WpCodingAgents_Cli_Channel_Registry::lookup( $argv[2] );
+    echo json_encode( $config ? WpCodingAgents_Cli_Channel_Registry::substitute_tokens( $config["args"], json_decode( $argv[3], true ) ) : null );
+  ' "$MU_DIR" "$2" "$3" 2>&1)" || true
+  [ "$got" = "$4" ] && ok "$1" || fail "$1: got $got, want $4"
+}
+assert_argv "conversation_id continues the thread" roadie \
+  '{"recipient":"111","message":"hi","conversation_id":"222"}' '["send","--thread","222","--prompt","hi"]'
+assert_argv "empty conversation_id posts to the channel" roadie \
+  '{"recipient":"111","message":"hi","conversation_id":""}' '["send","--channel","111","--prompt","hi"]'
+assert_argv "absent conversation_id posts to the channel" roadie \
+  '{"recipient":"111","message":"hi"}' '["send","--channel","111","--prompt","hi"]'
+assert_argv "message text stays one verbatim argument" roadie \
+  '{"recipient":"111","message":"{conversation_id} --notify-only","conversation_id":"222"}' \
+  '["send","--thread","222","--prompt","{conversation_id} --notify-only"]'
+assert_argv "notify ignores conversation_id" roadie-notify \
+  '{"recipient":"111","message":"hi","conversation_id":"222"}' '["send","--channel","111","--prompt","hi","--notify-only"]'
+assert_argv "notify without conversation_id" roadie-notify \
+  '{"recipient":"111","message":"hi"}' '["send","--channel","111","--prompt","hi","--notify-only"]'
 
 echo
 if [ "$FAILED" -gt 0 ]; then

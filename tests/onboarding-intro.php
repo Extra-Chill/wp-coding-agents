@@ -30,7 +30,7 @@ namespace {
  function add_option($key,$value,...$rest) { if(isset($GLOBALS['claims'][$key])) return false; $GLOBALS['claims'][$key]=$value; return true; }
  class WP_Error {}
  function is_wp_error($v) { return $v instanceof WP_Error; }
- class WpCodingAgents_Cli_Channel_Registry { static function lookup($channel) { return ['command'=>'roadie','args'=>[]]; } }
+ class WpCodingAgents_Cli_Channel_Registry { static function lookup($channel) { return ['command'=>'roadie','args'=>['send',['if'=>'{conversation_id}','then'=>['--thread','{conversation_id}'],'else'=>['--channel','{recipient}']],'--prompt','{message}']]; } }
  class WpCodingAgents_Cli_Channel_Transport {
   static function execute_config($config,$input) {
    check(($input['connector']??null)==='roadie' && !array_key_exists('channel',$input),'onboarding dispatch and probe use connector');
@@ -52,6 +52,7 @@ namespace {
  $rules=\WpCodingAgents\Integration\Onboarding::team_seat_permissions();
  foreach(['bash:deny','edit:deny','external_directory:deny','read:deny','read:wp-content/*:allow','read:*wp-config.php:deny','read:*.env:deny','grep:*wp-config.php:deny'] as $rule) check(in_array($rule,$rules,true),$rule);
  $permissions=[]; foreach($sent[0] as $i=>$arg) if($arg==='--permission') $permissions[]=$sent[0][$i+1];
+ check(array_filter($sent[0],'is_string')===$sent[0] && array_slice($sent[0],0,3)===['send','--channel','456'],'intro replaces the registered args');
  check($permissions===$rules,'proactive turn passes every team-seat rule in order');
  // The proactive turn must restrict exactly like a team seat's own turns (#906).
  $adapter=dirname(__DIR__).'/bridges/roadie/roadie-plugins/wordpress-context.mjs';

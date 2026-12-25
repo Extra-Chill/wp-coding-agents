@@ -858,6 +858,8 @@ Data Machine exposes tools through WordPress abilities. `wp-coding-agents` adds 
 
 Dispatch requires Agents API 0.26.0 or newer. Upgrade the site’s Agents API before deploying the connector-based transport templates. Dispatch requests require `connector`, `recipient`, and `message`; successful results identify the transport in `connector`. In CLI argv templates, `{connector}` expands to that identifier.
 
+A template entry can also be a group that picks arguments by whether a token is empty: `{"if":"{conversation_id}","then":["--thread","{conversation_id}"],"else":["--channel","{recipient}"]}`. `lib/cli-channel.sh` documents the syntax. The `roadie` connector uses it: a dispatch with `conversation_id` (a Discord thread ID) continues that thread, and one without starts a new thread in the `recipient` channel. `roadie-notify` ignores `conversation_id`.
+
 Only installed bridges register CLI channels, and the generated guidance reflects only those registrations.
 
 ## Verification

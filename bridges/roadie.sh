@@ -2143,8 +2143,18 @@ _roadie_cli_channel_lock_port() {
 # connector. The Discord channel is the recipient, not the connector. The
 # transport runs as the web user, which cannot open the Roadie data dir;
 # Roadie posts to the running bot with the send token instead.
+#
+# `roadie` continues the thread named by conversation_id and otherwise starts a
+# new one in the recipient channel. `roadie-notify` always posts to the channel:
+# `roadie send` rejects --notify-only together with --thread.
 _roadie_register_cli_channel() {
   local env_json
+  # A transport from before conditional groups drops a channel that uses one.
+  # --roadie-only never reaches the transport phase, and in a full run that phase
+  # comes later, so update the transport before writing the config.
+  if declare -F cli_transport_install >/dev/null 2>&1; then
+    cli_transport_install || return 1
+  fi
   env_json=$(python3 - "$(_roadie_send_token_file)" "${ROADIE_DATA_DIR:-}" "$(_roadie_cli_channel_lock_port)" <<'PY'
 import json, sys
 token_file, data_dir, lock_port = sys.argv[1:4]
@@ -2159,7 +2169,7 @@ PY
   cli_channel_register \
     "roadie" \
     "$(roadie_bin)" \
-    '["send","--channel","{recipient}","--prompt","{message}"]' \
+    '["send",{"if":"{conversation_id}","then":["--thread","{conversation_id}"],"else":["--channel","{recipient}"]},"--prompt","{message}"]' \
     "600" \
     "$env_json"
   cli_channel_register \
