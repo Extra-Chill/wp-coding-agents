@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.6.12] - 2026-12-25
+
+### Changed
+- Update @extrachill/roadie to 0.111.2
+  - let the released extension use Pi's SDK
+
 ## [5.6.11] - 2026-12-25
 
 ### Changed
