@@ -122,6 +122,26 @@ chmod 0600 "$MU_FILE"
 assert_mode_0664 "$MU_FILE" "mu-plugin mode 0664 after unregister"
 assert_group "$MU_FILE" "mu-plugin group after unregister"
 
+# --- 4. Conditional groups render the same with and without python3 ---------
+echo "==> render a conditional argument group"
+GROUP_ARGS='["send",{"if":"{conversation_id}","then":["--thread","{conversation_id}"],"else":["--channel","{recipient}"]},"{message}"]'
+GROUP_WANT="[ 'send', [ 'if' => '{conversation_id}', 'then' => [ '--thread', '{conversation_id}' ], 'else' => [ '--channel', '{recipient}' ] ], '{message}' ]"
+group_python=$(_cli_channel_json_to_php_array "$GROUP_ARGS")
+group_fallback=$(
+  command() { [ "$*" != "-v python3" ] && builtin command "$@"; }
+  _cli_channel_json_to_php_array "$GROUP_ARGS"
+)
+for got in "$group_python" "$group_fallback"; do
+  if [ "$got" = "$GROUP_WANT" ]; then
+    echo "  ok   group renders as a PHP array"
+  else
+    echo "  FAIL group rendering"
+    echo "    got:  $got"
+    echo "    want: $GROUP_WANT"
+    FAILED=$((FAILED + 1))
+  fi
+done
+
 # --- Done ------------------------------------------------------------------
 echo
 if [ "$FAILED" -gt 0 ]; then

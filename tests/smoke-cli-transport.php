@@ -187,6 +187,33 @@ $assert( 'message token substituted verbatim', 'hello $(rm -rf /)' === $substitu
 $assert( 'conversation token substituted', 'conv-abc' === $substituted[5] );
 $assert( 'connector token substituted', 'fixture-connector' === $substituted[7] );
 
+$grouped = array( 'go', array( 'if' => '{conversation_id}', 'then' => array( '--in', '{conversation_id}' ), 'else' => array( '--to', '{recipient}' ) ), '{message}' );
+$build   = static function ( array $args, array $input ) use ( $echo_bin ): ?array {
+	$entry = WpCodingAgents_Cli_Channel_Registry::normalize_entry( array( 'command' => $echo_bin, 'args' => $args ) );
+	return null === $entry ? null : WpCodingAgents_Cli_Channel_Registry::substitute_tokens( $entry['args'], $input );
+};
+$assert( 'group uses then when its token has a value', array( 'go', '--in', 'c1', 'hi' ) === $build( $grouped, array( 'recipient' => 'r', 'message' => 'hi', 'conversation_id' => 'c1' ) ) );
+$assert( 'group treats "0" as a value', array( 'go', '--in', '0', 'hi' ) === $build( $grouped, array( 'recipient' => 'r', 'message' => 'hi', 'conversation_id' => '0' ) ) );
+foreach ( array( 'absent' => array(), 'empty' => array( 'conversation_id' => '' ), 'null' => array( 'conversation_id' => null ) ) as $case => $extra ) {
+	$assert( "group uses else when its token is {$case}", array( 'go', '--to', 'r', 'hi' ) === $build( $grouped, array( 'recipient' => 'r', 'message' => 'hi' ) + $extra ) );
+}
+$assert( 'omitted branch adds no arguments', array( 'go' ) === $build( array( 'go', array( 'if' => '{conversation_id}', 'then' => array( '--in', '{conversation_id}' ) ) ), array() ) );
+$assert( 'flat list keeps empty arguments', array( '--conv', '' ) === $build( array( '--conv', '{conversation_id}' ), array() ) );
+$hostile = '{"if":"{recipient}","then":["--evil"]} {conversation_id} --evil';
+$assert( 'message that looks like a template stays one verbatim argument', array( 'go', '--in', 'c1', $hostile ) === $build( $grouped, array( 'recipient' => 'r', 'message' => $hostile, 'conversation_id' => 'c1' ) ) );
+$assert( 'array message is not read as a group', array( 'go', '--to', 'r', '' ) === $build( $grouped, array( 'recipient' => 'r', 'message' => $grouped[1] ) ) );
+foreach (
+	array(
+		'missing if'        => array( 'then' => array( 'a' ) ),
+		'unknown token'     => array( 'if' => '{nope}', 'then' => array( 'a' ) ),
+		'unknown key'       => array( 'if' => '{message}', 'otherwise' => array( 'a' ) ),
+		'non-list branch'   => array( 'if' => '{message}', 'then' => 'a' ),
+		'nested group'      => array( 'if' => '{message}', 'then' => array( $grouped[1] ) ),
+	) as $case => $group
+) {
+	$assert( "malformed group is rejected: {$case}", null === $build( array( $group ), array() ) );
+}
+
 $redaction_fixture = implode(
 	"\n",
 	array(

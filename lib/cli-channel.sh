@@ -50,6 +50,16 @@
 #   {message}         — the message body to deliver
 #   {conversation_id} — the optional conversation identifier
 #
+# An `args_json` entry can also be a group that picks arguments by whether one
+# token has a value:
+#   {"if":"{conversation_id}","then":["--thread","{conversation_id}"],
+#    "else":["--channel","{recipient}"]}
+# `then` is used when the token is non-empty, `else` when it is empty or absent
+# from the dispatch input. Either branch may be omitted and then adds nothing.
+# Branches hold strings only (no nested groups), and `if` is exactly one of the
+# tokens above; the transport ignores a channel with a malformed group. The
+# choice is made on the template, so token values are never read as syntax.
+#
 # `env_json` (optional) is a JSON object literal of environment variables to
 # The transport overlays these on top of the inherited env, so a bridge can
 # pin a writable HOME / data-dir regardless of the caller's environment. This
@@ -143,6 +153,10 @@ cli_channel_ensure_mu_plugin_file() {
  *   {message}         — the message body delivered by agents/dispatch-message.
  *   {conversation_id} — the optional conversation identifier.
  *
+ * An 'args' entry can also be a group that picks arguments by whether one token
+ * has a value ('then') or is empty ('else'). Either branch may be omitted:
+ *   [ 'if' => '{conversation_id}', 'then' => [ '--thread', '{conversation_id}' ], 'else' => [ '--channel', '{recipient}' ] ]
+ *
  * The optional 'env' map is overlaid onto the spawned CLI's process env by the
  * transport, so a bridge can pin a writable HOME / data-dir independent of the
  * caller (e.g. WP-cron running as www-data with HOME=/var/www, unwritable).
@@ -234,10 +248,11 @@ _cli_channel_php_escape() {
 
 # _cli_channel_json_to_php_array <json_array_literal>
 #
-# Convert a JSON array of strings like ["send","--channel","{recipient}"] into
-# a PHP array literal [ 'send', '--channel', '{recipient}' ]. Uses python3 if
-# available (handles edge cases properly); falls back to a sed transform for
-# the simple case (no embedded quotes, no nested arrays) which is all we ship.
+# Convert a JSON array like ["send","--channel","{recipient}"] into a PHP array
+# literal [ 'send', '--channel', '{recipient}' ]. Conditional groups (see the
+# file header) become keyed arrays. Uses python3 if available (handles edge
+# cases properly); falls back to plain substitution for compact JSON with no
+# embedded quotes, commas or brackets in its strings, which is all we ship.
 _cli_channel_json_to_php_array() {
   local json="$1"
   if command -v python3 >/dev/null 2>&1; then
@@ -245,9 +260,14 @@ _cli_channel_json_to_php_array() {
 import json, sys
 arr = json.loads(sys.argv[1])
 def esc(s):
-    return s.replace("\\", "\\\\").replace("'", "\\'")
-parts = ", ".join("'" + esc(x) + "'" for x in arr)
-print("[ " + parts + " ]")
+    return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'"
+def php(value):
+    if isinstance(value, dict):
+        return "[ " + ", ".join(esc(k) + " => " + php(v) for k, v in value.items()) + " ]"
+    if isinstance(value, list):
+        return "[ " + ", ".join(php(v) for v in value) + " ]"
+    return esc(value)
+print(php(arr))
 PY
     return $?
   fi
@@ -255,6 +275,10 @@ PY
   # single quotes, no escapes) — every bridge argv template ships as plain
   # ASCII flags and substitution tokens.
   local out="$json"
+  # Groups open with {" and close with ]}; a token's own braces match neither.
+  out="${out//\{\"/[\"}"
+  out="${out//\]\}/]]}"
+  out="${out//\":/\" => }"
   out="${out//\"/\'}"
   out="${out//,/, }"
   out="${out//\[/[ }"
