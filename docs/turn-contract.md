@@ -89,7 +89,7 @@ Waits until every pending session save has finished, then returns `200 {"flushed
 
 ## Session persistence
 
-An implementation keeps each conversation's session in its own format, as an opaque file. The caller's **session store** keeps a copy elsewhere, so a conversation survives the machine being replaced. The installer configures the store as commands, and wca's store is `wp coding-agents session pull|push|list` ([runtime sessions](runtime-sessions.md)):
+An implementation keeps each conversation's session in its own format, as an opaque file. The caller's **session store** keeps a copy elsewhere, so a conversation survives the machine being replaced. The installer configures the store as commands, and wca's store is `wp coding-agents session pull|push|list`, from the WP Coding Agents Integration plugin ([runtime sessions](runtime-sessions.md)):
 
 | Command | Contract |
 |---|---|

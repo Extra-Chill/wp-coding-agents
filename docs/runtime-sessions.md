@@ -2,17 +2,21 @@
 
 A runtime that drives Pi keeps its conversation in a session file on its own
 disk. When that disk is replaced (a rebuilt sandbox, a cleanup, a template
-upgrade), the history goes with it. The `wp-coding-agents-runtime-sessions.php`
-mu-plugin keeps a copy in a dedicated table in the site's WordPress database,
-so the runtime can put it back. Agents API stores the projected conversation.
+upgrade), the history goes with it. The
+[WP Coding Agents Integration plugin](wordpress-integration-package.md)
+(`src/RuntimeSessions.php`) keeps a copy in a dedicated table in the site's
+WordPress database, so the runtime can put it back. Agents API stores the
+projected conversation.
 
-Setup and upgrade install the mu-plugin on colocated sites. An
-`--external-wordpress` setup with `--wordpress-mount <path>` copies it into
-`<path>/wp-content/mu-plugins`. The copy only happens when the file is missing
-or different, and it leaves the mount's ownership and mode alone because the
-remote host owns those files. Without a mount, setup skips the mu-plugin. Hosts
-that install mu-plugins themselves copy
-`templates/wp-coding-agents-runtime-sessions.php`.
+Setup and upgrade install the plugin on colocated sites. On an external site
+(`--external-wordpress`) the host installs and activates it. With
+`--wordpress-mount <path>`, setup warns when the site has no copy of runtime
+sessions at all.
+
+Earlier versions installed the `wp-coding-agents-runtime-sessions.php`
+mu-plugin instead. While it is present, the plugin skips its own copy. Setup and
+upgrade remove it, through the mount on an external site, once the installed
+plugin has `src/RuntimeSessions.php`. Without a mount, the host removes it.
 
 ## Commands
 
@@ -44,7 +48,7 @@ session or a participant in a channel-owned session may restore or save it.
 
 ## Migrating an existing site
 
-After syncing the mu-plugin, setup and upgrade run `wp coding-agents session
+After removing a leftover mu-plugin, setup and upgrade run `wp coding-agents session
 migrate --batch=500` in the background using the configured WP-CLI transport
 and, for external WordPress, the configured user. Each run stops at zero
 remaining, after 20 batches, or on the first error. Migration errors are logged
@@ -92,7 +96,7 @@ The [turn contract](turn-contract.md) (`wca-turn/1`) uses `pull`, `push` and
 ## What is stored
 
 Sessions use the store `WP_Agent_Conversation_Sessions::get_store()` resolves,
-in the `site` workspace of the current blog. The mu-plugin turns on the Agents
+in the `site` workspace of the current blog. The plugin turns on the Agents
 API default table store (`agents_api_enable_default_conversation_store`) unless
 the host already registered a store through `wp_agent_conversation_store`. If
 Agents API is not loaded or no store resolves, the commands exit `1` and say
@@ -132,12 +136,12 @@ server with a smaller `max_allowed_packet` lowers the effective limit.
 ## Test
 
 `tests/runtime-sessions.sh` builds a throwaway SQLite-backed WordPress with
-Agents API, installs the mu-plugin with the installer, and checks the round
-trip and the listing with a Pi session fixture (`tests/fixtures/runtime-sessions/pi-session.jsonl`,
+Agents API and the integration plugin, and checks the load order, the removal of
+a leftover mu-plugin, the round trip and the listing with a Pi session fixture (`tests/fixtures/runtime-sessions/pi-session.jsonl`,
 written by Pi's `SessionManager`). It downloads WP-CLI, Agents API and the
 SQLite integration unless `WP_CLI_PHAR`, `AGENTS_API_DIR` and
 `SQLITE_INTEGRATION_DIR` point at local copies.
 
-`tests/external-wordpress-runtime.sh` checks the external install. It covers a
-first install into the mount, a repeat run that leaves the file untouched, and a
-run without a mount that still succeeds.
+`tests/external-wordpress-runtime.sh` checks external sites: the warning when
+the plugin is missing, the removal through the mount, and a run without a mount
+that changes nothing.

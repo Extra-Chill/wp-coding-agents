@@ -17,7 +17,6 @@ namespace {
 	const DAY_IN_SECONDS = 86400;
 	class WP_Error { public function __construct( private string $code = '', private string $message = '', public mixed $data = null ) {} public function get_error_data(): mixed { return $this->data; } public function get_error_code(): string { return $this->code; } public function get_error_message(): string { return $this->message; } }
 	class Jetpack_Options { public static function get_option( string $name ): int { return 42; } }
-	class WpCodingAgents_Runtime_Sessions {}
 	/** The queue itself is covered by smoke-inbound-event-bridge.php. */
 	class WpCodingAgents_Inbound_Events {
 		public static array $queued = array(); public static array $outcome = array(); public static int $recent = 0;
@@ -28,7 +27,7 @@ namespace {
 		public static function acknowledge( int $id, string $lease ): bool { self::$outcome[] = 'acknowledged'; return true; }
 		public static function schedule_runtime_wake( string $runtime, int $delay, string $reason ): bool { self::$outcome[] = "wake in $delay"; return true; }
 	}
-	$options = array(); $abilities = array();
+	$options = array( 'wp_coding_agents_runtime_sessions_schema' => 3 ); $abilities = array();
 	$user = 7; $logged = array(); $sent = array(); $answer = null;
 	function is_wp_error( mixed $value ): bool { return $value instanceof WP_Error; }
 	function get_option( string $name, mixed $default = false ): mixed { return $GLOBALS['options'][ $name ] ?? $default; }
@@ -62,6 +61,10 @@ namespace {
 	HostCapabilities::$beside = true;
 	$assert( 'leaves a site that runs its own agent alone', null === Conversations::maybe_claim( null, $input ) );
 	HostCapabilities::$beside = false;
+	$schema  = $options;
+	$options = array();
+	$assert( 'leaves a site no runtime saves sessions to alone', null === Conversations::maybe_claim( null, $input ) );
+	$options = $schema;
 	$assert( 'refuses another user\'s conversation', 'wp_coding_agents_conversation_recipient' === Conversations::queue( array( 'recipient' => 'someone' ) + $input )->get_error_code() );
 	Queue::$recent = Conversations::DAILY_LIMIT;
 	$assert( 'refuses past the daily limit', 'wp_coding_agents_conversation_limit' === Conversations::queue( $input )->get_error_code() );
@@ -121,7 +124,7 @@ namespace {
 	$notices = static fn( array $calls ): array => array_column( array_filter( $calls, static fn( $call ) => 'agents/append-conversation-session' === $call[0] ), 1 );
 	$out     = $refused( 'ai_credit_allowance_exhausted', 'No credits until January 1.' );
 	$done    = $task( 'TASK_STATE_COMPLETED' );
-	$options = array();
+	$options = array( 'wp_coding_agents_runtime_sessions_schema' => 3 );
 
 	$first = $run( $out );
 	$text  = $notices( $first )[0]['messages'][0]['content'] ?? '';
