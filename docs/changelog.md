@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.6.10] - 2026-12-25
+
+### Changed
+- Update homeboy to 0.567.0
+  - announce when a cadence starts failing and when it recovers
+  - delete the last public items only tests call
+
 ## [5.6.9] - 2026-12-25
 
 ### Changed
