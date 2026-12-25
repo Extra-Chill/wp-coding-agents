@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.9.1] - 2026-12-25
+
+### Changed
+- Update homeboy to 0.569.1
+  - a gate that timed out on a busy Lab is retried with a larger limit
+
 ## [5.9.0] - 2026-12-25
 
 ### Added
