@@ -311,49 +311,6 @@ write_file() {
   fi
 }
 
-# mu_plugin_template_sync <template-file-name> <label> [<wordpress-root>]
-#
-# Copy templates/<template-file-name> into <wordpress-root>/wp-content/mu-plugins
-# (default $SITE_PATH) when it is missing or differs, then normalize its
-# permissions. External WordPress mounts belong to the remote host, so their
-# ownership and mode are left alone.
-mu_plugin_template_sync() {
-  local name="$1" label="$2" root="${3:-${SITE_PATH:-}}" template file
-  [ -n "$root" ] || { warn "  $label: SITE_PATH not set — skipping"; return 1; }
-  template="$SCRIPT_DIR/templates/$name"
-  file="$root/wp-content/mu-plugins/$name"
-  [ -f "$template" ] || { warn "  $label: missing template $template"; return 1; }
-  if [ "${DRY_RUN:-false}" = true ]; then
-    echo -e "${BLUE}[dry-run]${NC} Would sync $label mu-plugin to $file"
-    return 0
-  fi
-  mkdir -p "${file%/*}"
-  if [ ! -f "$file" ] || ! cmp -s "$template" "$file"; then
-    cp "$template" "$file"
-    log "  Synced $label mu-plugin: $file"
-    [ -z "${UPDATED_ITEMS+x}" ] || UPDATED_ITEMS+=("$label")
-  fi
-  [ "${EXTERNAL_WORDPRESS:-false}" = true ] || service_file_normalize_perms "$file"
-}
-
-# runtime_mu_plugin_install <template-file-name> <label>
-#
-# Install a mu-plugin a runtime needs on its site. External WordPress runtimes
-# install into the site only through --wordpress-mount; without a mount the host
-# installs the mu-plugin itself.
-runtime_mu_plugin_install() {
-  local name="$1" label="$2"
-  if [ "${EXTERNAL_WORDPRESS:-false}" = true ]; then
-    if [ -z "${WORDPRESS_MOUNT:-}" ]; then
-      log "  $label: no --wordpress-mount — the host installs the mu-plugin"
-      return 0
-    fi
-    mu_plugin_template_sync "$name" "$label" "$WORDPRESS_MOUNT"
-    return
-  fi
-  mu_plugin_template_sync "$name" "$label"
-}
-
 # service_file_normalize_perms <file>
 #
 # Normalize ownership/mode of a service file wp-coding-agents just wrote

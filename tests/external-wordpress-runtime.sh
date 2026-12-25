@@ -155,21 +155,37 @@ if (sleep() { :; }; external_wordpress_project_context) > "$TMP/failure" 2>&1; t
   echo 'FAIL: unavailable transport projected context'; exit 1
 fi
 grep -F 'Could not list injectable Data Machine context through the external control transport' "$TMP/failure"
-# Runtime sessions mu-plugin installs into the mount without touching its perms.
-service_file_normalize_perms() { echo "$1" >> "$TMP/normalized"; }
-mounted="$TMP/mount/wp-content/mu-plugins/wp-coding-agents-runtime-sessions.php"
+# The runtime sessions mu-plugin leaves the mount once the site's plugin carries the class.
+warn() { printf '%s\n' "$*" >> "$TMP/warnings"; }
+runtime_sessions_migrate() { :; }
 WORDPRESS_MOUNT="$TMP/mount"
+mounted="$WORDPRESS_MOUNT/wp-content/mu-plugins/wp-coding-agents-runtime-sessions.php"
+plugin="$WORDPRESS_MOUNT/wp-content/plugins/wp-coding-agents-integration"
+mkdir -p "${mounted%/*}" "$plugin/src"
 UPDATED_ITEMS=(seed)
+# Neither copy: setup names the plugin the host has to install, and writes nothing.
 runtime_sessions_install
-cmp "$SCRIPT_DIR/templates/wp-coding-agents-runtime-sessions.php" "$mounted"
-[ "${#UPDATED_ITEMS[@]}" -eq 2 ]
-touch -d '2001-01-01 00:00:00' "$mounted"
-before="$(stat -c %Y "$mounted")"
+grep -F 'Runtime sessions need the WP Coding Agents Integration plugin' "$TMP/warnings"
+[ -z "$(ls -A "${mounted%/*}")" ]
+rm "$TMP/warnings"
+# An installed plugin without the class keeps the mu-plugin.
+printf '<?php\n' > "$mounted"
+touch "$plugin/src/RuntimeBridge.php"
 runtime_sessions_install
-[ "$(stat -c %Y "$mounted")" = "$before" ]
+[ -f "$mounted" ]
+touch "$plugin/src/RuntimeSessions.php"
+DRY_RUN=true runtime_sessions_install | grep -F "Would remove retired runtime sessions mu-plugin at $mounted"
+[ -f "$mounted" ]
+# Without a mount there is nothing to remove, here or in the project root.
+(unset WORDPRESS_MOUNT; runtime_sessions_install)
+[ -f "$mounted" ]
+[ "${#UPDATED_ITEMS[@]}" -eq 1 ]
+runtime_sessions_install
+[ ! -e "$mounted" ]
 [ "${#UPDATED_ITEMS[@]}" -eq 2 ]
-[ ! -e "$TMP/normalized" ]
+runtime_sessions_install
+[ "${#UPDATED_ITEMS[@]}" -eq 2 ]
+[ ! -e "$TMP/warnings" ]
 unset WORDPRESS_MOUNT
-runtime_sessions_install
 [ ! -e "$RUNTIME_PROJECT_ROOT/wp-content" ]
 echo 'PASS: external WordPress Pi-only transport'

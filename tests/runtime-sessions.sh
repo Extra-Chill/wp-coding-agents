@@ -3,6 +3,8 @@
 # with Agents API and its table conversation store, including the migration of
 # sessions saved by the earlier posts backend.
 #
+# The commands run from the integration plugin, which loads after Agents API.
+#
 # Builds a throwaway SQLite-backed site. Inputs default to downloads and can be
 # pointed at local copies for offline runs:
 #   WP_CLI_PHAR, AGENTS_API_DIR, SQLITE_INTEGRATION_DIR, WP_CLI_CACHE_DIR.
@@ -34,13 +36,17 @@ step() { printf 'ok   %s\n' "$1"; }
 wp core download --quiet >/dev/null 2>&1 || wp core download --quiet
 cp -R "$SQLITE_INTEGRATION_DIR" "$SITE/wp-content/plugins/sqlite-database-integration"
 cp "$SITE/wp-content/plugins/sqlite-database-integration/db.copy" "$SITE/wp-content/db.php"
-cp -R "$AGENTS_API_DIR" "$SITE/wp-content/plugins/agents-api"
+# As on a real site, Agents API comes with Data Machine, which loads before the integration plugin.
+mkdir -p "$SITE/wp-content/plugins/data-machine/vendor/wordpress"
+cp -R "$AGENTS_API_DIR" "$SITE/wp-content/plugins/data-machine/vendor/wordpress/agents-api"
+printf '%s\n' '<?php' '/* Plugin Name: Data Machine */' 'require_once __DIR__ . "/vendor/wordpress/agents-api/agents-api.php";' > "$SITE/wp-content/plugins/data-machine/data-machine.php"
+PLUGIN="$SITE/wp-content/plugins/wp-coding-agents-integration"
+cp -R "$SCRIPT_DIR/carried-plugins/wp-coding-agents-integration" "$PLUGIN"
 wp config create --dbname=wp --dbuser=wp --dbpass=wp --skip-check --quiet
 wp core install --url=http://runtime-sessions.test --title=t --admin_user=agent --admin_password=agent --admin_email=agent@example.test --skip-email --quiet
 wp user create other other@example.test --role=author --porcelain >/dev/null
-wp plugin activate agents-api --quiet
+wp plugin activate wp-coding-agents-integration data-machine --quiet
 
-# The installer copies the template mu-plugin into place.
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib/common.sh"
 # shellcheck disable=SC1091
@@ -51,12 +57,72 @@ session_rows() { wp eval 'global $wpdb; echo (int) $wpdb->get_var( "SELECT COUNT
 # shellcheck disable=SC2016
 session_posts() { wp eval 'global $wpdb; echo (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = \"agents_api_session\"" );'; }
 
-# 0. A session saved while the site still used the posts backend.
 SITE_PATH="$SITE"
 DRY_RUN=false
-runtime_mu_plugin_install wp-coding-agents-runtime-sessions.php 'Runtime sessions'
-cmp "$SCRIPT_DIR/templates/wp-coding-agents-runtime-sessions.php" "$SITE/wp-content/mu-plugins/wp-coding-agents-runtime-sessions.php"
-step 'installer synced the runtime sessions mu-plugin'
+MU="$SITE/wp-content/mu-plugins/wp-coding-agents-runtime-sessions.php"
+mkdir -p "${MU%/*}"
+# The retired mu-plugin was the same class, registering itself.
+leave_mu_plugin() {
+  { cat "$SCRIPT_DIR/carried-plugins/wp-coding-agents-integration/src/RuntimeSessions.php"; printf '%s\n' 'WpCodingAgents_Runtime_Sessions::register();'; } > "$MU"
+}
+
+# Whichever copy is loaded registers once, and Agents API gets its answer on the first ask.
+cat > "$SITE/wp-content/mu-plugins/record-store-choice.php" <<'PHP'
+<?php
+add_filter( 'agents_api_enable_default_conversation_store', static function ( $backend ) {
+    // Skip the question nested inside our own answer, which looks for a host's store.
+    if ( ! doing_filter( 'wp_agent_conversation_store' ) ) { $GLOBALS['store_choices'][] = array( $backend, doing_action( 'init' ) ); }
+    return $backend;
+}, PHP_INT_MAX );
+PHP
+cat > "$TMP/check-load.php" <<'PHP'
+<?php
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
+
+$order = array_values( array_intersect( get_option( 'active_plugins' ), array( 'data-machine/data-machine.php', 'wp-coding-agents-integration/wp-coding-agents-integration.php' ) ) );
+if ( 'data-machine/data-machine.php' !== $order[0] || 2 !== count( $order ) ) { WP_CLI::error( 'Expected Agents API to load before the integration plugin.' ); }
+if ( $args[0] !== realpath( ( new ReflectionClass( 'WpCodingAgents_Runtime_Sessions' ) )->getFileName() ) ) { WP_CLI::error( 'Runtime sessions loaded from the wrong copy.' ); }
+if ( AgentsAPI\Core\Database\Chat\agents_api_site_has_agents() ) { WP_CLI::error( 'With an agent registered, Agents API picks the table store by itself.' ); }
+// The first ask is the one at init that installs the tables.
+if ( array( 'table', true ) !== $GLOBALS['store_choices'][0] ) { WP_CLI::error( 'Agents API asked for a store before the filter applied: ' . wp_json_encode( $GLOBALS['store_choices'][0] ) ); }
+if ( ! WP_Agent_Conversation_Sessions::get_store() instanceof WP_Agent_Table_Conversation_Store ) { WP_CLI::error( 'Expected the table store.' ); }
+$keys = apply_filters( 'agents_conversation_session_private_metadata_keys', array() );
+sort( $keys );
+if ( array( 'wp_coding_agents_has_runtime_file', 'wp_coding_agents_runtime' ) !== $keys ) { WP_CLI::error( 'Expected each private key once.' ); }
+echo 'loaded';
+PHP
+check_load() {
+  local output
+  output="$(wp --exec='define( "WP_DEBUG", true );' eval-file "$TMP/check-load.php" "$(realpath "$1")" 2>&1)" || true
+  [ "$output" = loaded ] || { printf 'FAIL: %s\n' "$output"; exit 1; }
+}
+check_load "$PLUGIN/src/RuntimeSessions.php"
+step 'the plugin selects the table store in time when Agents API loads first'
+printf '%s\n' '<?php add_filter( "agents_api_enable_default_conversation_store", "__return_false" );' > "$SITE/wp-content/mu-plugins/no-default-store.php"
+[ "$(wp eval 'var_export( AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions::get_store() );')" = NULL ] || { echo 'FAIL: the plugin overrode a host that turned the default store off'; exit 1; }
+rm "$SITE/wp-content/mu-plugins/no-default-store.php"
+step 'a host that turns the default store off still wins'
+
+leave_mu_plugin
+check_load "$MU"
+rm "$SITE/wp-content/mu-plugins/record-store-choice.php"
+step 'a leftover mu-plugin and the plugin load together without errors'
+# An installed plugin from before the move has no RuntimeSessions.php.
+mv "$PLUGIN/src/RuntimeSessions.php" "$TMP/RuntimeSessions.php"
+runtime_sessions_retire_mu_plugin
+[ -f "$MU" ] || { echo 'FAIL: the mu-plugin was removed before the plugin could replace it'; exit 1; }
+mv "$TMP/RuntimeSessions.php" "$PLUGIN/src/RuntimeSessions.php"
+DRY_RUN=true runtime_sessions_retire_mu_plugin > "$TMP/dry-run.out"
+grep -Fq "Would remove retired runtime sessions mu-plugin at $MU" "$TMP/dry-run.out"
+[ -f "$MU" ]
+runtime_sessions_retire_mu_plugin
+[ ! -e "$MU" ] || { echo 'FAIL: the leftover mu-plugin was not removed'; exit 1; }
+step 'the mu-plugin stays with an older plugin and goes once the plugin carries runtime sessions'
+
+# 0. A session saved while the site still used the posts backend.
+# The loads above already marked the import of posts as done.
+wp eval 'delete_option( AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store::MIGRATION_OPTION );'
 printf '%s\n' '<?php add_filter( "agents_api_enable_default_conversation_store", fn() => "posts", 5 );' > "$SITE/wp-content/mu-plugins/legacy-posts-backend.php"
 wp --user=agent coding-agents session push conv-legacy --porcelain < "$FIXTURE" > /dev/null
 [ "$(session_posts)" = 1 ] || { echo 'FAIL: legacy session was not saved as a post'; exit 1; }
@@ -223,10 +289,10 @@ held_wp() {
   wp "$@"
 }
 wp_cli_transport_set held_wp
-rm "$SITE/wp-content/mu-plugins/wp-coding-agents-runtime-sessions.php"
+leave_mu_plugin
 installed="$(EXTERNAL_WORDPRESS=true WORDPRESS_MOUNT="$SITE" WORDPRESS_PATH="$SITE" WORDPRESS_USER=agent runtime_sessions_install 2>&1)"
 [ -z "$installed" ]
-cmp "$SCRIPT_DIR/templates/wp-coding-agents-runtime-sessions.php" "$SITE/wp-content/mu-plugins/wp-coding-agents-runtime-sessions.php"
+[ ! -e "$MU" ]
 touch "$TMP/allow-migration"
 for ((attempt = 0; attempt < 100; attempt++)); do
   [ "$(wp option get wp_coding_agents_runtime_sessions_migrated 2>/dev/null)" != '3' ] || break

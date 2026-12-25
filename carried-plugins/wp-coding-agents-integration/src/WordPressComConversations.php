@@ -56,7 +56,8 @@ final class WordPressComConversations {
 
 	/** Whether WordPress.com hosts this site's agent: its runtime saves sessions here but runs elsewhere. */
 	public static function available(): bool {
-		return class_exists('WpCodingAgents_Runtime_Sessions', false) && !HostCapabilities::runs_beside_wordpress()
+		// The session commands set this option on their first use, so it tells a site with a runtime from one that only has this plugin.
+		return (int) get_option('wp_coding_agents_runtime_sessions_schema') > 0 && !HostCapabilities::runs_beside_wordpress()
 			&& class_exists(Client::class) && class_exists(Manager::class) && self::blog_id() > 0;
 	}
 

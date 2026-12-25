@@ -34,6 +34,12 @@ if (!\class_exists('WpCodingAgents_Inbound_Events', false)) {
 	require_once __DIR__ . '/src/RuntimeBridge.php';
 }
 
+// Likewise for a leftover mu-plugin copy of runtime sessions, which registered itself.
+if (!\class_exists('WpCodingAgents_Runtime_Sessions', false)) {
+	require_once __DIR__ . '/src/RuntimeSessions.php';
+	\WpCodingAgents_Runtime_Sessions::register();
+}
+
 /**
  * Declare child-process support only after the installed host probe succeeds.
  */

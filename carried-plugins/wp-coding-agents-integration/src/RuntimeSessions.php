@@ -1,7 +1,8 @@
 <?php
 /**
- * Plugin Name: wp-coding-agents - runtime sessions
- * Description: Persists runtime session files in the site's Agents API conversation store. Managed by wp-coding-agents.
+ * Runtime sessions: persists runtime session files in the site's Agents API
+ * conversation store, shipped in the wp-coding-agents-integration plugin. The
+ * plugin skips this file when a retired mu-plugin copy already defined the class.
  *
  * Push and pull the opaque runtime file by Agents API session ID. The
  * runtime table keeps the file; the conversation store keeps projected text.
@@ -45,7 +46,9 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 		private static bool $resolving_host_store = false;
 
 		public static function register(): void {
-			add_filter( 'agents_api_enable_default_conversation_store', array( self::class, 'enable_default_store' ) );
+			// Agents API first asks at init, after every plugin has loaded. Priority 9 keeps a
+			// host's own choice at the default priority last, whichever plugin loads first.
+			add_filter( 'agents_api_enable_default_conversation_store', array( self::class, 'enable_default_store' ), 9 );
 			add_filter( 'agents_conversation_session_private_metadata_keys', static function ( $keys ): array {
 				$keys = is_array( $keys ) ? $keys : array();
 				$keys[] = self::META_KEY;
@@ -170,7 +173,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 			WP_CLI::line( sprintf( 'Migrated: %d. Remaining: %d.', $moved, $remaining ) );
 		}
 
-		private static function migrate_row( string $table, int $id, bool $mapped ): true|WP_Error {
+		private static function migrate_row( string $table, int $id, bool $mapped ): bool|WP_Error {
 			global $wpdb;
 			$row = $wpdb->get_row( $wpdb->prepare( 'SELECT session_id, owner_key, created_gmt, metadata FROM %i WHERE id = %d', $table, $id ), ARRAY_A );
 			if ( ! is_array( $row ) ) { return '' === $wpdb->last_error ? true : self::database_error(); }
@@ -284,7 +287,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 			return array( 'session_id' => $session_id, 'created' => $created );
 		}
 
-		private static function append_projection( WP_Agent_Conversation_Store $store, string $session_id, int $user_id, string $agent_slug, array $messages, int $pushed ): true|WP_Error {
+		private static function append_projection( WP_Agent_Conversation_Store $store, string $session_id, int $user_id, string $agent_slug, array $messages, int $pushed ): bool|WP_Error {
 			global $wpdb;
 			// Checkpoint successful batches so a later append failure can resume.
 			while ( $pushed < count( $messages ) ) {
@@ -499,5 +502,3 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 		}
 	}
 }
-
-WpCodingAgents_Runtime_Sessions::register();
