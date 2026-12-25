@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.8.0] - 2026-12-25
+
+### Added
+- announce the messages a runtime session saves
+
 ## [5.7.0] - 2026-12-25
 
 ### Added
