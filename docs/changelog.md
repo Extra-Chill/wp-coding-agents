@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.7.0] - 2026-12-25
+
+### Added
+- continue Discord threads from dispatch conversation_id
+
 ## [5.6.15] - 2026-12-25
 
 ### Changed
