@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.10.10] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.570.7
+  - follow the queued target repair instead of starting a second one
+
 ## [5.10.9] - 2026-12-27
 
 ### Fixed
