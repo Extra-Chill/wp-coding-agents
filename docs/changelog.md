@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.9.3] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.569.3
+  - make diagnose report the Cook's recorded stop reason
+
 ## [5.9.2] - 2026-12-27
 
 ### Changed
