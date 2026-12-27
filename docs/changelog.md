@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.10.8] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.570.6
+  - skip vanished temp entries and report retention failure causes
+  - project the current Cook attempt in list
+  - connect local clients to the service daemon on their store
+
 ## [5.10.7] - 2026-12-27
 
 ### Changed
