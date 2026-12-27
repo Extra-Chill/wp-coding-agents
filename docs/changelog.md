@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.10.1] - 2026-12-27
+
+### Fixed
+- recognize a person signed in through WordPress.com
+
 ## [5.10.0] - 2026-12-27
 
 ### Added
