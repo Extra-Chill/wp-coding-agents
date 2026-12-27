@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.10.12] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.570.10
+  - reclaim whole scratch leases before scanning dependency trees
+  - prepare gate fixes on the candidate's recorded base
+  - support direct installs on WordPress Studio
+- Update @extrachill/roadie to 0.112.0
+  - serve OpenAI-compatible clients (/v1/models, /v1/chat/completions)
+
 ## [5.10.11] - 2026-12-27
 
 ### Changed
