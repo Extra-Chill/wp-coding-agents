@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.10.13] - 2026-12-27
+
+### Fixed
+- ask about a working remote task instead of sending the turn again
+
 ## [5.10.12] - 2026-12-27
 
 ### Changed
