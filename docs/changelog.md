@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.10.15] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.570.12
+  - recognize local step binding after materialization
+  - report kernel memory kills on interrupted attempts
+  - finish interrupted Cook baseline removals
+
 ## [5.10.14] - 2026-12-27
 
 ### Changed
