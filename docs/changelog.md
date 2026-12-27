@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.10.16] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.570.14
+  - give admitted dependency trees time to reclaim storage
+  - report when a Git command is terminated by a signal
+  - preserve managed service stop requests across heartbeats
+  - use the newest upstream root when retrying a continued PR
+
 ## [5.10.15] - 2026-12-27
 
 ### Changed
