@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.10.7] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.570.5
+  - return feedback when its attempt ends unpublished
+
 ## [5.10.6] - 2026-12-27
 
 ### Changed
