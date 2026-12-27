@@ -44,7 +44,7 @@ Request:
 | `system_prompt_append` | string[] | no | Text added to the end of the system prompt for this turn only. |
 | `model` | string | no | `provider/id`. This turn and later turns of the conversation use it. |
 | `deadline_ms` | integer | no | The turn is stopped after this long and ends with `timeout`. |
-| `env` | object of strings | no | Environment variables for the tools this turn runs. |
+| `env` | object of strings | no | Environment variables for the tools this turn runs. A caller sets `WP_AGENT_SESSION_ID` to the conversation ID so what the tools do on the site, such as [asking for approval](runtime-sessions.md#approval-requests), is tied to the conversation. |
 | `persist` | boolean | no, default `true` | `false`: the conversation is ephemeral. The implementation keeps no transcript on disk, doesn't restore or save it, and forgets it when the turn ends. |
 | `tools` | string[] | no | The only tools this turn may run, by name; `[]` allows none. The implementation refuses any other call, and doesn't run commands or expand templates in the message. Without it, the turn has all the agent's tools. |
 | `steer` | boolean | no, default `false` | `true`: deliver the message only into a running turn of the conversation. See [steer](#a-message-during-a-running-turn-steer). |

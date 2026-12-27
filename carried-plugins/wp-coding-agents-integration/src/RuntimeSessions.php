@@ -56,6 +56,9 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 				return $keys;
 			} );
 			if ( defined( 'WP_CLI' ) && WP_CLI ) {
+				add_filter( 'agents_api_current_session_id', array( self::class, 'turn_session' ) );
+				// A turn can ask for approval; a person decides, outside the turn.
+				add_filter( 'agents_pending_action_can_resolve', static fn( $allowed ) => '' === self::turn_session_id() && true === $allowed, PHP_INT_MAX );
 				$session_id = array( 'type' => 'positional', 'name' => 'session-id', 'description' => 'Agents API session ID.' );
 				WP_CLI::add_command( 'coding-agents session push', array( self::class, 'cli_push' ), array(
 					'shortdesc' => 'Store the runtime session file read from stdin.',
@@ -89,6 +92,25 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 				self::$resolving_host_store = false;
 			}
 			return $host instanceof WP_Agent_Conversation_Store ? $backend : 'table';
+		}
+
+		/** The session ID the running turn gave its tools, or '' outside a turn. */
+		private static function turn_session_id(): string {
+			$session_id = getenv( 'WP_AGENT_SESSION_ID' );
+			return is_string( $session_id ) ? $session_id : '';
+		}
+
+		/**
+		 * Name the running turn's conversation to Agents API. A conversation's first turn runs before
+		 * it is saved, so an unknown ID counts; one the current user can't save to doesn't.
+		 */
+		public static function turn_session( mixed $current ): mixed {
+			$session_id = self::turn_session_id();
+			$context    = '' === $session_id ? null : self::context( $session_id );
+			if ( ! is_array( $context ) ) { return $current; }
+			[ $store, $scope, $user_id ] = $context;
+			$session = $store->get_session( $session_id, false );
+			return null === $session || self::may_access( $store, $scope, $user_id, $session_id, $session, true ) ? $session_id : $current;
 		}
 
 		public static function cli_push( array $args, array $assoc ): void {

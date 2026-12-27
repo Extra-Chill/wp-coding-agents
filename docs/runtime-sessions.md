@@ -145,3 +145,9 @@ SQLite integration unless `WP_CLI_PHAR`, `AGENTS_API_DIR` and
 `tests/external-wordpress-runtime.sh` checks external sites: the warning when
 the plugin is missing, the removal through the mount, and a run without a mount
 that changes nothing.
+
+## Approval requests
+
+A turn's commands run with `WP_AGENT_SESSION_ID` set to the conversation's session ID. The integration plugin gives it to Agents API, so an approval request raised by a `wp` command shows up in that conversation. An ID the current user can't save to is ignored.
+
+A `wp` command inside a turn can't approve or decline a request; a person does that. This keeps an agent from answering its own request, but it isn't a sandbox: an agent with a shell on the site can change the site without asking.
