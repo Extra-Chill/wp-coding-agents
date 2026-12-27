@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.10.2] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.570.0
+  - add --moved-target to leave a moved target to PR checks
+  - remove readers for unwritten orchestration values
+  - report verified blocked Cooks as agent declines
+  - reconcile pruned Lab jobs from durable run records
+  - reclaim finished Lab workspaces from any controller on the runner that holds them
+
 ## [5.10.1] - 2026-12-27
 
 ### Fixed
