@@ -182,7 +182,7 @@ $dispatch_cases = array(
 );
 foreach ( $dispatch_cases as $name => [ $input, $check ] ) { $assert( "Dispatch: $name", $check( $dispatch( $input ) ) ); }
 
-// Unfinished A2A task messages are not replies; retry them on the same lease budget.
+// Unfinished A2A tasks without a task ID can't be asked about: send them again on the same lease budget.
 $options['wp_coding_agents_inbound_event_adapter_config']['runtime-a2a']['runtimes']['a2a-long'] = array(
 	'endpoint' => 'https://remote.example/a2a',
 	'auth' => array( 'username' => 'remote-user', 'application_password' => 'app password' ),
@@ -211,6 +211,12 @@ $a2a = WpCodingAgents_Runtime_A2a::runtime( 'a2a-long' );
 foreach ( array( 'completed task without artifacts' => 'completed', 'agent question' => 'completed', 'rejected task' => 'failed' ) as $name => $status ) {
 	$assert( "A2A $name ends the turn as $status with the status text", array( 'text' => 'status text', 'status' => $status, 'retry' => false ) === WpCodingAgents_Runtime_A2a::send( $a2a, json_decode( $wpdb->rows[ $key ]['envelope'], true ) ) );
 }
+$saved_http_filters = $filters['pre_http_request'];
+$filters['pre_http_request'] = array( static fn( mixed $preempt, array $args ): array => array( 'code' => 200, 'body' => wp_json_encode( array( 'jsonrpc' => '2.0', 'id' => json_decode( $args['body'], true )['id'], 'error' => array( 'code' => -32001, 'message' => 'Task not found' ) ) ) ) );
+$http_calls = array();
+$gone = WpCodingAgents_Runtime_A2a::send( $a2a, json_decode( $wpdb->rows[ $key ]['envelope'], true ), 'gone-task' );
+$assert( 'A2A task the agent no longer knows ends the turn as failed after one GetTask', 'failed' === $gone['status'] && false === $gone['retry'] && ! isset( $gone['task_id'] ) && array( 'GetTask' ) === array_map( static fn( array $call ): string => json_decode( $call[1]['body'], true )['method'], $http_calls ) );
+$filters['pre_http_request'] = $saved_http_filters;
 $allowed = array_filter( array( 'http://localhost:9000/a2a', 'http://127.0.0.1/a2a', 'http://[::1]:9000/a2a', 'http://remote.example/a2a', 'http://localhost.example/a2a', 'http://localhost@remote.example/a2a', 'ftp://localhost/a2a' ), static function( string $endpoint ) use ( &$options ): bool {
 	$options['wp_coding_agents_inbound_event_adapter_config']['runtime-a2a']['runtimes']['a2a-local'] = array( 'endpoint' => $endpoint, 'auth' => array( 'bearer_token' => 'local' ) );
 	return null !== WpCodingAgents_Runtime_A2a::runtime( 'a2a-local' );

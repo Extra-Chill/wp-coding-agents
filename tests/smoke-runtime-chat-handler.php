@@ -611,6 +611,55 @@ foreach ( array( 'What did the reviewer say?', 'Can you repeat it?' ) as $i => $
 }
 $assert( 'A2A endpoint sees one conversation under the site contextId', array( $context_id ) === array_keys( $remote_sessions ) && $requests[0][0]['id'] !== $requests[1][0]['id'] );
 
+// A remote agent that answers later: one SendMessage, then GetTask until the task ends, never the message twice.
+$a2a_calls = array(); $a2a_done_after = 0; $a2a_waits = array(); $a2a_send_code = 200; $a2a_seen_at_poll = array();
+add_filter( 'wp_coding_agents_runtime_a2a_poll_interval', static function( int $seconds ) use ( &$a2a_waits ): int { return array_shift( $a2a_waits ) ?? 0; } );
+$filters['pre_http_request'] = array( static function( mixed $preempt, array $args ) use ( &$a2a_calls, &$a2a_done_after, &$a2a_send_code, &$a2a_seen_at_poll, $wpdb ): array {
+	$request = json_decode( $args['body'], true );
+	$a2a_calls[] = $request;
+	$task = array( 'id' => 'remote-task-1', 'contextId' => 'remote-context', 'status' => array( 'state' => 'TASK_STATE_WORKING' ) );
+	if ( 'GetTask' === $request['method'] ) {
+		$row = end( $wpdb->rows );
+		$a2a_seen_at_poll[] = array( json_decode( $row['envelope'], true )['remote_task_id'] ?? null, $row['attempts'] );
+		if ( count( array_filter( $a2a_calls, static fn( array $call ): bool => 'GetTask' === $call['method'] ) ) >= $a2a_done_after ) {
+			$task['status'] = array( 'state' => 'TASK_STATE_COMPLETED' );
+			$task['artifacts'] = array( array( 'parts' => array( array( 'text' => 'Done later' ) ) ) );
+		}
+	} elseif ( 200 !== $a2a_send_code ) {
+		return array( 'response' => array( 'code' => $a2a_send_code ), 'body' => '{"code":"session_busy"}' );
+	}
+	$result = 'SendMessage' === $request['method'] ? array( 'task' => $task ) : $task;
+	return array( 'response' => array( 'code' => 200 ), 'body' => wp_json_encode( array( 'jsonrpc' => '2.0', 'id' => $request['id'], 'result' => $result ) ) );
+} );
+$remote_turn = static function( string $run_id ) use ( $store, $context_id ): void {
+	$claim_token = 'claim-' . $run_id;
+	$store->sessions[ $context_id ]['messages'][] = array( 'role' => 'user', 'content' => 'Take your time', 'metadata' => array( '_agents_chat_ingress_id' => $run_id ) );
+	$input = array( 'agent' => 'remote-helper', 'message' => 'Take your time', 'session_id' => $context_id, 'run_id' => $run_id, '_agents_run_claim_token' => $claim_token, '_agents_routed_turn' => true );
+	WP_Agent_Chat_Run_Control::start_run( $run_id, $context_id, array( 'agent' => 'remote-helper', '_claim_token' => $claim_token ), null, array( 'type' => 'user', 'key' => '7' ), $store );
+	apply_filters( 'wp_agent_chat_handler', null, $input )( $input );
+	WpCodingAgents_Inbound_Events::wake_runtime( 'a2a-helper', 'inbound_event' );
+};
+$methods = static function() use ( &$a2a_calls ): array { return array_column( $a2a_calls, 'method' ); };
+$a2a_done_after = 3;
+$remote_turn( 'run_remote_async' );
+$reply = end( $store->sessions[ $context_id ]['messages'] );
+$replied = array_values( array_filter( $actions, static fn( array $action ): bool => 'wp_coding_agents_runtime_http_reply' === $action[0] ) );
+$assert( 'A2A working task is polled with GetTask until it completes, and the message is sent once', array( 'SendMessage', 'GetTask', 'GetTask', 'GetTask' ) === $methods() && array( 'id' => 'remote-task-1', 'historyLength' => 0 ) === $a2a_calls[1]['params'] && 'completed' === WP_Agent_Chat_Run_Control::$runs['run_remote_async']['status'] && 'Done later' === $reply['content'] && 'remote-helper' === $reply['metadata']['agent_slug'] && 'acked' === end( $wpdb->rows )['status'] );
+$assert( 'the reply action says the turn completed', array( 'Done later', 'completed' ) === array( end( $replied )[1][0], end( $replied )[1][2] ?? null ) );
+
+// The time runs out while the task works: the task ID is kept and the next delivery asks about it.
+$a2a_calls = array(); $a2a_seen_at_poll = array(); $a2a_done_after = 1; $a2a_waits = array( 9999 );
+$remote_turn( 'run_remote_resume' );
+$reply = end( $store->sessions[ $context_id ]['messages'] );
+$assert( 'A2A task still working when the time is up is asked about again, not sent again', array( 'SendMessage', 'GetTask' ) === $methods() && array( array( 'remote-task-1', 2 ) ) === $a2a_seen_at_poll && 'completed' === WP_Agent_Chat_Run_Control::$runs['run_remote_resume']['status'] && 'Done later' === $reply['content'] && 'acked' === end( $wpdb->rows )['status'] );
+
+// A busy remote conversation (HTTP 409) is tried again later, not answered with a failure note.
+$a2a_calls = array(); $a2a_send_code = 409;
+$before = count( $store->sessions[ $context_id ]['messages'] );
+$remote_turn( 'run_remote_busy' );
+$assert( 'A2A busy remote conversation retries the turn without writing a failure note', array( 'SendMessage' ) === $methods() && 'queued' === end( $wpdb->rows )['status'] && 'running' === WP_Agent_Chat_Run_Control::$runs['run_remote_busy']['status'] && $before + 1 === count( $store->sessions[ $context_id ]['messages'] ) );
+$a2a_send_code = 200;
+
 // The run-write route (#1110).
 WP_Agent_Chat_Run_Control::$runs['run_write'] = array( 'run_id' => 'run_write', 'session_id' => $context_id, 'status' => 'running', 'metadata' => array( 'agent' => 'site-agent', '_claim_token' => 'write-claim' ) );
 $run_write = static fn( string $ability, string $claim ): mixed => WpCodingAgents_Runtime_Chat::run_write( new WP_REST_Request( array( 'ability' => $ability, 'input' => array( 'run_id' => 'run_write', 'claim_token' => $claim, 'status' => 'completed' ) ) ) );
