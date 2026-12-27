@@ -579,6 +579,42 @@ messages = json.load(sys.stdin)["session"]["messages"]
 assert [m["content"] for m in messages] == ["Out of credits", "Ask the runtime", "Runtime reply", "Ask again", "Second runtime reply"], messages'
 step 'the first save after a notice from the site keeps every message'
 
+# The runtime reads only its own file, so each turn's chat context carries what the site added.
+context() { wp --user=agent agents chat-context --session-id="$1" | python3 -c 'import json, sys; print(json.load(sys.stdin)["text"])'; }
+cat > "$TMP/add-message.php" <<'PHP'
+<?php
+$result = wp_get_ability( 'agents/append-conversation-session' )->execute( array( 'session_id' => $args[0], 'messages' => array( array( 'role' => 'user', 'type' => 'text', 'content' => $args[1], 'metadata' => array( 'pending_action_id' => $args[2] ) ) ) ) );
+if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); }
+PHP
+add_message() { wp --user=agent eval-file "$TMP/add-message.php" "$1" "$2" "$3"; }
+add_message noticed 'Approved: Edit “One”' act_1
+add_message noticed 'Declined: Edit “Two”' act_2
+context noticed > "$TMP/context-1.txt"
+# The next turn saves its messages; what the site added before it stays, in place.
+cp "$TMP/multi-agent.jsonl" "$TMP/next-turn.jsonl"
+cat >> "$TMP/next-turn.jsonl" <<'JSONL'
+{"type":"message","message":{"role":"user","content":"What was decided?"}}
+{"type":"message","message":{"role":"assistant","content":"One yes, two no"}}
+JSONL
+wp --user=agent coding-agents session push noticed --agent=runtime-agent --porcelain < "$TMP/next-turn.jsonl" > /dev/null
+add_message noticed 'Approved: Edit “Three”' act_3
+context noticed > "$TMP/context-2.txt"
+python3 - "$TMP/context-1.txt" "$TMP/context-2.txt" <<'PY'
+import sys
+first, second = (open(path, encoding="utf-8").read() for path in sys.argv[1:])
+wanted = ["Before the first message", "Out of credits", 'After your reply "Second runtime reply"', "Approved: Edit “One” (request act_1)", "Declined: Edit “Two” (request act_2)"]
+for text, parts in ((first, wanted), (second, wanted + ['After your reply "One yes, two no"', "Approved: Edit “Three” (request act_3)"])):
+    places = [text.index(part) for part in parts]
+    assert places == sorted(places), text
+    assert all(text.count(part) == 1 for part in parts if ": Edit" in part), text
+    assert "Ask again" not in text and "What was decided?" not in text, text
+PY
+# Messages saved before the marker existed are not taken for the site's.
+# shellcheck disable=SC2016
+wp eval 'global $wpdb; foreach ( array( "metadata", "envelope" ) as $column ) { $wpdb->query( "UPDATE {$wpdb->prefix}agents_api_session_messages SET {$column} = REPLACE( {$column}, \"wp_coding_agents_runtime_message\", \"old\" ) WHERE session_id = ( SELECT id FROM {$wpdb->prefix}agents_api_sessions WHERE session_id = \"noticed\" )" ); }'
+[ -z "$(context noticed | grep -F 'After your reply')" ] || { echo 'FAIL: the runtime was shown its own older messages'; exit 1; }
+step 'chat context carries each message the site added, once and in order, on every later turn'
+
 # Shrinking the projection keeps history and lets the next save append again.
 head -n 1 "$TMP/multi-agent.jsonl" > "$TMP/reset.jsonl"
 wp --user=agent coding-agents session push shared --porcelain < "$TMP/reset.jsonl" > /dev/null

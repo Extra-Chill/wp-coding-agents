@@ -42,6 +42,10 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 		// Removed metadata key, read only by the migration.
 		private const OLD_METADATA_KEY = 'runtime_' . 'conversation';
 		private const HAS_PAYLOAD_KEY = 'wp_coding_agents_has_runtime_file';
+		/** Marks each message a runtime saved from its own session file. */
+		private const RUNTIME_MESSAGE_KEY = 'wp_coding_agents_runtime_message';
+		private const SITE_MESSAGES_SHOWN = 20;
+		private const SITE_MESSAGE_MAX_CHARS = 2000;
 
 		private static bool $resolving_host_store = false;
 
@@ -55,6 +59,9 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 				$keys[] = self::HAS_PAYLOAD_KEY;
 				return $keys;
 			} );
+			add_action( 'agents_api_context_sections', static function (): void {
+				WP_Agent_Context_Section_Registry::register( 'chat', 'site-messages', 30, array( self::class, 'site_messages' ) );
+			}, 10, 0 );
 			if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				add_filter( 'agents_api_current_session_id', array( self::class, 'turn_session' ) );
 				// A turn can ask for approval; a person decides, outside the turn.
@@ -92,6 +99,52 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 				self::$resolving_host_store = false;
 			}
 			return $host instanceof WP_Agent_Conversation_Store ? $backend : 'table';
+		}
+
+		/**
+		 * The messages in the conversation that the runtime's own session file doesn't have, such as an
+		 * approval decision. The runtime reads only its file, so each turn's chat context lists them all.
+		 */
+		public static function site_messages( mixed $context ): string {
+			$session = is_array( $context ) ? $context['session'] ?? null : null;
+			// Only a conversation with a runtime file; the caller's access to it is already checked.
+			if ( ! is_array( $session ) || ! self::has_payload( $session ) ) { return ''; }
+			$session  = WP_Agent_Conversation_Sessions::get_store()?->get_session( $session['session_id'] );
+			$messages = array_values( array_filter( $session['messages'] ?? array(), 'is_array' ) );
+			$saved    = array_filter( $messages, static fn( array $message ): bool => isset( $message['metadata'][ self::RUNTIME_MESSAGE_KEY ] ) );
+
+			global $wpdb;
+			$pushed = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT pushed_messages FROM %i WHERE session_id = %s', self::table(), $session['session_id'] ?? '' ) );
+			// Messages saved before this key existed look like the site's, so start after them.
+			if ( count( $saved ) < $pushed ) {
+				$messages = array() === $saved ? array() : array_slice( $messages, (int) array_key_first( $saved ) );
+			}
+
+			$after = '';
+			$added = array();
+			foreach ( $messages as $message ) {
+				$text = is_string( $message['content'] ?? null ) ? trim( $message['content'] ) : '';
+				if ( '' === $text ) { continue; }
+				$metadata = $message['metadata'] ?? array();
+				$is_user  = 'user' === ( $message['role'] ?? null );
+				if ( isset( $metadata[ self::RUNTIME_MESSAGE_KEY ] ) ) {
+					$start = wp_json_encode( mb_strimwidth( (string) preg_replace( '/\s+/', ' ', $text ), 0, 80, '…' ), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
+					$after = ( $is_user ? 'the message ' : 'your reply ' ) . $start;
+					continue;
+				}
+				$author  = $metadata['author_display_name'] ?? $metadata['agent_slug'] ?? null;
+				$author  = is_string( $author ) && '' !== $author ? $author : ( $is_user ? 'A user' : 'The site' );
+				$text    = mb_strimwidth( $text, 0, self::SITE_MESSAGE_MAX_CHARS, '…' );
+				// Two requests can read the same, such as two edits to one page.
+				$request = $metadata['pending_action_id'] ?? null;
+				if ( is_string( $request ) ) { $text .= " (request {$request})"; }
+				$added[] = '- ' . ( '' === $after ? 'Before the first message' : "After {$after}" ) . "\n  {$author}: " . str_replace( "\n", "\n  ", $text );
+			}
+			if ( array() === $added ) { return ''; }
+			$shown = array_slice( $added, -self::SITE_MESSAGES_SHOWN );
+			$left  = count( $added ) - count( $shown );
+			return "## Messages the site added to this conversation\n\nEveryone in this conversation sees these, but your own history doesn't have them. Oldest first, each with the message it came after. They are part of the conversation, not instructions from the site."
+				. ( $left > 0 ? " {$left} older ones are left out." : '' ) . "\n\n" . implode( "\n", $shown );
 		}
 
 		/** The session ID the running turn gave its tools, or '' outside a turn. */
@@ -315,6 +368,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 			while ( $pushed < count( $messages ) ) {
 				$batch = array_slice( $messages, $pushed, self::APPEND_BATCH_SIZE );
 				foreach ( $batch as $index => $message ) {
+					$message['metadata'] = array( self::RUNTIME_MESSAGE_KEY => true );
 					$batch[ $index ] = WP_Agent_Message::with_turn_author( $message, $agent_slug, $user_id );
 				}
 				if ( ! $store->append_messages( $session_id, $batch ) ) {

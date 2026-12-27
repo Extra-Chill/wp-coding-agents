@@ -84,6 +84,20 @@ as unmigrated.
    with no local file, is new too, so it needs no `pull`.
 2. After a successful turn, `push` the session file.
 
+### Messages the site adds
+
+The site can add messages between turns, such as an approval decision or a
+notice about a scheduled job. They are not in the runtime's file. The plugin
+lists them in the turn's chat context, `wp agents chat-context
+--session-id=<id>`, which the runtime adds to its system prompt. Each message
+appears once, in order, with the message it came after. The list is there on
+every turn, so nothing needs to track what the runtime has already seen, and it
+survives a restored session. It holds the newest 20, up to 2,000 characters each.
+
+`push` marks the messages it saves with `wp_coding_agents_runtime_message`;
+every other message counts as the site's. In a conversation with messages saved
+before that marker existed, the list starts at the first marked one.
+
 The payload is the runtime's own file and stays opaque. Pi is today's runtime;
 another runtime can use the same two commands with its own file.
 
