@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.10.17] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.570.15
+  - gates wait while the runner daemon is unverified
+
 ## [5.10.16] - 2026-12-27
 
 ### Changed
