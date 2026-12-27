@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.10.9] - 2026-12-27
+
+### Fixed
+- tell the runtime what the site added to a conversation
+
 ## [5.10.8] - 2026-12-27
 
 ### Changed
