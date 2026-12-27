@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.10.5] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.570.3
+  - a base that could not be measured is not reported as red
+  - publish only artifacts built from the tagged commit
+
 ## [5.10.4] - 2026-12-27
 
 ### Changed
