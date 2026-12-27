@@ -621,4 +621,33 @@ wp eval 'echo wp_json_encode( AgentsAPI\Core\Database\Chat\WP_Agent_Conversation
   | python3 -c 'import json, sys; assert [m["content"] for m in json.load(sys.stdin)["messages"]] == [f"Batch message {i}" for i in range(101)]'
 step 'a failed second append leaves a checkpoint and the retry appends only the remainder'
 
+# A turn names its conversation in WP_AGENT_SESSION_ID; approval requests its commands raise keep it.
+cat > "$TMP/turn-session.php" <<'PHP'
+<?php
+use AgentsAPI\AI\Approvals\WP_Agent_Approval_Decision;
+use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action;
+use AgentsAPI\AI\Approvals\WP_Agent_Resolution_Actor;
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
+use function AgentsAPI\AI\Approvals\agents_get_pending_action_store;
+
+$store = agents_get_pending_action_store();
+$id    = 'act_' . wp_generate_uuid4();
+$store->store( WP_Agent_Pending_Action::from_array( array( 'action_id' => $id, 'kind' => 'test', 'summary' => 'Test', 'preview' => array(), 'apply_input' => array( 'a' => 1 ), 'created_at' => gmdate( 'c' ) ) ) );
+$action = $store->get( $id );
+$actor  = WP_Agent_Resolution_Actor::from_principal( WP_Agent_Execution_Principal::user_session( get_current_user_id(), 'test' ) );
+$may    = apply_filters( 'agents_pending_action_can_resolve', true, $action, WP_Agent_Approval_Decision::accepted(), $actor, array(), array() );
+echo wp_json_encode( array( $action->get_session_id(), $may ) );
+PHP
+turn_session() {
+  local got
+  got="$(WP_AGENT_SESSION_ID="$1" wp --user="$2" eval-file "$TMP/turn-session.php")"
+  [ "$got" = "$3" ] || { echo "FAIL: turn '$1' as $2 gave $got, expected $3"; exit 1; }
+}
+turn_session '' agent '[null,true]'
+turn_session resume-batch agent '["resume-batch",false]'
+turn_session not-saved-yet agent '["not-saved-yet",false]'
+turn_session resume-batch other '[null,false]'
+turn_session 'bad id' agent '[null,false]'
+step "a turn's approval requests keep its conversation, and the turn can't decide them"
+
 echo 'PASS: runtime sessions round-trip through the site-local runtime table'

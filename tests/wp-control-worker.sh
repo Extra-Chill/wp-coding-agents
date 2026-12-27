@@ -372,6 +372,30 @@ warm_read option get blogname
 unset WP_CONTROL_WORKER_TRANSPORT_JSON
 step 'WP_CONTROL_WORKER_TRANSPORT_JSON boots the worker; the first, cold call keeps the control transport'
 
+# Each call carries its own turn's conversation, warm, batched or through a transport that drops the
+# environment, and a call outside a turn carries none, whichever call booted the worker.
+cat > "$TMP/bin/php-no-env" <<SH
+#!/bin/bash
+exec env -u WP_AGENT_SESSION_ID "$TMP/bin/php" "\$@"
+SH
+chmod +x "$TMP/bin/php-no-env"
+session_of() { "$WP_CONTROL" "$@" < /dev/null; }
+printf '%s\n' "eval 'echo getenv( \"WP_AGENT_SESSION_ID\" );'" > "$TMP/session-batch"
+for transport in php php-no-env; do
+  export WP_CONTROL_TRANSPORT_JSON="[\"$TMP/bin/$transport\",\"$WP_CLI_PHAR\"]"
+  for worker in 0 1; do
+    for session in conv-a conv:b.2 ''; do
+      got="$(WP_CONTROL_WORKER=$worker WP_AGENT_SESSION_ID=$session session_of eval 'echo getenv( "WP_AGENT_SESSION_ID" );')"
+      [ "$got" = "$session" ] || fail "$transport, worker $worker: expected session '$session', got '$got'"
+    done
+    got="$(WP_CONTROL_WORKER=$worker WP_AGENT_SESSION_ID=conv-c "$WP_CONTROL" --batch < "$TMP/session-batch" | tail -1)"
+    [ "$got" = conv-c ] || fail "$transport, worker $worker: the batch lost its session: $got"
+  done
+done
+export WP_CONTROL_TRANSPORT_JSON="[\"$TMP/bin/php\",\"$WP_CLI_PHAR\"]"
+[ -z "$(WP_CONTROL_WORKER=0 WP_AGENT_SESSION_ID="x');exit;" session_of eval 'echo getenv( "NONE" ), "";')" ] || fail 'a malformed session ID was sent'
+step "a turn's conversation reaches each command it runs"
+
 # Roadie's site calls, with the files its bridge installs.
 mkdir "$TMP/roadie-plugins"
 cp "$SCRIPT_DIR/scripts/wp-control-transport.py" "$SCRIPT_DIR/bridges/roadie/roadie-plugins/wordpress-ability.mjs" "$TMP/roadie-plugins/"

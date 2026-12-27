@@ -398,6 +398,9 @@ failing command does not stop the batch, which then exits 1. The commands share
 one PHP process, so commands that need a fresh process or their own stdin do
 not belong in a batch.
 
+`wp-control` carries `WP_AGENT_SESSION_ID`, the conversation of the turn running
+it, to the site's `wp`, even through a transport that drops the environment.
+
 Plain `wp-control` calls are served by a warm WordPress worker when they can
 be. The first call starts a daemon owned by the agent's user (socket in
 `$XDG_RUNTIME_DIR`, else `~/.cache/wp-coding-agents/wp-control/`, one per

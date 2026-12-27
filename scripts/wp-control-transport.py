@@ -25,6 +25,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import select
 import selectors
@@ -42,6 +43,9 @@ def fail(message: str) -> None:
     print(f"wp-control: {message}", file=sys.stderr)
     raise SystemExit(2)
 
+
+# The environment variable a turn's tools get the conversation's Agents API session ID in.
+SESSION_ENV = "WP_AGENT_SESSION_ID"
 
 # Runs inside `wp eval`. The commands arrive as JSON on stdin so they never land in an argv. It reads
 # php://stdin rather than the STDIN constant, which is closed in a warm worker's child; php://stdin
@@ -111,7 +115,8 @@ echo $wp_control_batch['nonce'] . ' failed=' . $wp_control_failed . "\n";
 """
 
 # Runs inside `wp eval` as a warm worker: WordPress boots once, then each request read from stdin
-# (one JSON line: nonce, argv and, for --batch only, a base64 `stdin` payload the child reads on fd 0)
+# (one JSON line: nonce, argv, the turn's `session` if any and, for --batch only, a base64 `stdin` payload
+# the child reads on fd 0)
 # runs in a forked child that owns the real stdout and stderr, so
 # exit codes, fatals and shutdown hooks behave as in a cold `wp`. After the child, the worker writes
 # `<nonce>-err <status>` to stderr, then `<nonce> <status>` to stdout (a transport that merges stderr
@@ -195,6 +200,8 @@ while ( false !== ( $wp_control_line = fgets( STDIN ) ) ) {
 			} else {
 				$wp_control_stdin = fopen( '/dev/null', 'r' );
 			}
+			// Always set: the worker may have booted with the environment of another conversation's turn.
+			putenv( 'WP_AGENT_SESSION_ID' . ( isset( $wp_control_request['session'] ) ? '=' . $wp_control_request['session'] : '' ) );
 			$wpdb->db_connect();
 			if ( wp_using_ext_object_cache() ) {
 				wp_cache_flush_runtime();
@@ -310,6 +317,18 @@ class BatchOutput:
         out.flush()
 
 
+def turn_session() -> str:
+    """The Agents API session ID of the turn running this command, or '' outside a turn."""
+    session = os.environ.get(SESSION_ENV, "")
+    return session if re.fullmatch(r"[A-Za-z0-9._:-]{1,191}", session) else ""
+
+
+def session_args() -> list:
+    """Global arguments that carry the turn's session to a cold `wp`, whose transport may drop the environment."""
+    session = turn_session()
+    return [f"--exec=putenv('{SESSION_ENV}={session}');"] if session else []
+
+
 def write_stderr(data: bytes) -> None:
     sys.stderr.buffer.write(data)
     sys.stderr.buffer.flush()
@@ -332,7 +351,7 @@ def run_batch(command: list, worker_command: list) -> int:
     else:
         try:
             process = subprocess.Popen(
-                [*command, "eval", BATCH_PROGRAM], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=os.environ
+                [*command, *session_args(), "eval", BATCH_PROGRAM], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=os.environ
             )
         except OSError as exc:
             fail(f"could not run the control transport: {exc}")
@@ -440,6 +459,8 @@ def worker_call(command: list, argv: list, payload=None, sink=forward):
     forwarded = False
     result = {"result": "cold"}
     request = {"argv": argv}
+    if turn_session():
+        request["session"] = turn_session()
     if payload is not None:
         request["stdin"] = base64.b64encode(payload).decode("ascii")
     with client:
@@ -770,8 +791,9 @@ class Daemon:
             nonce = f"wp-control-worker-{secrets.token_hex(16)}"
             try:
                 message = {"nonce": nonce, "argv": argv}
-                if isinstance(request.get("stdin"), str):
-                    message["stdin"] = request["stdin"]
+                for field in ("stdin", "session"):
+                    if isinstance(request.get(field), str):
+                        message[field] = request[field]
                 worker.process.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
                 worker.process.stdin.flush()
             except OSError:
@@ -887,5 +909,5 @@ boot_flags = []
 while argv and argv[0].startswith("--") and argv[0][2:].split("=", 1)[0] in WARM_GLOBAL_FLAGS:
     boot_flags.append(argv.pop(0))
 call_worker([*worker_transport, *global_args, *boot_flags], argv)
-command = [*transport, *global_args, *sys.argv[1:]]
+command = [*transport, *global_args, *session_args(), *sys.argv[1:]]
 os.execvpe(command[0], command, os.environ)
