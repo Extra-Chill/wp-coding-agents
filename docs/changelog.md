@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.10.6] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.570.4
+  - queue target repairs on delivery blockers
+  - stop rescanning retained run artifacts
+
 ## [5.10.5] - 2026-12-27
 
 ### Changed
