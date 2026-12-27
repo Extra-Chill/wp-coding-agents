@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.10.0] - 2026-12-27
+
+### Added
+- tie a turn's site commands to its conversation
+
 ## [5.9.3] - 2026-12-27
 
 ### Changed
