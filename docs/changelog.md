@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.10.14] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.570.11
+  - let retries publish to their Cook’s destination after transport replacement
+  - stop retrying repairs for superseded PR heads
+  - refresh the destination index before publication reset
+
 ## [5.10.13] - 2026-12-27
 
 ### Fixed
