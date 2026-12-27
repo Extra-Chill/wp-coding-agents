@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.10.4] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.570.2
+  - reclaim dependency trees from idle finished attempts
+  - continue publication when upstream configuration fails
+
 ## [5.10.3] - 2026-12-27
 
 ### Changed
