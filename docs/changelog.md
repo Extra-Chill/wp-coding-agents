@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.9.2] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.569.2
+  - make a job store transaction cost only the jobs it changes
+  - allow persisted release notes of any component in the repository
+
 ## [5.9.1] - 2026-12-25
 
 ### Changed
