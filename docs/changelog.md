@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.10.3] - 2026-12-27
+
+### Changed
+- Update homeboy to 0.570.1
+  - wait through brief runner outages during Cook admission
+
 ## [5.10.2] - 2026-12-27
 
 ### Changed
