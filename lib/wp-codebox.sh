@@ -95,10 +95,6 @@ _wp_codebox_header_version() {
 }
 
 update_wp_codebox_plugin_subtree() {
-  if [ "$INSTALL_DATA_MACHINE" != true ]; then
-    return 0
-  fi
-
   local plugin_dir="$SITE_PATH/wp-content/plugins/wp-codebox"
 
   if [ ! -d "$plugin_dir" ]; then

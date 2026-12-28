@@ -20,11 +20,6 @@ remove_legacy_compose_agents_md_constant() {
 }
 
 upgrade_data_machine_plugins() {
-  if [ "$INSTALL_DATA_MACHINE" != true ]; then
-    log "Phase 2: Skipping Data Machine plugins (--no-data-machine)"
-    return
-  fi
-
   log "Phase 2: Updating Data Machine plugins to their locked releases..."
   local status=0
   if [ "${PLUGINS_ONLY:-false}" = true ] && [ ! -d "$SITE_PATH/wp-content/plugins/data-machine" ]; then

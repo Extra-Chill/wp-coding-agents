@@ -129,7 +129,6 @@ plugin_slug=intelligence
 mkdir -p "$SITE_PATH/wp-content/plugins/intelligence"
 printf '%s\n' intelligence > "$tmp/owned"
 UPDATED_ITEMS=()
-INSTALL_DATA_MACHINE=true
 PLUGINS_ONLY=true
 installed=1.0.0
 : > "$tmp/wp"
