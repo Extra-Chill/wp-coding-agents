@@ -366,6 +366,26 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . self::table() . ' WHERE source = %s AND created_at > %s', $source, gmdate( 'Y-m-d H:i:s', time() - $seconds ) ) );
 		}
 
+		/** The turns the site itself has to start that still wait for their runtime, oldest first. @return list<array{age:int,event:array<string,mixed>}> */
+		public static function site_started_turns( string $runtime_id ): array {
+			global $wpdb;
+			self::recover_leases();
+			$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT envelope, created_at FROM ' . self::table() . " WHERE runtime_id = %s AND status = 'queued' AND available_at <= %s AND envelope LIKE %s ORDER BY id ASC LIMIT 20", $runtime_id, current_time( 'mysql', true ), self::site_started_like() ), ARRAY_A );
+			return array_map( static fn( array $row ): array => array( 'age' => time() - strtotime( $row['created_at'] . ' UTC' ), 'event' => json_decode( $row['envelope'], true ) ), (array) $rows );
+		}
+
+		/** How many turns the site started in the last $seconds. */
+		public static function count_site_started( int $seconds ): int {
+			global $wpdb;
+			return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . self::table() . ' WHERE created_at > %s AND envelope LIKE %s', gmdate( 'Y-m-d H:i:s', time() - $seconds ), self::site_started_like() ) );
+		}
+
+		/** Quotes inside a message are escaped in the envelope, so only the attribute itself matches. */
+		private static function site_started_like(): string {
+			global $wpdb;
+			return '%' . $wpdb->esc_like( '"site_started":"1"' ) . '%';
+		}
+
 		/** Whether this event was queued for this runtime. */
 		public static function queued_for( string $source, string $external_id, string $runtime_id ): bool {
 			global $wpdb;
@@ -686,6 +706,13 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			// The sender's own ID for its message rides along to every turn the message leads to, so the sender can claim just those.
 			$request_id = self::text( $input['client_context']['request_id'] ?? null );
 			if ( null !== $request_id && strlen( $request_id ) <= 191 ) { $attributes['request_id'] = $request_id; }
+			if ( self::runs_on_request( $agent ) && null === self::text( $input['client_context']['runtime_id'] ?? null ) ) {
+				// Nobody else will ask for this turn, so the site does, by the turn's own run.
+				$refusal = apply_filters( 'wp_coding_agents_site_started_turn_refusal', null, $runtime_id );
+				if ( is_wp_error( $refusal ) ) { return $refusal; }
+				$attributes['request_id'] = $run_id;
+				$attributes['site_started'] = '1';
+			}
 			$workspace = is_array( $input['workspace'] ?? null ) ? $input['workspace'] : array();
 			foreach ( array( 'workspace_type', 'workspace_id' ) as $key ) {
 				$value = $workspace[ $key ] ?? null;
@@ -1091,10 +1118,20 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			return ( self::configured_agents() + WpCodingAgents_Runtime_Pull::agents() )[ $agent ] ?? null;
 		}
 
-		/** The runtime for one turn. An agent the site already had uses its runtime only when the sender asked for it. */
+		/**
+		 * The runtime for one turn. An agent the site already had uses its runtime when the sender asked
+		 * for it, or when the site can start that runtime itself.
+		 */
 		private static function turn_runtime( string $agent, array $input ): ?string {
 			$runtime_id = self::agent_runtime( $agent );
-			return self::runs_on_request( $agent ) && $runtime_id !== self::text( $input['client_context']['runtime_id'] ?? null ) ? null : $runtime_id;
+			$asked = self::text( $input['client_context']['runtime_id'] ?? null );
+			if ( null === $runtime_id || ! self::runs_on_request( $agent ) || $runtime_id === $asked ) { return $runtime_id; }
+			return null === $asked && self::site_starts( $runtime_id ) ? $runtime_id : null;
+		}
+
+		/** Whether the site can have this runtime answer the current user's turn that no client waits to run. */
+		private static function site_starts( string $runtime_id ): bool {
+			return (bool) apply_filters( 'wp_coding_agents_site_starts_runtime', false, $runtime_id );
 		}
 
 		private static function runs_on_request( string $agent ): bool {

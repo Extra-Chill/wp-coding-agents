@@ -29,6 +29,12 @@ final class WordPressComConversations {
 	/** The agent finishes a turn after its caller hangs up, so the site waits only for early refusals. */
 	const TIMEOUT = 30;
 
+	/** A turn runs until its reply, so the site waits only long enough to hear a refusal. */
+	const START_TIMEOUT = 10;
+
+	/** How long the site keeps asking for a turn that WordPress.com can't take yet. */
+	const START_SECONDS = 3600;
+
 	/** Messages the site may start in 24 hours. Each one starts the agent's computer and a model. */
 	const DAILY_LIMIT = 24;
 
@@ -46,10 +52,16 @@ final class WordPressComConversations {
 	public static function register(): void {
 		add_filter('wp_agent_dispatch_message_handler', array(self::class, 'maybe_claim'), 10, 2);
 		add_action('wp_coding_agents_runtime_requested', array(self::class, 'deliver'));
+		add_filter('wp_coding_agents_site_starts_runtime', array(self::class, 'starts'), 10, 2);
+		add_filter('wp_coding_agents_site_started_turn_refusal', array(self::class, 'turn_refusal'));
+		add_action('wp_coding_agents_runtime_requested', array(self::class, 'start_turns'));
 		// Also after each run of the scheduler: WP-Cron can lose a wake when two requests write its
 		// list at once, and a process that dies mid-send leaves a message that nothing else wakes for.
 		add_action('action_scheduler_run_queue', static function (): void {
 			self::deliver(self::CONNECTOR);
+			foreach (array_unique(\WpCodingAgents_Runtime_Pull::agents()) as $runtime_id) {
+				self::start_turns((string) $runtime_id);
+			}
 		}, 20, 0);
 		add_action('agents_api_context_sections', array(self::class, 'register_guidance'), 10, 0);
 	}
@@ -102,7 +114,7 @@ final class WordPressComConversations {
 		}
 		$limit = self::daily_limit();
 		if (Queue::count_since(self::CONNECTOR, DAY_IN_SECONDS) >= $limit) {
-			return new \WP_Error('wp_coding_agents_conversation_limit', sprintf('The site already started %d messages in 24 hours. Run the job less often.', $limit), array('status' => 429));
+			return self::over_limit($limit);
 		}
 		$key    = $input['metadata']['idempotency_key'] ?? null;
 		$queued = Queue::submit(
@@ -125,6 +137,91 @@ final class WordPressComConversations {
 			'recipient' => $user->user_login,
 			'metadata'  => array('event_id' => $queued['id'], 'duplicate' => !$queued['new'], 'conversation_id' => $conversation),
 		);
+	}
+
+	/**
+	 * Whether WordPress.com runs this runtime's agents and the current user can have it answer. It
+	 * registers itself on the site under its own name, after the ID of the user who set it up.
+	 */
+	public static function starts(bool $starts, string $runtime_id): bool {
+		return $starts || (1 === preg_match('/^user-\d+-' . self::CONNECTOR . '$/D', $runtime_id) && self::available() && (new Manager())->is_user_connected(get_current_user_id()));
+	}
+
+	/**
+	 * @param mixed $refusal
+	 * @return mixed
+	 */
+	public static function turn_refusal($refusal) {
+		$limit = self::daily_limit();
+		return $refusal ?? (Queue::count_site_started(DAY_IN_SECONDS) < $limit ? null : self::over_limit($limit));
+	}
+
+	private static function over_limit(int $limit): \WP_Error {
+		return new \WP_Error('wp_coding_agents_conversation_limit', sprintf('The site already started %d messages in 24 hours. Run the job less often.', $limit), array('status' => 429));
+	}
+
+	/**
+	 * Ask WordPress.com to answer the turns that wait here for it, each as the user it belongs to.
+	 *
+	 * WordPress.com claims a turn before it runs it, so asking again is safe: each wake asks for every
+	 * turn nobody has claimed yet. A turn that can't be answered ends with the reason, so whoever
+	 * waits for it, such as a scheduled job, hears.
+	 */
+	public static function start_turns(string $runtime_id): void {
+		if (1 !== preg_match('/^user-\d+-' . self::CONNECTOR . '$/D', $runtime_id) || !self::available()) {
+			return;
+		}
+		$previous = get_current_user_id();
+		foreach (Queue::site_started_turns($runtime_id) as $turn) {
+			$event = $turn['event'];
+			wp_set_current_user((int) $event['attributes']['actor_user_id']);
+			try {
+				$error = self::start_turn($event);
+				if (!is_wp_error($error)) {
+					continue;
+				}
+				if ('not_started' === $error->get_error_code() && $turn['age'] < self::START_SECONDS) {
+					Queue::schedule_runtime_wake($runtime_id, MINUTE_IN_SECONDS, 'start_again');
+					continue;
+				}
+				$claim = Queue::claim($runtime_id, null, $event['conversation_id'], MINUTE_IN_SECONDS, $event['attributes']['request_id']);
+				if (null !== $claim) {
+					\WpCodingAgents_Runtime_Chat::write_reply($claim['event'], $error->get_error_message(), 'failed');
+					Queue::acknowledge($claim['id'], $claim['lease_token']);
+				}
+				do_action('datamachine_log', 'error', 'WordPress.com did not answer a message on this site: ' . $error->get_error_message(), array('conversation_id' => $event['conversation_id'], 'run_id' => $event['attributes']['run_id']));
+			} finally {
+				wp_set_current_user($previous);
+			}
+		}
+	}
+
+	/** @return true|\WP_Error `not_started` when asking again can help. */
+	private static function start_turn(array $event) {
+		$token = self::token();
+		if (is_wp_error($token)) {
+			return $token;
+		}
+		$response = wp_remote_post(
+			'https://public-api.wordpress.com/wpcom/v2/sites/' . self::blog_id() . '/ai/agent/site-agent/waiting-turns',
+			array(
+				'timeout'     => self::START_TIMEOUT,
+				'redirection' => 0,
+				'headers'     => array('Authorization' => 'Bearer ' . $token, 'Content-Type' => 'application/json'),
+				'body'        => wp_json_encode(array('conversation_id' => $event['conversation_id'], 'request_id' => $event['attributes']['request_id'])),
+			)
+		);
+		if (is_wp_error($response)) {
+			$reason = $response->get_error_message();
+			// The usual case: WordPress.com has the request and goes on without us.
+			return str_contains($reason, 'Operation timed out') ? true : new \WP_Error('not_started', $reason);
+		}
+		$status = (int) wp_remote_retrieve_response_code($response);
+		if ($status < 400) {
+			return true;
+		}
+		$reason = json_decode((string) wp_remote_retrieve_body($response), true)['message'] ?? 'HTTP ' . $status;
+		return new \WP_Error($status >= 500 || 429 === $status ? 'not_started' : 'failed', (string) $reason);
 	}
 
 	/** Send this connector's queued messages. */
