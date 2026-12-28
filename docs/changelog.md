@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.10.25] - 2026-12-28
+
+### Changed
+- Update homeboy to 0.572.2
+  - report Lab gate progress before runner submission
+  - keep reporting progress after daemon restart
+
 ## [5.10.24] - 2026-12-28
 
 ### Changed
