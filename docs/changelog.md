@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.11.1] - 2026-12-28
+
+### Added
+- provision WordPress site agents with WP-CLI
+
+### Changed
+- Update homeboy to 0.574.5
+  - keep gate phase names stable across Cook bases
+  - skip Git base lint when the candidate is clean
+
 ## [5.11.0] - 2026-12-28
 
 ### Added
