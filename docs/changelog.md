@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.10.22] - 2026-12-28
+
+### Changed
+- Update homeboy to 0.571.3
+  - treat extension update as maintenance of this host
+  - defer a category whose lock another cleanup holds
+  - refresh extensions with the newly installed controller
+  - keep multiline feedback from blocking verified publication
+  - resume every category where the last automatic pass stopped
+
 ## [5.10.21] - 2026-12-28
 
 ### Changed
