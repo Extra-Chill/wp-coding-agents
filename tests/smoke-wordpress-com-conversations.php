@@ -22,11 +22,16 @@ namespace {
 		public static array $queued = array(); public static array $outcome = array(); public static int $recent = 0;
 		public static function count_since( string $source, int $seconds ): int { return self::$recent; }
 		public static function submit( array $event ): array { self::$queued[] = array( 'id' => 1, 'lease_token' => 'lease', 'attempts' => 1, 'event' => $event ); return array( 'id' => 1, 'new' => true ); }
-		public static function claim( string $runtime ): ?array { return array_shift( self::$queued ); }
+		public static array $waiting = array(); public static int $started = 0;
+		public static function claim( string $runtime, ...$only ): ?array { return array_shift( self::$queued ); }
+		public static function site_started_turns( string $runtime ): array { return self::$waiting; }
+		public static function count_site_started( int $seconds ): int { return self::$started; }
 		public static function retry( int $id, string $lease, int $delay ): bool { self::$outcome[] = "retry in $delay"; return true; }
 		public static function acknowledge( int $id, string $lease ): bool { self::$outcome[] = 'acknowledged'; return true; }
 		public static function schedule_runtime_wake( string $runtime, int $delay, string $reason ): bool { self::$outcome[] = "wake in $delay"; return true; }
 	}
+	class WpCodingAgents_Runtime_Pull { public static function agents(): array { return array(); } }
+	class WpCodingAgents_Runtime_Chat { public static array $replies = array(); public static function write_reply( array $event, string $text, string $status ): bool { self::$replies[] = array( $text, $status, get_current_user_id() ); return true; } }
 	$options = array( 'wp_coding_agents_runtime_sessions_schema' => 3 ); $abilities = array();
 	$user = 7; $logged = array(); $sent = array(); $answer = null;
 	function is_wp_error( mixed $value ): bool { return $value instanceof WP_Error; }
@@ -141,5 +146,29 @@ namespace {
 	$run( $done );
 	$assert( 'another failure is said too', str_contains( $notices( $run( $refused( 'agent_runtime_turn_failed', 'It broke.' ) ) )[0]['messages'][0]['content'], 'It broke.' ) );
 	$assert( 'a lost connection says nothing, because the agent may still answer', array() === $run( array( 'code' => 504, 'body' => '' ) ) );
+
+	// Turns the site has WordPress.com answer: each answer it gives, how long the turn has waited, and what happens to it.
+	$runtime = 'user-7-wordpress-com';
+	$turn    = array( 'conversation_id' => 'room-1', 'attributes' => array( 'actor_user_id' => '7', 'run_id' => 'run-1', 'request_id' => 'run-1' ) );
+	$assert( 'starts only the runtime WordPress.com registered', Conversations::starts( false, $runtime ) && !Conversations::starts( false, 'user-7-laptop' ) );
+	foreach ( array(
+		'a turn WordPress.com took is left to it'     => array( array( 'code' => 200, 'body' => '{"answered":1}' ), 0, array(), array() ),
+		'a long turn goes on after the site hangs up' => array( new WP_Error( 'http', 'cURL error 28: Operation timed out after 10000 milliseconds' ), 0, array(), array() ),
+		'a turn it can not take yet is asked for again' => array( array( 'code' => 503, 'body' => '' ), 0, array( 'wake in 60' ), array() ),
+		'a turn it never took ends with the reason'   => array( array( 'code' => 503, 'body' => '{"message":"Down."}' ), Conversations::START_SECONDS, array( 'acknowledged' ), array( array( 'Down.', 'failed', 7 ) ) ),
+		'a refused turn ends with the reason'         => array( array( 'code' => 403, 'body' => '{"message":"Not allowed."}' ), 0, array( 'acknowledged' ), array( array( 'Not allowed.', 'failed', 7 ) ) ),
+	) as $name => list( $answer, $age, $outcome, $replies ) ) {
+		Queue::$outcome = WpCodingAgents_Runtime_Chat::$replies = array();
+		Queue::$waiting = array( array( 'age' => $age, 'event' => $turn ) );
+		Queue::$queued  = array( array( 'id' => 1, 'lease_token' => 'lease', 'event' => $turn ) );
+		wp_set_current_user( 0 );
+		Conversations::start_turns( $runtime );
+		$assert( $name, $outcome === Queue::$outcome && $replies === WpCodingAgents_Runtime_Chat::$replies && 0 === $user && 7 === $token_user );
+		wp_set_current_user( 7 );
+	}
+	$request = end( $sent );
+	$assert( 'asks for the turn by conversation and request', str_ends_with( $request[0], '/sites/42/ai/agent/site-agent/waiting-turns' ) && array( 'conversation_id' => 'room-1', 'request_id' => 'run-1' ) === json_decode( $request[1]['body'], true ) );
+	Queue::$started = Conversations::DAILY_LIMIT;
+	$assert( 'refuses a turn past the daily limit', 'wp_coding_agents_conversation_limit' === Conversations::turn_refusal( null )->get_error_code() );
 	exit( $failures ? 1 : 0 );
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.11.0] - 2026-12-28
+
+### Added
+- let the site start turns that WordPress.com runs
+
 ## [5.10.32] - 2026-12-28
 
 ### Fixed

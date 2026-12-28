@@ -553,6 +553,15 @@ foreach ( array( 'plain-one', 'plain-two' ) as $slug ) {
 $chat_event = static fn( string $source ): mixed => WpCodingAgents_Inbound_Events::normalize( array( 'source' => $source, 'external_id' => 'long-1', 'type' => 'chat_message', 'conversation_id' => 'ctx-room', 'runtime_id' => 'user-7-host', 'message' => str_repeat( 'a', 60000 ) ) );
 $assert( 'a chat turn carries a long message whole, and a webhook event that size is refused', 60000 === strlen( $chat_event( 'agents-chat' )['message'] ?? '' ) && is_wp_error( $chat_event( 'slack' ) ) );
 $assert( 'a turn that does not ask for the runtime, or asks for another one, is untouched', null === $room_turn( 'plain-one', 'run_room_local' ) && null === $room_turn( 'plain-one', 'run_room_local', array( 'client_context' => array( 'runtime_id' => 'user-8-host' ) ) ) );
+// A site that can start the runtime itself sends it the turns no client waits to run, such as a scheduled job's.
+$can_start = true;
+add_filter( 'wp_coding_agents_site_starts_runtime', static function( bool $starts, string $runtime_id ) use ( &$can_start ): bool { return $can_start && 'user-7-host' === $runtime_id; }, 10, 2 );
+$started = $room_turn( 'plain-one', 'run_room_job' );
+$elsewhere = $room_turn( 'plain-one', 'run_room_job_2', array( 'client_context' => array( 'runtime_id' => 'user-8-host' ) ) );
+$can_start = false;
+$claimed = $claim_room( 'ctx-room', 'run_room_job' );
+$ability( 'ack-runtime-turn', array( 'claim_id' => $claimed['claim']['id'] ?? 0, 'lease_token' => $claimed['claim']['lease_token'] ?? '' ) );
+$assert( 'a site that can start the runtime sends it a turn nobody asked it for, claimed by the run it belongs to', 'pending' === ( $started['status'] ?? null ) && '1' === ( $claimed['claim']['event']['attributes']['site_started'] ?? null ) && null === $elsewhere );
 $control = static fn( string $run_id ): array => array( 'run_id' => $run_id, 'session_id' => 'ctx-room' );
 foreach ( array( 'cancel' => 'wp_agent_chat_run_cancel_handler', 'queue' => 'wp_agent_chat_message_queue_handler' ) as $label => $hook ) {
 	$assert( "$label reaches the runtime only for a run it was given", is_callable( apply_filters( $hook, null, $control( 'run_room_plain-one' ) ) ) && null === apply_filters( $hook, null, $control( 'run_room_local' ) ) );
