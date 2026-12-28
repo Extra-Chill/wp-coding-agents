@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.11.3] - 2026-12-28
+
+### Changed
+- Update homeboy to 0.574.6
+  - publish Homebrew formulas without downgrading the tap
+  - share Composer downloads across isolated gates
+  - resolve prefixed GitHub releases and honor Git commit markers
+  - surface review lint passes in runs hotspots
+
 ## [5.11.2] - 2026-12-28
 
 ### Changed
