@@ -13,7 +13,8 @@
 # Data Machine is the substrate wp-coding-agents composes on top of — memory
 # files (SOUL/MEMORY/USER/RULES/SITE), auto-composed AGENTS.md,
 # MCP surface. Workspace policy and repository authority belong to
-# wp-coding-agents. Installed by default.
+# wp-coding-agents. It is not optional. Uninstall the plugin
+# later if you don't want it.
 #
 
 set -e
@@ -60,7 +61,6 @@ LOCAL_MODE=false
 SKIP_DEPS=false
 SKIP_SSL=false
 INSTALL_CHAT=true
-INSTALL_DATA_MACHINE=true
 CHAT_BRIDGE=""
 SHOW_HELP=false
 DRY_RUN=false
@@ -153,10 +153,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-deps)
       SKIP_DEPS=true
-      shift
-      ;;
-    --no-data-machine)
-      INSTALL_DATA_MACHINE=false
       shift
       ;;
     --no-chat)
@@ -498,7 +494,6 @@ OPTIONS:
                      machine can deliver Homeboy notifications. IPv6 as
                      [addr]:port. Kept from the existing unit or plist on
                      re-render; unset renders no listener.
-  --no-data-machine  Skip Data Machine, Intelligence and agent provisioning
   --no-chat          Skip the chat bridge
   --chat <bridge>    Chat bridge to install. The only bridge is roadie (Discord),
                      installed by default for the pi runtime
@@ -718,13 +713,11 @@ if [ "$RUNTIME_ONLY" != true ]; then
     install_wordpress
     setup_multisite
     create_service_user
-    if [ "$INSTALL_DATA_MACHINE" = true ]; then
-      # The CLI command lives in the carried plugin and must be available before
-      # the rest of setup configures the site's agent runtime.
-      sync_carried_plugins
-      CARRIED_PLUGINS_SYNCED=true
-      setup_site_agent
-    fi
+    # The CLI command lives in the carried plugin and must be available before
+    # the rest of setup configures the site's agent runtime.
+    sync_carried_plugins
+    CARRIED_PLUGINS_SYNCED=true
+    setup_site_agent
     install_extra_plugins
     setup_nginx
     setup_ssl

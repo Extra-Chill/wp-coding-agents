@@ -188,7 +188,6 @@ final class SetupCommand {
 			'agent_slug' => $slug,
 			'agent_name' => $options['name'] ?? ( '' === $title ? 'Site Agent' : "$title Agent" ),
 			'owner_id'   => $owner,
-			'site_scope' => is_multisite() ? get_current_blog_id() : null,
 		) );
 		if ( is_wp_error( $result ) || empty( $result['success'] ) ) {
 			WP_CLI::error( is_wp_error( $result ) ? $result->get_error_message() : 'Data Machine could not create the agent.' );

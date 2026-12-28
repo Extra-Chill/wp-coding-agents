@@ -79,7 +79,7 @@ PluginUpdates::register();
 if (defined('WP_CLI') && WP_CLI) {
 	require_once __DIR__ . '/src/SetupCommand.php';
 	\WP_CLI::add_command('coding-agents setup', array(SetupCommand::class, 'setup'));
-	\WP_CLI::add_command('coding-agents setup-resume', array(SetupCommand::class, 'resume'), array('is_hidden' => true));
+	\WP_CLI::add_command('coding-agents setup-resume', array(SetupCommand::class, 'resume'));
 }
 
 add_action('plugins_loaded', array(SiteAgentSetup::class, 'register_memory'), 30);

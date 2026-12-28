@@ -107,8 +107,8 @@ jq -e --argjson owner "$second_id" 'length == 2 and any(.[]; .agent_slug == "oth
 step 'explicit slug, name and owner survive the restart after reactivation'
 
 # Change headers only: keep the actual plugin bootstrap and agent store in use.
-sed -i "s/^\( \* Version: *\).*/\10.0.1/" "$PLUGINS/data-machine/data-machine.php"
-sed -i "s/^\( \* Version: *\).*/\1999.0.0/" "$PLUGINS/intelligence/intelligence.php"
+sed -i.bak "s/^\( \* Version: *\).*/\10.0.1/" "$PLUGINS/data-machine/data-machine.php"
+sed -i.bak "s/^\( \* Version: *\).*/\1999.0.0/" "$PLUGINS/intelligence/intelligence.php"
 printf '%s\n' '<?php add_filter( "wp_coding_agents_manage_plugin_updates", "__return_false" );' > "$SITE/wp-content/mu-plugins/opt-out.php"
 setup
 [ "$(version_of data-machine)" = "$DM_VERSION" ] || fail 'below-lock release was not updated'
@@ -117,7 +117,7 @@ setup
 step 'setup updates below the lock even with background updates off, and does not downgrade'
 
 # A git worktree has a .git file rather than a directory.
-sed -i "s/^\( \* Version: *\).*/\10.0.1/" "$PLUGINS/data-machine/data-machine.php"
+sed -i.bak "s/^\( \* Version: *\).*/\10.0.1/" "$PLUGINS/data-machine/data-machine.php"
 printf '%s\n' 'gitdir: /elsewhere' > "$PLUGINS/data-machine/.git"
 expect_error 'The data-machine git checkout is below the locked version and was left untouched.'
 [ "$(version_of data-machine)" = 0.0.1 ] || fail 'git checkout was overwritten'
