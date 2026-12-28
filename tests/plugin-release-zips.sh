@@ -14,9 +14,9 @@ WP_ROOT_FLAG=''
 UPDATED_ITEMS=()
 PLUGIN_UPDATE_MUTATED=false
 mkdir -p "$tmp/bin"
-export RELEASE_FIXTURES="$ROOT/tests/fixtures/plugin-updates" API_CALLS="$tmp/api"
+export API_CALLS="$tmp/api"
 # Stub the real API executable; exercise the actual bounded phase runner.
-printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$API_CALLS"' 'case "$*" in' '*/releases/tags/*) /bin/cat "$TAG_FIXTURES/${2##*/}.json" ;;' '*Automattic/intelligence*page=1) /bin/cat "$RELEASE_FIXTURES/intelligence-releases.json" ;;' '*Automattic/intelligence*) echo "[]" ;;' '*page=1) /bin/cat "$RELEASE_FIXTURES/releases.json" ;;' '*page=2) if [ "${LEGACY_ONLY:-false}" = true ]; then echo "[]"; else /bin/cat "$RELEASE_FIXTURES/releases-page-2.json"; fi ;;' '*) echo "[]" ;;' 'esac' > "$tmp/bin/gh"
+printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$API_CALLS"' '/bin/cat "$TAG_FIXTURES/${2##*/}.json"' > "$tmp/bin/gh"
 chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH"
 # Upgrades install the locked release: version files plus the release asset
@@ -50,12 +50,8 @@ wp_cmd() {
 update() { update_plugin_from_release_zip data-machine; }
 assert_contains() { grep -Fq -- "$2" "$1" || { echo "Missing: $2" >&2; exit 1; }; }
 
-install_plugin_from_release_zip data-machine Extra-Chill/data-machine data-machine.zip data-machine
-assert_contains "$tmp/wp" 'plugin install https://example.test/data-machine.zip --force'
-assert_contains "$tmp/wp" 'plugin activate data-machine'
-assert_contains "$tmp/api" 'page=3'
-assert_contains "$tmp/owned" 'data-machine'
-echo 'PASS fresh install, sibling filtering and pagination, ownership recorded'
+mkdir -p "$SITE_PATH/wp-content/plugins/data-machine"
+printf '%s\n' data-machine > "$tmp/owned"
 
 : > "$tmp/wp"
 installed=0.200.1
@@ -117,8 +113,7 @@ update
 ! grep -q 'plugin install' "$tmp/wp"
 echo 'PASS dry run and no downgrade'
 
-# A directory placed by something else (deploy pipeline, wp-admin) is never
-# touched: not on upgrade, not on setup.
+# Upgrades must not take ownership of an externally managed plugin.
 rm -f "$tmp/owned"
 installed=0.100.0
 : > "$tmp/wp"
@@ -127,71 +122,20 @@ update > "$tmp/foreign"
 ! grep -q 'plugin install' "$tmp/wp"
 [ "$PLUGIN_UPDATE_MUTATED" = false ]
 assert_contains "$tmp/foreign" 'managed outside wp-coding-agents'
-: > "$tmp/wp"
-install_plugin_from_release_zip data-machine Extra-Chill/data-machine data-machine.zip data-machine > "$tmp/foreign"
-! grep -q 'plugin install' "$tmp/wp"
-assert_contains "$tmp/foreign" 'managed outside wp-coding-agents'
 echo 'PASS foreign-managed install left alone'
 
-# Intelligence installs and updates from the public Automattic/intelligence
-# release zip by default, right after Data Machine.
-grep -A1 '^    install_data_machine$' "$ROOT/setup.sh" | grep -q '^    install_intelligence$'
+# Intelligence uses its own release lock on upgrade.
 plugin_slug=intelligence
-rm -f "$tmp/owned"
-: > "$tmp/wp"; : > "$tmp/api"
-MULTISITE=false
-install_intelligence > /dev/null
-assert_contains "$tmp/api" 'repos/Automattic/intelligence/releases'
-assert_contains "$tmp/wp" 'plugin install https://example.test/intelligence.zip --force'
-assert_contains "$tmp/wp" 'plugin activate intelligence'
-assert_contains "$tmp/owned" 'intelligence'
-echo 'PASS Intelligence fresh install from Automattic/intelligence'
-
-: > "$tmp/wp"
-installed=1.0.1
-install_intelligence > /dev/null
-assert_contains "$tmp/wp" 'plugin install https://example.test/intelligence.zip --force'
+mkdir -p "$SITE_PATH/wp-content/plugins/intelligence"
+printf '%s\n' intelligence > "$tmp/owned"
 UPDATED_ITEMS=()
-PLUGIN_UPDATE_MUTATED=false
 INSTALL_DATA_MACHINE=true
 PLUGINS_ONLY=true
-: > "$tmp/wp"
-plugin_update_execute() { shift; "$@"; }
-upgrade_data_machine_plugins > "$tmp/intelligence-upgrade"
-! grep -q 'plugin install' "$tmp/wp"
-assert_contains "$tmp/intelligence-upgrade" 'Plugin intelligence already current (1.0.1); locked release is 1.0.1'
-echo 'PASS Intelligence setup re-run and upgrade idempotent'
-
 installed=1.0.0
 : > "$tmp/wp"
+plugin_update_execute() { shift; "$@"; }
 upgrade_data_machine_plugins > /dev/null
 assert_contains "$tmp/wp" '/intelligence.zip --force'
 [ "${UPDATED_ITEMS[0]}" = 'intelligence v1.0.1' ]
 [ "$PLUGIN_UPDATE_MUTATED" = true ]
 echo 'PASS Intelligence upgrade to the locked release'
-unset -f plugin_update_execute
-PLUGINS_ONLY=false
-plugin_slug=data-machine
-
-export LEGACY_ONLY=true
-resolved=$(plugin_release_zip_resolve Extra-Chill/data-machine data-machine.zip data-machine)
-[[ "$resolved" = *https://example.test/legacy.zip ]]
-echo 'PASS legacy-only repository'
-
-# Force the curl fallback without depending on whether gh is host-installed.
-command() {
-  if [ "$*" = '-v gh' ]; then return 1; fi
-  builtin command "$@"
-}
-curl() {
-  printf '%s\n' "$*" >> "$tmp/curl"
-  case "${*: -1}" in
-    *page=1) /bin/cat "$RELEASE_FIXTURES/releases.json" ;;
-    *) echo '[]' ;;
-  esac
-}
-export GH_TOKEN=fixture-token
-resolved=$(plugin_release_zip_resolve Extra-Chill/data-machine data-machine.zip data-machine)
-[[ "$resolved" = *https://example.test/legacy.zip ]]
-assert_contains "$tmp/curl" 'Authorization: Bearer fixture-token'
-echo 'PASS authenticated curl fallback'

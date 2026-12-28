@@ -156,7 +156,7 @@ When an optional orchestrator is available, its own presence-gated AGENTS sectio
 | --- | --- | --- |
 | WordPress | Site runtime, plugin host, WP-CLI surface | Existing local install or installed on VPS |
 | Data Machine | Agent identity, memory, composed guidance, abilities, flows, jobs | Always installed |
-| Intelligence | Agent-maintained wiki and federated search across knowledge sources; adds its search, read, sources, and wiki section to `AGENTS.md` | Installed by default after Data Machine from the latest [Automattic/intelligence](https://github.com/Automattic/intelligence) `intelligence.zip` release; updated by upgrades |
+| Intelligence | Agent-maintained wiki and federated search across knowledge sources; adds its search, read, sources, and wiki section to `AGENTS.md` | Installed by default from the [managed plugin release lock](docs/wordpress-integration-package.md#managed-plugin-updates); updated by upgrades |
 | wp-coding-agents | Source policy, declared repository authority, runtime permissions, setup, and upgrade | Always installed |
 | Roadie | Discord bridge running Pi agent sessions | Optional chat bridge (the only one) |
 | Homeboy | Optional repo-aware task/lab orchestration, native Rust worktree lifecycle, and Cook | Enabled with `--with-homeboy` when available |

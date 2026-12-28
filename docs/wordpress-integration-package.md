@@ -16,6 +16,20 @@ The process rules live in one file, `src/HostProcessProbe.php`. Setup and upgrad
 
 `WpCodingAgents\Integration\HostCapabilities` remains private to the provider package and adapts its probes onto Intelligence-owned `intelligence_host_has_shell` and `intelligence_host_has_writable_content_directory` filters. Intelligence and Data Machine do not reference this package or namespace. No DMC workspace, GitHub, ability, flow, task, or lifecycle implementation is included.
 
+## Provision a site's agent with WP-CLI
+
+Install and activate the packaged `wp-coding-agents-integration.zip`, then run:
+
+```sh
+wp coding-agents setup [--agent=<slug>] [--name=<name>] [--owner=<user>]
+```
+
+Setup installs missing copies of Data Machine and Intelligence from the release lock, verifies their zips by SHA-256, updates older releases, and activates both plugins for the selected site. It never downgrades a plugin or replaces a git checkout. A checkout below the lock must be updated separately. The explicit command still installs from the lock when background plugin updates are disabled.
+
+If the site has no agent, setup creates `site-agent`, named `<site name> Agent` in plain text (or `Site Agent` if the name is blank), owned by the administrator with the lowest user ID. `--owner` accepts a user ID, login, or email. An explicit `--agent` ensures that slug exists even if the site already has other agents. Existing agents are not changed.
+
+Run it again at any time, including after an update. It reports what it did and exits 0 on success or 1 with the reason it could not finish. On multisite, pass `--url` for the site you want to provision. The WP-CLI process must be able to write the plugin files and launch a fresh WP-CLI process so newly installed or activated plugins can load.
+
 ## Managed plugin updates
 
 The package keeps Data Machine and Intelligence on the release lock in `carried-plugins/wp-coding-agents-integration/locks/`. `homeboy.json`'s `dependency_stack` keeps `data-machine-version` and `intelligence-version` current through `deps-refresh.yml`. When the plugin is packaged (`scripts/package-integration-plugin.sh`, attached to each release as `wp-coding-agents-integration.zip`) or synced into a site, `locks/plugins.json` is written. It maps each plugin's `Update URI` to the locked version, the release zip URL and the zip's SHA-256, taken from the GitHub release asset `digest`.

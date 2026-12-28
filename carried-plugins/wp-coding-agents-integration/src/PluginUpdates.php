@@ -78,6 +78,12 @@ final class PluginUpdates {
 		if ($package !== $release['package']) {
 			return new \WP_Error('wp_coding_agents_unlocked_package', sprintf('Refusing %s for %s: only the locked release %s may be installed.', $package, $plugin, $release['package']));
 		}
+		return self::download_locked($release);
+	}
+
+	/** @return string|\WP_Error */
+	public static function download_locked(array $release) {
+		$package = $release['package'];
 		$file = download_url($package);
 		if (is_wp_error($file)) {
 			return $file;
@@ -96,7 +102,7 @@ final class PluginUpdates {
 	/**
 	 * @return array<string, array{version: string, package: string, sha256: string}>
 	 */
-	private static function lock(): array {
+	public static function lock(): array {
 		$file = dirname(__DIR__) . '/locks/plugins.json';
 		$lock = is_readable($file) ? json_decode((string) file_get_contents($file), true) : null;
 		return array_filter(

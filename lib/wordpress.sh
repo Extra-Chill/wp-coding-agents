@@ -154,8 +154,6 @@ install_plugin_dependencies() {
   fi
 }
 
-# Resolve component and legacy releases across every API page. Do not use
-# /latest: sibling components in a monorepo share the release list.
 github_api_get() {
   local token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
   if command -v gh >/dev/null 2>&1; then
@@ -166,29 +164,6 @@ github_api_get() {
   [ -z "$token" ] || headers+=(-H "Authorization: Bearer $token")
   curl --fail --silent --show-error --connect-timeout 10 --max-time 60 \
     "${headers[@]}" "https://api.github.com/$1"
-}
-
-plugin_release_zip_resolve() {
-  local repo="$1" asset="$2" prefix="$3" page=1 response releases='[]'
-  while :; do
-    response=$(github_api_get "repos/$repo/releases?per_page=100&page=$page") || return $?
-    jq -e 'type == "array"' >/dev/null <<<"$response" || return 1
-    [ "$(jq length <<<"$response")" -ne 0 ] || break
-    releases=$(jq -cn --argjson old "$releases" --argjson new "$response" '$old + $new') || return 1
-    page=$((page + 1))
-  done
-  # Numeric tuple ordering avoids publication-date and lexicographic ordering.
-  jq -er --arg prefix "$prefix" --arg asset "$asset" '
-    [.[] | select(.draft == false and .prerelease == false)
-      | .tag_name as $tag
-      | (if ($tag | startswith($prefix + "-v")) then $tag[($prefix | length) + 2:]
-         elif ($tag | startswith("v")) then $tag[1:] else "" end) as $version
-      | select($version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
-      | {tag: $tag, version: $version, key: ($version | split(".") | map(tonumber)),
-         url: ([.assets[] | select(.name == $asset) | .browser_download_url][0])}]
-    | sort_by(.key) | last
-    | select(.url != null and .url != "")
-    | [.version, .tag, .url] | @tsv' <<<"$releases"
 }
 
 # Managed plugins pinned by version files under the integration plugin's
@@ -290,29 +265,6 @@ plugin_release_zip_record() {
   plugin_release_zip_owned "$slug" && return 0
   owned=$(DRY_RUN=false wp_cmd option get "$PLUGIN_RELEASE_ZIP_OPTION" 2>/dev/null) || owned=''
   wp_cmd option update "$PLUGIN_RELEASE_ZIP_OPTION" "$(printf '%s %s' "$owned" "$slug" | xargs)" >/dev/null
-}
-
-install_plugin_from_release_zip() {
-  local slug="$1" repo="$2" asset="$3" prefix="$4" resolved tree
-  local plugin_dir="$SITE_PATH/wp-content/plugins/$slug"
-  if [ -e "$plugin_dir/.git" ]; then
-    tree=$(git -C "$plugin_dir" status --porcelain) || return $?
-    if [ -n "$tree" ]; then
-      warn "Plugin $slug has local changes — skipping release zip install"
-      return 0
-    fi
-  elif [ -d "$plugin_dir" ] && ! plugin_release_zip_owned "$slug"; then
-    log "Plugin $slug already installed and managed outside wp-coding-agents — leaving it alone"
-    activate_plugin "$slug"
-    return 0
-  fi
-  resolved=$(plugin_release_zip_resolve "$repo" "$asset" "$prefix") || return $?
-  local version tag url
-  IFS=$'\t' read -r version tag url <<<"$resolved"
-  wp_cmd plugin install "$url" --force || return $?
-  plugin_release_zip_record "$slug" || warn "Could not record $slug as a wp-coding-agents release-zip install"
-  activate_plugin "$slug"
-  fix_ownership "$plugin_dir"
 }
 
 # Upgrade a release-zip plugin to its locked release, verifying the zip's sha256.
