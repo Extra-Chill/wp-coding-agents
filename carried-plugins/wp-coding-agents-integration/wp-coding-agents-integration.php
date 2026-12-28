@@ -76,6 +76,12 @@ add_filter('intelligence_host_has_writable_content_directory', __NAMESPACE__ . '
 
 PluginUpdates::register();
 
+if (defined('WP_CLI') && WP_CLI) {
+	require_once __DIR__ . '/src/SetupCommand.php';
+	\WP_CLI::add_command('coding-agents setup', array(SetupCommand::class, 'setup'));
+	\WP_CLI::add_command('coding-agents setup-resume', array(SetupCommand::class, 'resume'));
+}
+
 add_action('plugins_loaded', array(SiteAgentSetup::class, 'register_memory'), 30);
 add_action('wp_abilities_api_init', array(SiteAgentSetup::class, 'register_ability'));
 Onboarding::register();

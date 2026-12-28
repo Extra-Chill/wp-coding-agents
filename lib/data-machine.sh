@@ -1,33 +1,4 @@
 #!/bin/bash
-# Data Machine: plugin installation, agent creation, SOUL/MEMORY scaffold
-
-install_data_machine() {
-  log "Phase 4: Installing Data Machine..."
-  install_plugin_from_release_zip data-machine Extra-Chill/data-machine data-machine.zip data-machine || return $?
-
-  if [ "$MULTISITE" = true ]; then
-    log "Data Machine activated on main site. Activate on subsites with:"
-    log "  $(wp_cli_transport_display) plugin activate data-machine --url=subsite.$SITE_DOMAIN $WP_ROOT_FLAG"
-  fi
-
-  remove_legacy_compose_agents_md_constant
-}
-
-# Intelligence builds on Data Machine (wiki, federated search, sources), so it
-# installs right after it from the latest public Automattic/intelligence release.
-# Its AGENTS.md section is then composed by Data Machine on every runtime.
-INTELLIGENCE_RELEASE_ARGS=(intelligence Automattic/intelligence intelligence.zip intelligence)
-
-install_intelligence() {
-  log "Phase 4: Installing Intelligence..."
-  install_plugin_from_release_zip "${INTELLIGENCE_RELEASE_ARGS[@]}" || return $?
-
-  if [ "$MULTISITE" = true ]; then
-    log "Intelligence activated on main site. Activate on subsites with:"
-    log "  $(wp_cli_transport_display) plugin activate intelligence --url=subsite.$SITE_DOMAIN $WP_ROOT_FLAG"
-  fi
-}
-
 # Data Machine now enables composition through memory-file registration.
 # Clean up the gate written by earlier setup runs, without touching Studio or
 # externally managed WordPress configuration.
@@ -49,11 +20,6 @@ remove_legacy_compose_agents_md_constant() {
 }
 
 upgrade_data_machine_plugins() {
-  if [ "$INSTALL_DATA_MACHINE" != true ]; then
-    log "Phase 2: Skipping Data Machine plugins (--no-data-machine)"
-    return
-  fi
-
   log "Phase 2: Updating Data Machine plugins to their locked releases..."
   local status=0
   if [ "${PLUGINS_ONLY:-false}" = true ] && [ ! -d "$SITE_PATH/wp-content/plugins/data-machine" ]; then
@@ -76,35 +42,27 @@ derive_agent_slug() {
   echo "$1" | sed 's/\..*//' | tr '[:upper:]' '[:lower:]' | tr '_' '-'
 }
 
-create_dm_agent() {
-  log "Phase 4.5: Creating Data Machine agent..."
-
-  # Derive agent slug from domain
+setup_site_agent() {
   if [ -z "${AGENT_SLUG:-}" ]; then
     AGENT_SLUG=$(derive_agent_slug "$SITE_DOMAIN")
   fi
 
-  if [ "$DRY_RUN" = false ] && [ -f "$SITE_PATH/wp-config.php" ]; then
-    AGENT_NAME="${AGENT_NAME:-$(wp_cmd option get blogname 2>/dev/null || echo "$AGENT_SLUG")}"
-
-    # Check if agent already exists (idempotent for re-runs)
-    EXISTING_AGENT=$(wp_cmd datamachine agents show "$AGENT_SLUG" --format=json 2>/dev/null || echo "")
-
-    if [ -z "$EXISTING_AGENT" ]; then
-      log "Creating agent: $AGENT_SLUG ($AGENT_NAME)"
-      wp_cmd datamachine agents create "$AGENT_SLUG" \
-        --name="$AGENT_NAME" \
-        --owner=1
-
-      log "Agent '$AGENT_SLUG' created. SOUL.md and MEMORY.md seeded by Data Machine with sensible defaults — customize via 'wp datamachine memory write' or by editing the files directly."
-    else
-      log "Agent '$AGENT_SLUG' already exists — skipping creation"
-    fi
-  else
-    log "Dry-run: would create agent '$AGENT_SLUG' with SOUL.md and MEMORY.md"
+  local -a site_args=()
+  [ "$MULTISITE" != true ] || site_args=("--url=$SITE_DOMAIN")
+  local name="${AGENT_NAME:-}"
+  if [ -z "$name" ] && [ "$DRY_RUN" != true ]; then
+    name=$(wp_cmd option get blogname "${site_args[@]}" 2>/dev/null) || name="$AGENT_SLUG"
   fi
-}
 
-# NOTE: homeboy_project_id() is defined once, in lib/homeboy.sh, which is
-# sourced after this file. A duplicate definition used to live here and was
-# silently shadowed by the homeboy.sh copy (see #170) — keep it single-sourced.
+  remove_legacy_compose_agents_md_constant || return $?
+  wp_cmd coding-agents setup --preserve-unmanaged --agent="$AGENT_SLUG" \
+    --name="${name:-$AGENT_SLUG}" --owner=1 "${site_args[@]}" || return $?
+
+  local slug
+  for slug in data-machine intelligence; do
+    [ "$DRY_RUN" != true ] || continue
+    if plugin_release_zip_owned "$slug" && [ ! -e "$SITE_PATH/wp-content/plugins/$slug/.git" ]; then
+      fix_ownership "$SITE_PATH/wp-content/plugins/$slug" || return $?
+    fi
+  done
+}

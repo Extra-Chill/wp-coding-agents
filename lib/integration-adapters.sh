@@ -123,6 +123,7 @@ _integration_adapter_verify_copied_dmc() {
 }
 
 _integration_adapter_sync_carried_plugins() {
+  [ "${CARRIED_PLUGINS_SYNCED:-false}" != true ] || return 0
   local before=0
   declare -p UPDATED_ITEMS >/dev/null 2>&1 && before="${#UPDATED_ITEMS[@]}"
   sync_carried_plugins || return $?

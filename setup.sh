@@ -713,9 +713,11 @@ if [ "$RUNTIME_ONLY" != true ]; then
     install_wordpress
     setup_multisite
     create_service_user
-    install_data_machine
-    install_intelligence
-    create_dm_agent
+    # The CLI command lives in the carried plugin and must be available before
+    # the rest of setup configures the site's agent runtime.
+    sync_carried_plugins
+    CARRIED_PLUGINS_SYNCED=true
+    setup_site_agent
     install_extra_plugins
     setup_nginx
     setup_ssl
