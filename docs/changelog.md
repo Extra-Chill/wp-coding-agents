@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.10.21] - 2026-12-28
+
+### Changed
+- Update homeboy to 0.571.1
+  - expire unused gate inputs
+  - let a release layout require a component setting
+
 ## [5.10.20] - 2026-12-28
 
 ### Changed
