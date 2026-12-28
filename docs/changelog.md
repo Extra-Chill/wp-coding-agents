@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.10.30] - 2026-12-28
+
+### Changed
+- Update homeboy to 0.574.3
+  - report why a typed upgrade failure was refused
+  - report the runner's own reason when preflight stops an upgrade
+  - update the source checkout before recording its revision
+  - skip daemon startup when a managed peer serves the store
+
 ## [5.10.29] - 2026-12-28
 
 ### Changed
