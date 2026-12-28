@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.11.7] - 2026-12-28
+
+### Changed
+- Update homeboy to 0.574.9
+  - keep HOME changes from rebuilding tests
+  - resume bounded runtime-tmp reclamation
+
 ## [5.11.6] - 2026-12-28
 
 ### Changed
