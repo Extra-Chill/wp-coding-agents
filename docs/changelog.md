@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.10.32] - 2026-12-28
+
+### Fixed
+- teach WordPress.com bots to schedule work with Data Machine's Message step
+
 ## [5.10.31] - 2026-12-28
 
 ### Changed
