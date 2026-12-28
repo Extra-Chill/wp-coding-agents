@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.10.27] - 2026-12-28
+
+### Changed
+- Update homeboy to 0.574.0
+  - add package-only exact-ref previews
+  - let doctor find the runner daemon's store
+  - keep the stall timeout and resource guard after a daemon restart
+
 ## [5.10.26] - 2026-12-28
 
 ### Changed
