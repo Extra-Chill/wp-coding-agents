@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.11.6] - 2026-12-28
+
+### Changed
+- Update data-machine to 0.286.0
+- Update homeboy to 0.574.8
+  - allow clean merges with documentation-only overlap
+  - preserve warm Cargo targets when single-use runs finish
+  - stop publication when operator feedback is pending
+
 ## [5.11.5] - 2026-12-28
 
 ### Changed
