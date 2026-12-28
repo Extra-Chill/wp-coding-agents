@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.10.20] - 2026-12-28
+
+### Changed
+- Update homeboy to 0.570.17
+  - record a cancelled continuation as cancelled, not failed
+  - reuse a recent process listing across scratch deletions
+
 ## [5.10.19] - 2026-12-28
 
 ### Changed
