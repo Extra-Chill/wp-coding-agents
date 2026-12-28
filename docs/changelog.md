@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.11.5] - 2026-12-28
+
+### Changed
+- Update data-machine to 0.285.0
+- Update homeboy to 0.574.7
+  - promote unpublished feedback on the original base
+  - report artifact-less attachments and discarded deploy settings
+
 ## [5.11.4] - 2026-12-28
 
 ### Changed
