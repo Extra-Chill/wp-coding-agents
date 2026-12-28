@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.10.19] - 2026-12-28
+
+### Changed
+- Update homeboy to 0.570.16
+  - remove an invocation's temp tree when it ends
+  - wait for unlisted required checks
+
 ## [5.10.18] - 2026-12-27
 
 ### Changed
