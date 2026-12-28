@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.10.24] - 2026-12-28
+
+### Changed
+- Update homeboy to 0.572.1
+  - explain refused base test checks and reserve baseline_red for proven failures
+
 ## [5.10.23] - 2026-12-28
 
 ### Changed
