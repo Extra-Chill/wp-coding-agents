@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.10.29] - 2026-12-28
+
+### Changed
+- Update intelligence to 2.0.2
+  - leave recurring tasks off while the wiki is unused
+- Update @extrachill/roadie to 0.112.1
+  - send OpenAI models a prompt cache key per conversation
+
 ## [5.10.28] - 2026-12-28
 
 ### Changed
