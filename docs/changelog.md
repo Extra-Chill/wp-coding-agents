@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.10.26] - 2026-12-28
+
+### Changed
+- Update homeboy to 0.573.0
+  - let a gate name tests the change will add
+
 ## [5.10.25] - 2026-12-28
 
 ### Changed
