@@ -1,5 +1,32 @@
 # Changelog
 
+## [5.10.32] - 2026-12-28
+
+### Fixed
+- teach WordPress.com bots to schedule work with Data Machine's Message step
+
+## [5.10.31] - 2026-12-28
+
+### Changed
+- Internal improvements
+
+## [5.10.30] - 2026-12-28
+
+### Changed
+- Update homeboy to 0.574.3
+  - report why a typed upgrade failure was refused
+  - report the runner's own reason when preflight stops an upgrade
+  - update the source checkout before recording its revision
+  - skip daemon startup when a managed peer serves the store
+
+## [5.10.29] - 2026-12-28
+
+### Changed
+- Update intelligence to 2.0.2
+  - leave recurring tasks off while the wiki is unused
+- Update @extrachill/roadie to 0.112.1
+  - send OpenAI models a prompt cache key per conversation
+
 ## [5.10.28] - 2026-12-28
 
 ### Changed
