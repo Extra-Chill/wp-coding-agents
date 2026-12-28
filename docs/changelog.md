@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.11.4] - 2026-12-28
+
+### Changed
+- Update @extrachill/roadie to 0.112.2
+  - show sleep wakes as collapsed prompt cards
+
 ## [5.11.3] - 2026-12-28
 
 ### Changed
