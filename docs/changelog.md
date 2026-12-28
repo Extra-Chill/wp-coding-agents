@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.10.23] - 2026-12-28
+
+### Changed
+- Update homeboy to 0.572.0
+  - run lint gates before tests and report all lint findings together
+  - let self-pinning themes opt in to the release layout
+  - release only after published Homeboy can read the manifest
+
 ## [5.10.22] - 2026-12-28
 
 ### Changed
