@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.10.28] - 2026-12-28
+
+### Changed
+- Update homeboy to 0.574.1
+  - report attempt failures before promotion
+  - report unreadable runner inventory as an unknown transfer
+  - release the shared size record before walking roots
+
 ## [5.10.27] - 2026-12-28
 
 ### Changed
