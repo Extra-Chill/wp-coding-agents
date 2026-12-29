@@ -62,6 +62,8 @@ add_filter( 'pre_http_request', function ( \$pre, \$args, \$url ) {
 	}
 	return new WP_Error( 'http_mock_blocked', "Unmocked request: \$url" );
 }, 10, 3 );
+file_put_contents( '$TMP/processes', "1\n", FILE_APPEND );
+register_shutdown_function( static fn() => file_put_contents( '$TMP/processes', "-1\n", FILE_APPEND ) );
 PHP
 
 setup() { wp --url=http://setup-command.test coding-agents setup "$@"; }
@@ -82,7 +84,11 @@ wp user set-role first-admin subscriber --quiet
 wp user create owner owner@example.test --role=administrator --quiet >/dev/null
 wp user create second-admin second@example.test --role=administrator --quiet >/dev/null
 wp eval 'update_option( "blogname", "<b>Example</b> &amp; Co" );'
+: > "$TMP/processes"
 setup
+# A small host kills the whole session when three WordPress processes are in memory together.
+most=$(awk '{ n += $1; if (n > most) most = n } END { print most }' "$TMP/processes")
+[ "$most" -eq 2 ] || fail "setup ran $most WordPress processes at once"
 wp plugin is-active data-machine
 wp plugin is-active intelligence
 [ "$(version_of data-machine)" = "$DM_VERSION" ] || fail 'Data Machine is not at the lock'
