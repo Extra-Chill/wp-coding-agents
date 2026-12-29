@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.15.2] - 2026-12-29
+
+### Fixed
+- deliver WordPress chat attachments to agents
+
 ## [5.15.1] - 2026-12-29
 
 ### Changed
