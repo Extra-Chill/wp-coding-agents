@@ -177,7 +177,7 @@ The list names two kinds of tools:
 
 | Command | What it does |
 |---|---|
-| `wp coding-agents tools list --agent=<slug>` | Prints the site tools the agent has, as a JSON array of `name`, `description`, `parameters` and more. |
+| `wp coding-agents tools list --agent=<slug>` | Prints the site tools the agent has, as a JSON array of `name`, `description`, `parameters` and more. With `--site-abilities`, also the other abilities of the site's plugins it may use, with `deferred` set: there can be hundreds, so have the model search them. |
 | `wp coding-agents tools run <tool> --agent=<slug>` | Runs one as the agent. Its parameters are a JSON object on stdin, and its result is printed as JSON, also when the tool fails. |
 
 `tests/smoke-agent-turn-tools.php` checks the list.

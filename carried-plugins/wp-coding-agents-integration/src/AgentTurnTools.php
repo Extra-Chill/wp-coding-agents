@@ -28,7 +28,7 @@ final class AgentTurnTools {
 			$agent = array('type' => 'assoc', 'name' => 'agent', 'description' => 'Agent slug.');
 			\WP_CLI::add_command('coding-agents tools list', array(self::class, 'cli_list'), array(
 				'shortdesc' => 'Print the site tools an agent may use, as a JSON array.',
-				'synopsis'  => array($agent),
+				'synopsis'  => array($agent, array('type' => 'flag', 'name' => 'site-abilities', 'optional' => true, 'description' => "Also print the other abilities of the site's plugins the agent may use, marked deferred. A site can have hundreds.")),
 			));
 			\WP_CLI::add_command('coding-agents tools run', array(self::class, 'cli_run'), array(
 				'shortdesc' => 'Run a site tool as an agent, with its parameters as a JSON object on stdin, and print its result.',
@@ -51,14 +51,14 @@ final class AgentTurnTools {
 			return $tools;
 		}
 		$runtime = array_keys((new \WP_Agent_Tool_Policy_Filter())->apply_named_policy(array_fill_keys(self::RUNTIME_TOOLS, array()), $policy));
-		$site    = self::site_tools($slug);
+		$site    = self::site_tools($slug, true);
 		$own     = array_merge($runtime, is_wp_error($site) ? array() : array_column($site, 'name'));
 		return is_array($tools) ? array_values(array_intersect($tools, $own)) : $own;
 	}
 
-	/** @param array<string, string> $assoc */
+	/** @param array<string, string|bool> $assoc */
 	public static function cli_list(array $args, array $assoc): void {
-		$tools = self::site_tools($assoc['agent']);
+		$tools = self::site_tools($assoc['agent'], !empty($assoc['site-abilities']));
 		if (is_wp_error($tools)) {
 			\WP_CLI::error($tools->get_error_message());
 		}
@@ -93,10 +93,11 @@ final class AgentTurnTools {
 	/**
 	 * The site's tools the agent's policy allows, but for one named like a tool of the runtime.
 	 *
+	 * @param bool $site_abilities Whether to include the abilities of the site's plugins that have no tool.
 	 * @return array<int, array<string, mixed>>|\WP_Error
 	 */
-	private static function site_tools(string $slug) {
-		$result = self::ability('datamachine/list-agent-tools', array('agent_slug' => $slug));
+	private static function site_tools(string $slug, bool $site_abilities) {
+		$result = self::ability('datamachine/list-agent-tools', array('agent_slug' => $slug, 'site_abilities' => $site_abilities));
 		return is_wp_error($result) ? $result : array_values(array_filter(
 			$result['tools'],
 			static fn(array $tool): bool => !in_array($tool['name'], self::RUNTIME_TOOLS, true)
