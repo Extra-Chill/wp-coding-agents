@@ -164,6 +164,8 @@ that changes nothing.
 
 A turn's commands run with `WP_AGENT_SESSION_ID` set to the conversation's session ID. The integration plugin gives it to Agents API, so an approval request raised by a `wp` command shows up in that conversation. An ID the current user can't save to is ignored.
 
+While a runtime holds a chat turn's event, the plugin also gives Agents API that turn's run and claim, found by agent slug and session ID. `wp agents chat-context --agent=<slug> --session-id=<id>` then includes what is only for that turn, such as the replies to work the agent sent to other channels, and `wp coding-agents tools run` can send such work. Neither command takes or prints the claim. Needs Agents API 0.89.0.
+
 A `wp` command inside a turn can't approve or decline a request; a person does that. This keeps an agent from answering its own request, but it isn't a sandbox: an agent with a shell on the site can change the site without asking.
 
 ## An agent's own tools
