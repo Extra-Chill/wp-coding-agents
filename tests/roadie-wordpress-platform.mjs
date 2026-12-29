@@ -86,7 +86,7 @@ if (ability === 'agents/append-chat-run-messages') {
   }
   const unsupported = input.messages.find((message) => !['text', 'input_required', 'approval_required'].includes(message.type))
   if (unsupported) fail('ability_invalid_input', unsupported.type)
-  const ids = input.messages.map((message) => { const id = 'm' + (++state.seq); state.messages.push({ id, run_id: input.run_id, message }); return { id } })
+  const ids = input.messages.map((message) => { const id = message.id ?? 'm' + (++state.seq); state.messages.push({ id, run_id: input.run_id, message }); return { id } })
   save(); out({ run_id: input.run_id, messages: ids })
 }
 if (ability === 'agents/update-chat-run-message') {
@@ -326,7 +326,9 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   const latestQuestion = () => readState().messages.at(-1)
   const expectInput = (runId, content, input_required) => {
     assert.equal(latestQuestion().run_id, runId)
-    assert.deepEqual(latestQuestion().message, { role: 'assistant', type: 'input_required', content, payload: { input_required } })
+    const { id, ...message } = latestQuestion().message
+    assert.equal(id, latestQuestion().id)
+    assert.deepEqual(message, { role: 'assistant', type: 'input_required', content, payload: { input_required } })
   }
   const answerQuestion = async (runId, n, message, attachments = []) => {
     setState({ queuedInput: [{ queued_message_id: `queued_u${n}`, run_id: runId, message, attachments, question_id: latestQuestion().id }] })
@@ -353,7 +355,7 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
     const result = chat.interactions.upload({ ...interaction, prompt: 'Attach the logs', maxFiles: 2 })
     // Let the WordPress write finish before delivering the answer.
     const deadline = Date.now() + 5000
-    while (!chat.interactions.hasQuestion() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
+    while (latestQuestion().message.payload?.input_required?.max_files !== 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
     assert(chat.interactions.hasQuestion())
     return { result }
   }

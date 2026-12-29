@@ -349,14 +349,23 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
   const showInput = async (pending, text, { choices = [], multiple = false, allow_text = true, max_files = 0 }) => {
     const run = requireRun()
     const payload = { input_required: { choices, multiple, allow_text, max_files } }
-    const { id } = await appendOne(envelope('input_required', text, payload), text)
+    // Listen before the write returns: a quick answer can arrive first.
+    const id = crypto.randomUUID()
+    pendingQuestion = { ...pending, run, messageId: id }
+    if (pending.kind === 'actions') actionIdle = true
+    try {
+      await appendOne({ id, ...envelope('input_required', text, payload) }, text)
+    } catch (error) {
+      if (pendingQuestion?.messageId === id) pendingQuestion = null
+      actionIdle = false
+      throw error
+    }
     if (currentRun !== run || abortObserved || finalized.has(run.runId)) {
+      if (pendingQuestion?.messageId === id) pendingQuestion = null
       pending.resolveUpload?.([])
       await cancelInput(run, id)
       return
     }
-    pendingQuestion = { ...pending, run, messageId: id }
-    if (pending.kind === 'actions') actionIdle = true
     await heartbeat('running')
   }
 
