@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.12.5] - 2026-12-29
+
+### Changed
+- Update homeboy to 0.575.0
+  - release a tested commit while the default branch moves
+
 ## [5.12.4] - 2026-12-29
 
 ### Changed
