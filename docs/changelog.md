@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.15.5] - 2026-12-29
+
+### Fixed
+- run site setup in at most two WordPress processes
+
 ## [5.15.4] - 2026-12-29
 
 ### Changed
