@@ -22,6 +22,8 @@ try {
   const pkg = path.join(temp, 'lib/node_modules/@extrachill/roadie')
   const dist = path.join(pkg, 'dist')
   fs.mkdirSync(path.join(dist, 'session-handler'), { recursive: true })
+  fs.mkdirSync(path.join(dist, 'chat-platform'), { recursive: true })
+  fs.writeFileSync(path.join(dist, 'chat-platform/attachments.js'), 'export function prepareChatAttachments() {}\n')
   fs.writeFileSync(path.join(pkg, 'bin.js'), "import './dist/bin.js'\n")
   for (const name of ['database.js', 'channel-policy.js', 'conversation-intake.js', 'hrana-server.js']) {
     fs.writeFileSync(path.join(dist, name), `export const ${name.replace(/[^a-z]/g, '_')} = true\n`)
@@ -37,12 +39,13 @@ try {
   stage = 'managed runtime API import'
   const api = await loadRuntimeApi({}, ['node', link])
   assert.equal(typeof api.getOrCreateRuntime, 'function', 'runtime API loads through the symlinked entry')
+  assert.equal(typeof api.prepareChatAttachments, 'function', 'shared attachment intake loads from the Roadie package')
   assert.throws(() => resolveRuntimeDir(path.join(temp, 'nowhere/roadie')), /Cannot locate the Roadie runtime modules/)
 
   if (process.env.ROADIE_INSTALLED_ENTRY) {
     stage = 'installed runtime API import'
     const real = await loadRuntimeApi({}, ['node', process.env.ROADIE_INSTALLED_ENTRY])
-    for (const fn of ['getOrCreateRuntime', 'resolveConversationIntake', 'getThreadSession']) assert.equal(typeof real[fn], 'function', `installed Roadie exposes ${fn}`)
+    for (const fn of ['getOrCreateRuntime', 'resolveConversationIntake', 'getThreadSession', 'prepareChatAttachments']) assert.equal(typeof real[fn], 'function', `installed Roadie exposes ${fn}`)
     console.log(`  ok   installed Roadie at ${process.env.ROADIE_INSTALLED_ENTRY}`)
   }
   console.log('PASS: wordpress platform resolves Roadie runtime modules through the managed symlinked entrypoint')

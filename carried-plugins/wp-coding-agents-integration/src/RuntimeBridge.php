@@ -227,9 +227,11 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		/** @return array<string,mixed>|WP_Error */
 		public static function normalize( array $event ) {
 			$normalized = array();
+			$is_chat = 'agents-chat' === ( $event['source'] ?? null ) && 'chat_message' === ( $event['type'] ?? null );
 			foreach ( array( 'source', 'external_id', 'type', 'conversation_id', 'runtime_id', 'message' ) as $key ) {
 				$value = $event[ $key ] ?? null;
-				if ( ! is_scalar( $value ) || '' === trim( (string) $value ) || strlen( (string) $value ) > 65535 ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event is missing a required field.', array( 'status' => 400 ) ); }
+				$allow_empty = 'message' === $key && $is_chat && ! empty( $event['attachments'] );
+				if ( ! is_scalar( $value ) || ( ! $allow_empty && '' === trim( (string) $value ) ) || strlen( (string) $value ) > 65535 ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event is missing a required field.', array( 'status' => 400 ) ); }
 				$normalized[ $key ] = (string) $value;
 			}
 			if ( ! preg_match( '/^[a-z0-9][a-z0-9_-]{0,63}$/', $normalized['source'] ) || strlen( $normalized['external_id'] ) > 191 || strlen( $normalized['runtime_id'] ) > 191 ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event has invalid identifiers.', array( 'status' => 400 ) ); }
@@ -249,9 +251,23 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 				if ( ! is_array( $attachment ) || array() === $attachment ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event has invalid attachments.', array( 'status' => 400 ) ); }
 				$clean_attachments[] = $attachment;
 			}
-			if ( array() !== $clean_attachments ) { $normalized['attachments'] = $clean_attachments; }
-			$is_chat = 'agents-chat' === $normalized['source'] && 'chat_message' === $normalized['type'];
+			if ( $is_chat && is_string( $event['site_url'] ?? null ) && strlen( $event['site_url'] ) <= 191 ) { $normalized['site_url'] = $event['site_url']; }
 			if ( $is_chat && is_string( $event['judge']['criteria'] ?? null ) ) { $normalized['judge'] = array( 'criteria' => $event['judge']['criteria'] ); }
+			if ( array() !== $clean_attachments ) {
+				// Keep the turn deliverable even when inline attachment data cannot fit.
+				// Reserve space for the array wrapper and one failure marker per file.
+				$budget = self::MAX_CHAT_ENVELOPE_BYTES - strlen( (string) wp_json_encode( $normalized ) ) - 256;
+				foreach ( $clean_attachments as &$attachment ) {
+					$encoded = wp_json_encode( $attachment );
+					if ( $is_chat && false !== $encoded && strlen( $encoded ) + 1 > $budget ) {
+						$attachment = array( 'too_large' => true );
+					} else {
+						$budget -= strlen( (string) $encoded ) + 1;
+					}
+				}
+				unset( $attachment );
+				$normalized['attachments'] = $clean_attachments;
+			}
 			$json = wp_json_encode( $normalized );
 			if ( false === $json || strlen( $json ) > ( $is_chat ? self::MAX_CHAT_ENVELOPE_BYTES : self::MAX_ENVELOPE_BYTES ) ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event is too large.', array( 'status' => 400 ) ); }
 			// Chat transcript context is separate from the prompt and uses only
@@ -762,8 +778,9 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			$new_session = null === $session_id;
 			// Agents API sends `message` only to the first responder; later routed turns read it from the session.
 			$routed = ! $new_session && ! empty( $input['_agents_routed_turn'] );
-			$invalid_turn = new WP_Error( 'wp_coding_agents_runtime_chat_invalid_turn', 'Runtime-backed chat requires a bounded run_id and a message.', array( 'status' => 400 ) );
-			if ( null === $run_id || strlen( $run_id ) > 180 || ( null === $message && ! $routed ) ) { return $invalid_turn; }
+			$attachments = self::turn_attachments( $input );
+			$invalid_turn = new WP_Error( 'wp_coding_agents_runtime_chat_invalid_turn', 'Runtime-backed chat requires a bounded run_id and a message or attachments.', array( 'status' => 400 ) );
+			if ( null === $run_id || strlen( $run_id ) > 180 || ( null === $message && ! $attachments && ! $routed ) ) { return $invalid_turn; }
 			if ( $new_session ) {
 				$session_id = self::create_canonical_session( $input, $agent );
 				if ( is_wp_error( $session_id ) ) { return $session_id; }
@@ -775,12 +792,10 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				$turn = self::saved_turn( $session_id, $agent, $input );
 				if ( is_wp_error( $turn ) ) { return $turn; }
 				$message = $turn['message'];
-				if ( null === $message ) { return $invalid_turn; }
+				$attachments = $attachments ?: $turn['attachments'];
+				if ( null === $message && ! $attachments ) { return $invalid_turn; }
 			}
-			$attachments = array();
-			foreach ( is_array( $input['attachments'] ?? null ) ? $input['attachments'] : array() as $attachment ) {
-				if ( is_array( $attachment ) && array() !== $attachment ) { $attachments[] = $attachment; }
-			}
+			$message = $message ?? '';
 			$attributes = array( 'agent' => $agent, 'run_id' => $run_id, 'actor_user_id' => (string) $actor );
 			// agents-api#585: agents/chat reserves the run and injects the opaque
 			// claim token; the runtime presents it back to the claim-bound write
@@ -820,6 +835,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				'runtime_id' => $runtime_id,
 				'message' => $message,
 				'attachments' => $attachments,
+				'site_url' => home_url(),
 				'attributes' => $attributes,
 				// The agent decides whether this message is for it, by what its team wrote.
 				'judge' => true === ( $input['judge'] ?? null ) ? array( 'criteria' => (string) self::text( $input['judge_criteria'] ?? null ) ) : null,
@@ -833,7 +849,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			$event['last_message_id'] = $routed ? $turn['last_message_id'] : 'wca-turn-' . $run_id;
 			// Save before queueing, so the runtime's reply always follows the message.
 			// Routed chat already saved it.
-			$saved = empty( $input['_agents_routed_turn'] ) ? self::save_person_message( $input, $session_id, 'wca-turn-' . $run_id, $message, $actor, $run_id ) : true;
+			$saved = empty( $input['_agents_routed_turn'] ) ? self::save_person_message( array( 'attachments' => $event['attachments'] ?? array() ) + $input, $session_id, 'wca-turn-' . $run_id, $message, $actor, $run_id ) : true;
 			$queued = is_wp_error( $saved ) ? $saved : WpCodingAgents_Inbound_Events::submit( $event );
 			if ( is_wp_error( $queued ) ) {
 				// A failed enqueue must not consume the context a runtime gets for joining.
@@ -863,6 +879,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			if ( is_wp_error( $context ) ) { return $context; }
 			$store = $context['conversation_store'];
 			$message = array( 'id' => $id ) + WP_Agent_Message::with_turn_author( WP_Agent_Message::text( 'user', $text ), '', $user_id );
+			$attachments = self::turn_attachments( $input );
+			if ( $attachments ) { $message['attachments'] = $attachments; }
 			if ( ! $store instanceof WP_Agent_Conversation_Store || ! WP_Agent_Conversation_Events::append( $store, $session_id, array( $message ), array( 'run_id' => $run_id ) ) ) {
 				return new WP_Error( 'wp_coding_agents_runtime_chat_message_not_saved', 'The conversation store did not save the message.' );
 			}
@@ -1136,7 +1154,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 		 * agent its work in other conversations is done answers no message there. Any other turn gets the
 		 * input's message and the whole transcript.
 		 *
-		 * @return array{message:?string,history:list<array<string,mixed>>,last_message_id:?string}|WP_Error
+		 * @return array{message:?string,attachments:array,history:list<array<string,mixed>>,last_message_id:?string}|WP_Error
 		 */
 		private static function saved_turn( string $session_id, string $agent, array $input ) {
 			if ( ! class_exists( WP_Agent_Chat_Run_Control::class ) ) { return self::unmapped(); }
@@ -1153,6 +1171,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			$find_answered = $routed && ! $work_done;
 			$own_seen = false;
 			$history = array();
+			$attachments = array();
 			foreach ( array_reverse( $session['messages'] ) as $entry ) {
 				$slug = self::text( $entry['metadata']['agent_slug'] ?? null );
 				if ( $routed && $agent === $slug ) { $own_seen = true; }
@@ -1164,16 +1183,25 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 					// Routed chat appends ingress before dispatch. Skip the latest
 					// matching ingress, but retain earlier replies in the same chain.
 					$find_answered = false;
-					if ( isset( $entry['metadata']['_agents_chat_ingress_id'] ) && self::text( $content ) === $given ) { continue; }
-				} elseif ( $find_answered && null === $given && null !== self::text( $content )
+					if ( isset( $entry['metadata']['_agents_chat_ingress_id'] ) && self::text( $content ) === $given ) {
+						$attachments = self::turn_attachments( $entry );
+						continue;
+					}
+				} elseif ( $find_answered && null === $given && ( null !== self::text( $content ) || self::turn_attachments( $entry ) )
 					&& ( empty( $input['_agents_reply_to_agent'] ) ? 'user' === $role && null === $slug : null !== $slug && $agent !== $slug ) ) {
 					$find_answered = false;
 					$message = self::text( $content );
+					$attachments = self::turn_attachments( $entry );
 					continue;
 				}
 				if ( ! $own_seen ) { $history[] = array( 'role' => $role, 'content' => $content, 'agent_slug' => $slug ); }
 			}
-			return array( 'message' => $message, 'history' => array_reverse( $history ), 'last_message_id' => self::text( end( $session['messages'] )['id'] ?? null ) );
+			return array( 'message' => $message, 'attachments' => $attachments, 'history' => array_reverse( $history ), 'last_message_id' => self::text( end( $session['messages'] )['id'] ?? null ) );
+		}
+
+		private static function turn_attachments( array $input ): array {
+			$attachments = is_array( $input['attachments'] ?? null ) ? $input['attachments'] : array();
+			return array_values( array_filter( $attachments, static fn( $item ): bool => is_array( $item ) && array() !== $item ) );
 		}
 
 		/** The text of a user or assistant message, or null for any other entry. */

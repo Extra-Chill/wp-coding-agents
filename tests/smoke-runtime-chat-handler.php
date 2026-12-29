@@ -120,6 +120,7 @@ function wp_json_encode( mixed $value ): string|false { return json_encode( $val
 function current_time( string $type, bool $gmt = false ): string { return gmdate( 'Y-m-d H:i:s' ); }
 function wp_generate_uuid4(): string { static $n = 0; return 'uuid-' . ++$n; }
 function rest_ensure_response( mixed $value ): mixed { return $value; }
+function home_url(): string { return 'https://site.example'; }
 function rest_url( string $path ): string { return 'https://site.example/wp-json/' . $path; }
 class WP_REST_Request { public function __construct( private ?array $json ) {} public function get_json_params(): ?array { return $this->json; } }
 class WP_REST_Response { public function __construct( public mixed $data, public int $status ) {} }
@@ -379,6 +380,19 @@ $claim = WpCodingAgents_Inbound_Events::claim( 'runtime-chat-1' );
 $assert( 'the configured runtime claims the chat turn with its attachments', is_array( $claim ) && 'runtime-chat-1' === $claim['event']['runtime_id'] && 'chat_message' === $claim['event']['type'] && array( array( 'type' => 'image', 'url' => 'https://example.com/a.png' ) ) === $claim['event']['attachments'] );
 $assert( 'a foreign lease token cannot acknowledge the claimed chat turn', ! WpCodingAgents_Inbound_Events::acknowledge( $claim['id'], 'wrong-token' ) );
 $assert( 'the lease owner acknowledges after the runtime accepts the turn', WpCodingAgents_Inbound_Events::acknowledge( $claim['id'], $claim['lease_token'] ) );
+
+$file_only = array( 'run_id' => 'run_file_only', 'message' => '', 'site_url' => 'https://untrusted.example' ) + $turn;
+$file_result = call_user_func( $handler, $file_only );
+$file_event = json_decode( end( $wpdb->rows )['envelope'], true );
+$assert( 'file-only turns keep their attachments and use the WordPress site URL', is_array( $file_result ) && '' === $file_event['message'] && $turn['attachments'] === $file_event['attachments'] && home_url() === $file_event['site_url'] );
+$large_result = call_user_func( $handler, array( 'run_id' => 'run_large_file', 'attachments' => array( array( 'url' => 'data:text/plain;base64,' . str_repeat( 'A', 524288 ) ) ) ) + $file_only );
+$large_event = json_decode( end( $wpdb->rows )['envelope'], true );
+$assert( 'an oversized inline file becomes a notice marker instead of rejecting the turn', is_array( $large_result ) && array( array( 'too_large' => true ) ) === $large_event['attachments'] );
+
+$store->sessions[ $session_id ]['messages'][] = array( 'id' => 'saved-file', 'role' => 'user', 'content' => '', 'attachments' => $turn['attachments'] );
+$routed_file = call_user_func( $handler, array( 'agent' => 'site-agent', 'run_id' => 'run_routed_file', 'session_id' => $session_id, '_agents_routed_turn' => true ) );
+$routed_event = json_decode( end( $wpdb->rows )['envelope'], true );
+$assert( 'a routed runtime can recover attachments from the saved ingress message', is_array( $routed_file ) && '' === $routed_event['message'] && $turn['attachments'] === $routed_event['attachments'] );
 
 $principal_turn = array_merge( $turn, array(
 	'run_id' => 'run_principal',
@@ -840,7 +854,7 @@ $make_due( $third );
 $claim = WpCodingAgents_Inbound_Events::claim( 'collecting' );
 $news = $claim['event']['conversation_history'];
 $assert( 'a claimed waiting turn is running again, in the usual claim shape and size, with the newest messages', 'running' === $run_status( 'run_second' ) && 'Question run_second' === $claim['event']['message']
-	&& array( 'id', 'lease_token', 'attempts', 'event' ) === array_keys( $claim ) && ! array_diff( array_keys( $claim['event'] ), array( 'source', 'external_id', 'type', 'conversation_id', 'runtime_id', 'message', 'attributes', 'conversation_history' ) )
+	&& array( 'id', 'lease_token', 'attempts', 'event' ) === array_keys( $claim ) && ! array_diff( array_keys( $claim['event'] ), array( 'source', 'external_id', 'type', 'conversation_id', 'runtime_id', 'message', 'attributes', 'site_url', 'conversation_history' ) )
 	&& strlen( wp_json_encode( $claim['event'] ) ) <= 8192 && count( $news ) < 9 && '8' === end( $news )['content'][0] );
 $fourth = $ask( 'collector', 'run_fourth' );
 $claim = WpCodingAgents_Inbound_Events::claim( 'collecting' );
