@@ -666,7 +666,6 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 						'agent' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 191 ),
 						'session_id' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 191 ),
 						'runtime_id' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 191 ),
-						'run_id' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 180 ),
 					),
 				),
 				// The operator transport supplies the installed runtime ID. A REST caller never gets to assert one.
@@ -688,7 +687,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			if ( ! $ability || ! class_exists( WP_Agent_Chat_Run_Control::class ) ) {
 				return new WP_Error( 'wp_coding_agents_runtime_chat_start_unavailable', 'The agents/start-chat-run ability is required.' );
 			}
-			$start = array_intersect_key( $input, array( 'agent' => true, 'session_id' => true, 'run_id' => true ) );
+			$start = array_intersect_key( $input, array( 'agent' => true, 'session_id' => true ) );
 			$context = WP_Agent_Chat_Run_Control::context_from_input( $start );
 			if ( is_wp_error( $context ) ) { return $context; }
 			$store = $context['conversation_store'];

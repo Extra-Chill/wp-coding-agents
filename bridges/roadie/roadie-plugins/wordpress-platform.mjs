@@ -65,6 +65,7 @@ export const SESSION_STATUS = Object.freeze({
 const DEFAULT_ENDPOINT = 'http://127.0.0.1:3712/wordpress/events'
 const MAX_REMEMBERED_DELIVERIES = 1000
 const MAX_BODY_BYTES = 64 * 1024
+const RUN_RENEW_MS = 5 * 60 * 1000
 const SIGNATURE_TOLERANCE_SECONDS = 300
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]']
 
@@ -724,9 +725,21 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     state.threadState.markFinalized(run.runId)
   }
 
+  // The site ends a run it opened after 15 minutes without a status write.
+  const keepRunOpen = (state, run) => {
+    const timer = setInterval(() => {
+      const { threadState } = state
+      if (!states.has(threadState.thread.id) || threadState.currentRun() !== run || threadState.isFinalized(run.runId)) return clearInterval(timer)
+      const { interactions } = threadState.thread
+      if (interactions.hasPending() && !interactions.hasQuestion()) return // approval_required has no time limit
+      threadState.heartbeat('running').catch(() => {})
+    }, RUN_RENEW_MS)
+    timer.unref()
+  }
+
   // Serialize deliveries per thread so a second delivery cannot open a run
   // while the first is opening or finishing a notification-only run.
-  const withDeliveryRun = async (threadId, runId, deliver) => {
+  const withDeliveryRun = async (threadId, deliver) => {
     try {
       const state = deliveryState(threadId)
       const delivery = (state.delivery ?? Promise.resolve()).then(async () => {
@@ -738,7 +751,6 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
             if (!runtimeId) throw new Error('WP_CODING_AGENTS_RUNTIME_ID is required to open a WordPress chat run')
             const result = await runAbility(state.binding, START_RUNTIME_RUN, {
               agent: state.binding.agentSlug, session_id: state.conversationId, runtime_id: runtimeId,
-              ...(runId ? { run_id: runId } : {}),
             })
             if (result?.error || typeof result?.run_id !== 'string' || !result.run_id || typeof result.claim_token !== 'string' || !result.claim_token) {
               throw new Error(`Could not open WordPress chat run: ${result?.error?.code ?? 'no run_id or claim_token returned'}`)
@@ -752,6 +764,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
             } else {
               state.runs.set(opened.runId, opened)
               await state.threadState.adoptRun(opened)
+              keepRunOpen(state, opened)
             }
           }
           if (!await deliver(state)) await finishRun(state, opened, 'completed')
@@ -789,14 +802,11 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       const deliveryId = sleep.delivery_id
       const known = wakes.get(deliveryId)
       if (known) return await known
-      // Stable across process restarts: the site must not create a second
-      // run even if its first response was lost (agents-api#787).
-      const runId = `roadie-wake-${crypto.createHash('sha256').update(deliveryId).digest('hex')}`
       const pending = (async () => {
         if (await runtime.getThreadSession?.(threadId) !== sleep.session_id) {
           return new Error(`WordPress thread ${threadId} no longer owns Roadie session ${sleep.session_id}`)
         }
-        const result = await withDeliveryRun(threadId, runId, async (state) => {
+        const result = await withDeliveryRun(threadId, async (state) => {
           const prompt = runtime.formatSessionSleepWakePrompt({ wakeAt: sleep.wake_at, reason: sleep.reason })
           let consumed = false
           await enqueueDelivery(state, prompt, {
@@ -823,7 +833,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       if (payload.kind !== 'thread') return new Error('WordPress delivery does not support channel targets')
       if (send?.filePaths?.length) return new Error('WordPress delivery does not support files')
       if (send?.wait) return new Error('WordPress delivery does not support wait')
-      return withDeliveryRun(payload.threadId, undefined, async (state) => {
+      return withDeliveryRun(payload.threadId, async (state) => {
         if (send?.notifyOnly) {
           await state.threadState.thread.sendMessage(prompt)
           return false

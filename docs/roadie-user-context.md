@@ -119,9 +119,9 @@ If no run is open, Roadie uses the context’s operator transport and its
 configured `WP_CODING_AGENTS_RUNTIME_ID`. The site checks the durable mapping
 and starts a claim-bound run as the stored session owner. That run’s writes
 also use the transport, and the run ends at session idle (immediately after a
-notification-only send). A wake uses a stable run ID to prevent duplicate
-runs. Recovery if the site opened the run but its claim was lost is tracked
-in [agents-api#787](https://github.com/Automattic/agents-api/issues/787).
+notification-only send). Roadie renews it while the agent works; a run whose
+claim was lost expires on the site after 15 minutes. Roadie consumes each wake
+once, so a retried wake opens a new run without repeating the turn.
 
 A turn whose final reply could not be saved ends as `failed`.
 

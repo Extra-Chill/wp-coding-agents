@@ -159,9 +159,9 @@ class FakeRunWriteAbility {
 const RUN_WRITES = array( 'agents/append-chat-run-messages', 'agents/update-chat-run-message', 'agents/append-chat-run-events', 'agents/set-chat-run-status', 'agents/claim-chat-run-input' );
 class FakeStartRunAbility {
 	public function execute( array $input ): array|WP_Error {
-		if ( array_diff_key( $input, array_flip( array( 'agent', 'session_id', 'run_id' ) ) ) ) { return new WP_Error( 'unexpected_start_input' ); }
+		if ( array_diff_key( $input, array_flip( array( 'agent', 'session_id' ) ) ) ) { return new WP_Error( 'unexpected_start_input' ); }
 		$context = WP_Agent_Chat_Run_Control::context_from_input( $input );
-		$run = WP_Agent_Chat_Run_Control::start_run( $input['run_id'], $input['session_id'], array( 'agent' => $input['agent'] ), $context['workspace'], $context['owner'], $context['conversation_store'] );
+		$run = WP_Agent_Chat_Run_Control::start_run( 'runtime-notice', $input['session_id'], array( 'agent' => $input['agent'] ), $context['workspace'], $context['owner'], $context['conversation_store'] );
 		return is_wp_error( $run ) ? $run : $run + array( 'claim_token' => 'runtime-claim' );
 	}
 }
@@ -279,7 +279,7 @@ $assert( 'the first turn persisted the durable session-to-runtime binding', 1 ==
 WpCodingAgents_Runtime_Chat::register_start_ability();
 $start = $abilities['wp-coding-agents/start-runtime-chat-run'];
 $assert( 'the run opener is private to the operator transport', false === $start['meta']['show_in_rest'] && ! $start['permission_callback']() );
-$runtime_input = array( 'agent' => 'site-agent', 'session_id' => $session_id, 'runtime_id' => 'runtime-chat-1', 'run_id' => 'runtime-notice' );
+$runtime_input = array( 'agent' => 'site-agent', 'session_id' => $session_id, 'runtime_id' => 'runtime-chat-1' );
 $open = $start['execute_callback'];
 $current_user_id = 8;
 $opened = $open( $runtime_input + array( 'owner' => 8, 'user_id' => 8, 'principal_owner' => array( 'type' => 'user', 'key' => '8' ) ) );

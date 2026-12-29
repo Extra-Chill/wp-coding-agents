@@ -74,8 +74,7 @@ if (ability === 'datamachine/resolve-chat-person') {
 if (!code.includes("'error' => array(")) { process.stderr.write('claim-bound writes must report refusals as JSON'); process.exit(1) }
 if (ability === 'wp-coding-agents/start-runtime-chat-run') {
   if (input.runtime_id !== ${JSON.stringify(RUNTIME_ID)} || input.session_id === 'unmapped') fail('unmapped', 'No runtime mapping')
-  const run_id = input.run_id ?? 'runtime-' + (++state.seq)
-  if (state.claims[run_id]) fail('already_started', run_id)
+  const run_id = 'runtime-' + (++state.seq)
   const claim_token = state.claims[run_id] = 'claim-' + run_id
   save(); out({ run_id, claim_token })
 }
@@ -145,10 +144,11 @@ export function disposeRuntime(threadId) { calls.push(['disposeRuntime', threadI
 export function markChatPlatformReady(id, ready) { calls.push(['markChatPlatformReady', id, ready]) }
 export function setChannelParentResolver(resolver, options) { calls.push(['setChannelParentResolver', options]); parentResolver.fn = resolver }
 export const consumedSleeps = []
+export const failConsume = { on: true }
 export function formatSessionSleepWakePrompt({ reason }) { return 'Wake: ' + reason }
 export async function consumeSessionSleepWake({ deliveryId }) {
   if (deliveryId === 'skipped') return false
-  if (deliveryId === 'failed') throw new Error('Could not consume wake')
+  if (deliveryId === 'failed' && failConsume.on) throw new Error('Could not consume wake')
   consumedSleeps.push(deliveryId)
   return consumedSleeps.filter((id) => id === deliveryId).length === 1
 }
@@ -595,9 +595,11 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assert(failed instanceof Error)
   assert.match(failed.message, /Could not consume wake/)
   assert.equal(readState().statusLog.at(-1).status, 'failed')
-  const failedRun = readState().statusLog.at(-1).run_id
-  assert((await handle.delivery.wake({ ...wake, sleep: { ...wake.sleep, delivery_id: 'failed' } })) instanceof Error)
-  assert.equal(readState().statusLog.at(-1).run_id, failedRun, 'retry does not open a second run for the wake')
+  // Roadie retries that wake; the failed attempt left nothing in the way.
+  stub.failConsume.on = false
+  assert.equal(await handle.delivery.wake({ ...wake, sleep: { ...wake.sleep, delivery_id: 'failed' } }), undefined)
+  assert.equal(readState().messages.at(-1).message.content, 'Reply: Wake: check CI')
+  await restarted.sessionStateChanged('completed', { threadId: wakeThread, sessionId: 'sleep-session' })
 
   assert.equal(await handle.delivery.execute({ payload, prompt: 'a new prompt' }), wakeThread)
   const promptRun = readState().messages.at(-1).run_id
