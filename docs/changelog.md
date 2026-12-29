@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.12.3] - 2026-12-29
+
+### Changed
+- Start a conversation's turns without waiting for the scheduler
+- Update data-machine to 0.291.0
+- Update homeboy to 0.574.16
+  - reclaim executor artifacts and candidate bundles
+  - reclaim orphaned workload scratch after one day
+  - reject shared gate setup after an overwrite
+
 ## [5.12.2] - 2026-12-29
 
 ### Changed
