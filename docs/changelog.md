@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.15.4] - 2026-12-29
+
+### Changed
+- Update data-machine to 0.295.0
+
+### Fixed
+- count only the turns a site starts by itself toward its daily limit
+
 ## [5.15.3] - 2026-12-29
 
 ### Changed
