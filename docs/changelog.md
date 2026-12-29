@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.15.3] - 2026-12-29
+
+### Changed
+- Update intelligence to 2.0.4
+  - give bots the parameters of Intelligence's tools
+
 ## [5.15.2] - 2026-12-29
 
 ### Fixed
