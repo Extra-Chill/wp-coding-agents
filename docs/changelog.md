@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.15.10] - 2026-12-29
+
+### Changed
+- Update homeboy to 0.575.7
+  - don't reinstall dependencies the gate setup already prepared
+  - keep an explicit Refs from the Cook prompt
+  - build platform binaries while quality gates run
+
 ## [5.15.9] - 2026-12-29
 
 ### Changed
