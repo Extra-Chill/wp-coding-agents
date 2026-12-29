@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.13.3] - 2026-12-29
+
+### Changed
+- Update data-machine to 0.292.2
+- Update @extrachill/roadie to 0.113.0
+  - route wakes and sends through registered chat platforms
+
 ## [5.13.2] - 2026-12-29
 
 ### Changed
