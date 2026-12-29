@@ -651,6 +651,58 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			add_filter( 'wp_agent_chat_handler', array( self::class, 'route' ), 10, 2 );
 			add_filter( 'wp_agent_chat_run_cancel_handler', array( self::class, 'route_cancel' ), 10, 2 );
 			add_filter( 'wp_agent_chat_message_queue_handler', array( self::class, 'route_queue' ), 10, 2 );
+			add_action( 'wp_abilities_api_init', array( self::class, 'register_start_ability' ) );
+		}
+
+		public static function register_start_ability(): void {
+			wp_register_ability( 'wp-coding-agents/start-runtime-chat-run', array(
+				'label' => 'Start Runtime Chat Run',
+				'description' => 'Open a claimed run on an existing conversation mapped to the managed runtime.',
+				'category' => 'wp-coding-agents',
+				'input_schema' => array(
+					'type' => 'object',
+					'required' => array( 'agent', 'session_id', 'runtime_id' ),
+					'properties' => array(
+						'agent' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 191 ),
+						'session_id' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 191 ),
+						'runtime_id' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 191 ),
+						'run_id' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 180 ),
+					),
+				),
+				// The operator transport supplies the installed runtime ID. A REST caller never gets to assert one.
+				'permission_callback' => static fn(): bool => defined( 'WP_CLI' ) && WP_CLI && ! ( defined( 'REST_REQUEST' ) && REST_REQUEST ),
+				'execute_callback' => array( self::class, 'start_runtime_run' ),
+				'meta' => array( 'show_in_rest' => false ),
+			) );
+		}
+
+		/** @return array<string,mixed>|WP_Error */
+		public static function start_runtime_run( array $input ) {
+			$agent = $input['agent'];
+			$session_id = $input['session_id'];
+			$runtime_id = $input['runtime_id'];
+			if ( self::agent_runtime( $agent ) !== $runtime_id || null === self::conversation_mapping( $session_id, $runtime_id ) ) {
+				return self::unmapped();
+			}
+			$ability = wp_get_ability( 'agents/start-chat-run' );
+			if ( ! $ability || ! class_exists( WP_Agent_Chat_Run_Control::class ) ) {
+				return new WP_Error( 'wp_coding_agents_runtime_chat_start_unavailable', 'The agents/start-chat-run ability is required.' );
+			}
+			$start = array_intersect_key( $input, array( 'agent' => true, 'session_id' => true, 'run_id' => true ) );
+			$context = WP_Agent_Chat_Run_Control::context_from_input( $start );
+			if ( is_wp_error( $context ) ) { return $context; }
+			$store = $context['conversation_store'];
+			$session = $store instanceof WP_Agent_Conversation_Store ? $store->get_session( $session_id, false ) : null;
+			$owner = 'user' === ( $session['owner_type'] ?? null ) ? (int) ( $session['owner_key'] ?? 0 ) : 0;
+			if ( $owner <= 0 || $agent !== ( $session['agent_slug'] ?? null ) ) { return self::unmapped(); }
+
+			$previous_user = get_current_user_id();
+			wp_set_current_user( $owner );
+			try {
+				return $ability->execute( $start );
+			} finally {
+				wp_set_current_user( $previous_user );
+			}
 		}
 
 		/** @param mixed $handler @return mixed */

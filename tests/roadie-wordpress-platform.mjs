@@ -72,6 +72,13 @@ if (ability === 'datamachine/resolve-chat-person') {
   out({ allowed: true, user_id: user, role: state.roles[user] ?? '', reason: '', sections: [] })
 }
 if (!code.includes("'error' => array(")) { process.stderr.write('claim-bound writes must report refusals as JSON'); process.exit(1) }
+if (ability === 'wp-coding-agents/start-runtime-chat-run') {
+  if (input.runtime_id !== ${JSON.stringify(RUNTIME_ID)} || input.session_id === 'unmapped') fail('unmapped', 'No runtime mapping')
+  const run_id = input.run_id ?? 'runtime-' + (++state.seq)
+  if (state.claims[run_id]) fail('already_started', run_id)
+  const claim_token = state.claims[run_id] = 'claim-' + run_id
+  save(); out({ run_id, claim_token })
+}
 if (!input.run_id || state.claims[input.run_id] !== input.claim_token) fail('agents_chat_run_claim_invalid', 'The presented claim token does not match the reserved run.')
 if (ability === 'agents/append-chat-run-messages') {
   // Regression: upload readiness must not depend on WP completing in 50ms.
@@ -123,7 +130,11 @@ export function getOrCreateRuntime(input) {
   let rt = runtimes.get(input.threadId)
   if (!rt) {
     rt = { incoming: [], aborted: [] }
-    rt.enqueueIncoming = async (message) => { rt.incoming.push(message) }
+    rt.enqueueIncoming = async (message) => {
+      rt.incoming.push(message)
+      if (message.preprocess && (await message.preprocess()).skip) return
+      if (message.actorVia === 'cli') await rt.chat.sendPart('Reply: ' + message.prompt)
+    }
     rt.abortActiveRun = async (reason) => { rt.aborted.push(reason) }
     runtimes.set(input.threadId, rt)
   }
@@ -133,6 +144,14 @@ export function getOrCreateRuntime(input) {
 export function disposeRuntime(threadId) { calls.push(['disposeRuntime', threadId]) }
 export function markChatPlatformReady(id, ready) { calls.push(['markChatPlatformReady', id, ready]) }
 export function setChannelParentResolver(resolver, options) { calls.push(['setChannelParentResolver', options]); parentResolver.fn = resolver }
+export const consumedSleeps = []
+export function formatSessionSleepWakePrompt({ reason }) { return 'Wake: ' + reason }
+export async function consumeSessionSleepWake({ deliveryId }) {
+  if (deliveryId === 'skipped') return false
+  if (deliveryId === 'failed') throw new Error('Could not consume wake')
+  consumedSleeps.push(deliveryId)
+  return consumedSleeps.filter((id) => id === deliveryId).length === 1
+}
 export const threadSessions = new Map()
 export async function getThreadSession(threadId) { return threadSessions.get(threadId) ?? null }
 export async function setChannelDirectory(input) { calls.push(['setChannelDirectory', input]) }
@@ -154,6 +173,7 @@ process.env.WP_CODING_AGENTS_ROADIE_RUNTIME_MODULE = stubPath
 process.env.WP_CODING_AGENTS_INBOUND_WORDPRESS_ENDPOINT = 'http://127.0.0.1:0/wordpress/events'
 process.env.WP_CODING_AGENTS_INBOUND_WORDPRESS_SIGNING_SECRET_ENV = 'TEST_WP_SECRET'
 process.env.TEST_WP_SECRET = SECRET
+process.env.WP_CODING_AGENTS_RUNTIME_ID = RUNTIME_ID
 
 let handle
 let connectorChild
@@ -537,6 +557,58 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   const unlinked = await filters.person(null, { actor: { platform: 'wordpress', id: '99' }, context: { channelId: 'C1' } })
   assert.equal(unlinked.allowed, false)
 
+  // A fresh platform has no prior turns or state for this persisted thread.
+  stage = 'runtime delivery after restart'
+  await handle.stop()
+  const restarted = plugin.createWordPressPlatform({ configPath, runtimeApi: stub })
+  handle = await restarted.definition.start()
+  assert.equal(restarted.states.size, 0)
+  const wakeThread = 'wordpress:site:persisted-wake'
+  stub.threadSessions.set(wakeThread, 'sleep-session')
+  const wake = { threadId: wakeThread, sleep: { session_id: 'sleep-session', delivery_id: 'sleep-1', wake_at: new Date(), reason: 'check CI' } }
+  assert.deepEqual(await Promise.all([handle.delivery.wake(wake), handle.delivery.wake(wake)]), [undefined, undefined])
+  assert.deepEqual(stub.consumedSleeps, ['sleep-1'])
+  const wakeRun = readState().messages.at(-1).run_id
+  assert.equal(readState().messages.at(-1).message.content, 'Reply: Wake: check CI')
+  assert.equal(readState().events.at(-1).message, 'Wake: check CI')
+  assert.equal(stub.runtimes.get(wakeThread).incoming.at(-1).expectedSessionId, 'sleep-session')
+  const payload = { kind: 'thread', threadId: wakeThread }
+  assert.equal(await handle.delivery.execute({ payload, prompt: 'scheduled prompt' }), wakeThread)
+  assert.equal(readState().messages.at(-1).run_id, wakeRun, 'a prompt reuses the open run')
+  assert.equal(readState().events.at(-1).message, 'scheduled prompt')
+  await restarted.sessionStateChanged('completed', { threadId: wakeThread, sessionId: 'sleep-session' })
+  assert.deepEqual(readState().statusLog.at(-1), { run_id: wakeRun, status: 'completed' })
+
+  const messageCount = readState().messages.length
+  const turnCount = stub.runtimes.get(wakeThread).incoming.length
+  assert.equal(await handle.delivery.execute({ payload, prompt: 'CI passed', send: { notifyOnly: true } }), wakeThread)
+  const notification = readState().messages.at(-1)
+  assert.equal(readState().messages.length, messageCount + 1)
+  assert.equal(stub.runtimes.get(wakeThread).incoming.length, turnCount)
+  assert.notEqual(notification.run_id, wakeRun)
+  assert.deepEqual(notification.message, { role: 'assistant', type: 'text', content: 'CI passed' })
+  assert.deepEqual(readState().statusLog.at(-1), { run_id: notification.run_id, status: 'completed' })
+  assert.equal(await handle.delivery.wake({ ...wake, sleep: { ...wake.sleep, delivery_id: 'skipped' } }), undefined)
+  assert.equal(readState().statusLog.at(-1).status, 'completed')
+  assert.equal(readState().messages.length, messageCount + 1)
+  const failed = await handle.delivery.wake({ ...wake, sleep: { ...wake.sleep, delivery_id: 'failed' } })
+  assert(failed instanceof Error)
+  assert.match(failed.message, /Could not consume wake/)
+  assert.equal(readState().statusLog.at(-1).status, 'failed')
+  const failedRun = readState().statusLog.at(-1).run_id
+  assert((await handle.delivery.wake({ ...wake, sleep: { ...wake.sleep, delivery_id: 'failed' } })) instanceof Error)
+  assert.equal(readState().statusLog.at(-1).run_id, failedRun, 'retry does not open a second run for the wake')
+
+  assert.equal(await handle.delivery.execute({ payload, prompt: 'a new prompt' }), wakeThread)
+  const promptRun = readState().messages.at(-1).run_id
+  assert.equal((await restarted.handleEvent(turnEvent('run_1', 'tok_1', { conversation: 'persisted-wake' }))).status, 200)
+  assert.deepEqual(readState().statusLog.at(-1), { run_id: promptRun, status: 'completed' })
+  assert.equal(restarted.states.get(wakeThread).threadState.currentRun().runId, 'run_1')
+
+  for (const [target, send, error] of [[{ kind: 'channel' }, {}, /channel/], [payload, { filePaths: ['a'] }, /files/], [payload, { wait: true }, /wait/], [{ kind: 'thread', threadId: 'wordpress:site:unmapped' }, {}, /Could not open/]]) {
+    assert.match(String(await handle.delivery.execute({ payload: target, prompt: 'no', send })), error)
+  }
+
   // --- Every status write the plugin made used the canonical vocabulary.
   const canonical = ['running', 'cancelling', 'cancelled', 'completed', 'failed', 'runtime_tool_pending', 'approval_required', 'budget_exceeded', 'stalled', 'interrupted']
   const statusWrites = readCalls().filter((entry) => entry.ability === 'agents/set-chat-run-status')
@@ -549,7 +621,7 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assert(stub.calls.some(([name, id, ready]) => name === 'markChatPlatformReady' && id === 'wordpress' && ready === false))
   assert(stub.calls.some(([name, id]) => name === 'disposeRuntime' && id === threadId))
 
-  console.log('PASS: wordpress platform registers, writes through claim-bound abilities, round-trips questions on a single run, supersedes stranded runs on turn takeover, finalizes runs from the main session only, cancels on Roadie-side aborts, and resolves identity through the person filter')
+  console.log('PASS: WordPress platform handles human turns and runtime deliveries, resumes persisted threads, writes through run claims, finalizes runs, and resolves speaker identity')
 } finally {
   stage = `cleanup (after ${stage})`
   connectorChild?.kill('SIGKILL')
