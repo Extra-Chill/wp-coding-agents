@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.15.12] - 2026-12-29
+
+### Fixed
+- send Roadie questions as message envelopes
+
 ## [5.15.11] - 2026-12-29
 
 ### Changed
