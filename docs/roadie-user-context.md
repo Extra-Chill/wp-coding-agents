@@ -95,8 +95,8 @@ a PHP fatal error.
 
 ## WordPress chat writes
 
-Replies, notices and run status in a WordPress chat go to the site over HTTP:
-each turn event carries the URL of `POST wp-coding-agents/v1/run-write`, and
+Replies, notices and run status all use a claimed run. For a person’s turn,
+the event carries the URL of `POST wp-coding-agents/v1/run-write`, and
 the run's claim token in the JSON body authorizes the write. The route runs
 only the five `agents/*` run-write abilities. Roadie uses the URL only when it
 is https, or http on a loopback host, follows no redirects, and bounds each
@@ -108,6 +108,20 @@ run: no connection (which includes a certificate Node does not trust), a 404
 saying the route does not exist, or a site that blocks REST requests without a
 login. Any other failure is an error and is not tried over the transport,
 because the site may already have applied the write.
+
+Roadie versions with platform delivery hooks also route sleep wakes,
+scheduled prompts, and `roadie send --thread` to existing WordPress threads.
+Wakes and prompts appear as run notices, with replies in the transcript;
+notification-only sends appear as assistant messages and do not start a turn.
+Channel targets, files, and `--wait` are not supported for WordPress delivery.
+
+If no run is open, Roadie uses the context’s operator transport and its
+configured `WP_CODING_AGENTS_RUNTIME_ID`. The site checks the durable mapping
+and starts a claim-bound run as the stored session owner. That run’s writes
+also use the transport, and the run ends at session idle (immediately after a
+notification-only send). Roadie renews it while the agent works; a run whose
+claim was lost expires on the site after 15 minutes. Roadie consumes each wake
+once, so a retried wake opens a new run without repeating the turn.
 
 A turn whose final reply could not be saved ends as `failed`.
 

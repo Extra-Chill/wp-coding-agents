@@ -19,7 +19,10 @@
 // inbound-event-connector claims it and delivers it to this plugin's loopback
 // HTTP endpoint with an HMAC signature. The event carries the WP session id
 // as conversation_id, the dispatcher-assigned run_id and the run's
-// claim_token; writes are authorized by that claim alone.
+// claim_token; writes are authorized by that claim alone. Roadie's delivery
+// hooks also write wakes, prompts, and notifications on existing threads. If
+// no run is open, the site opens one for the mapped runtime as the stored
+// session owner; replies use the same claim-bound writer and idle handling.
 //
 // Identity stays with the existing person filter: incoming turns are enqueued
 // with `actor.platform = 'wordpress'` and `actor.id` = the authenticated WP
@@ -62,6 +65,7 @@ export const SESSION_STATUS = Object.freeze({
 const DEFAULT_ENDPOINT = 'http://127.0.0.1:3712/wordpress/events'
 const MAX_REMEMBERED_DELIVERIES = 1000
 const MAX_BODY_BYTES = 64 * 1024
+const RUN_RENEW_MS = 5 * 60 * 1000
 const SIGNATURE_TOLERANCE_SECONDS = 300
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]']
 
@@ -150,6 +154,7 @@ export function validateEvent(event) {
 // ---------------------------------------------------------------------------
 
 const WRITE_FAILED = 'WordPress chat run write failed'
+const START_RUNTIME_RUN = 'wp-coding-agents/start-runtime-chat-run'
 
 const runAbility = (binding, ability, input) => runSiteAbility(binding, ability, input, { errorsAsJson: true }, { label: WRITE_FAILED, invalidJson: 'WordPress chat run write returned invalid JSON' })
 
@@ -201,7 +206,7 @@ async function postAbility(url, ability, input, timeout) {
 export function createRunWriter(binding) {
   const call = async (ability, run, extra = {}) => {
     if (!run || typeof run.runId !== 'string' || !run.runId || typeof run.claimToken !== 'string' || !run.claimToken) {
-      throw new Error('No claimed run to write through; the turn event carried no claim_token')
+      throw new Error('No claimed run to write through')
     }
     const input = { run_id: run.runId, claim_token: run.claimToken, ...extra }
     const url = usableWriteUrl(run.writeUrl)
@@ -491,6 +496,8 @@ export async function loadRuntimeApi(env = process.env, argv = process.argv) {
   const base = resolveRuntimeDir(argv[1])
   const api = {}
   for (const name of RUNTIME_MODULES) Object.assign(api, await import(pathToFileURL(path.join(base, name)).href))
+  const schedule = path.join(base, 'task-schedule.js')
+  if (fs.existsSync(schedule)) Object.assign(api, await import(pathToFileURL(schedule).href))
   if (typeof api.getOrCreateRuntime !== 'function') throw new Error('The Roadie runtime modules do not expose getOrCreateRuntime; set WP_CODING_AGENTS_ROADIE_RUNTIME_MODULE')
   return api
 }
@@ -536,33 +543,37 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     if (policy === null) return new Error(`Channel ${channelId} is not configured in ROADIE_CHANNELS_CONFIG`)
     const projectDirectory = policy?.directory ?? state.binding.directory ?? state.binding.sitePath
     await runtime.setChannelDirectory?.({ channelId, directory: projectDirectory, channelType: 'text', guildId: state.contextKey })
-    const actor = { platform: PLATFORM_ID, id: parsed.attributes.actor_user_id, name: `wp-user-${parsed.attributes.actor_user_id}` }
-    const scope = { platform: PLATFORM_ID, spaceId: state.contextKey, threadId: thread.id }
-    const hasSession = Boolean(await runtime.getThreadSession?.(thread.id))
-    const admission = await runtime.readConversationAdmission?.(scope)
-    const intake = (await runtime.resolveConversationIntake?.({
-      actor,
-      spaceId: state.contextKey,
-      channelId,
-      threadId: thread.id,
-      text: parsed.message,
-      eligible: true,
-      isNewConversation: !hasSession && !admission,
-      createsThread: !hasSession,
-      hasSession,
-      mentionsBot: false,
-      isCommand: false,
-      legacyOutcome: 'respond',
-    })) ?? { outcome: 'respond' }
-    if (intake.outcome === 'ignore') return null
-    await runtime.recordConversationAdmission?.({ scope, actor, starter: !hasSession && !admission, decision: intake })
+    const sessionId = await runtime.getThreadSession?.(thread.id)
+    let intake = { outcome: 'respond' }
+    if (parsed) {
+      const actor = { platform: PLATFORM_ID, id: parsed.attributes.actor_user_id, name: `wp-user-${parsed.attributes.actor_user_id}` }
+      const scope = { platform: PLATFORM_ID, spaceId: state.contextKey, threadId: thread.id }
+      const hasSession = Boolean(sessionId)
+      const admission = await runtime.readConversationAdmission?.(scope)
+      intake = (await runtime.resolveConversationIntake?.({
+        actor,
+        spaceId: state.contextKey,
+        channelId,
+        threadId: thread.id,
+        text: parsed.message,
+        eligible: true,
+        isNewConversation: !hasSession && !admission,
+        createsThread: !hasSession,
+        hasSession,
+        mentionsBot: false,
+        isCommand: false,
+        legacyOutcome: 'respond',
+      })) ?? intake
+      if (intake.outcome === 'ignore') return null
+      await runtime.recordConversationAdmission?.({ scope, actor, starter: !hasSession && !admission, decision: intake })
+    }
     state.runtime = runtime.getOrCreateRuntime({
       threadId: thread.id,
       chat: thread,
       projectDirectory,
       sdkDirectory: runtime.applicationDirectory?.() ?? projectDirectory,
       channelId,
-      sessionId: (await runtime.getThreadSession?.(thread.id)) || undefined,
+      sessionId: sessionId || undefined,
     })
     return intake
   }
@@ -698,6 +709,142 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     return delivery
   }
 
+  const deliveryState = (threadId) => {
+    const known = states.get(threadId)
+    if (known) return known
+    const [, contextKey, conversationId] = /^wordpress:([^:]+):(.+)$/.exec(threadId) ?? []
+    const config = loadConfig(configPath)
+    const binding = contextKey && Object.hasOwn(config.contexts, contextKey) && resolveBinding(config, { contextId: contextKey })
+    if (!binding) throw new Error(`Unknown WordPress thread ${threadId}`)
+    return stateFor(conversationId, { contextKey, binding })
+  }
+
+  const finishRun = async (state, run, status) => {
+    if (!run || state.threadState.isFinalized(run.runId)) return
+    await state.writer.status(run, status)
+    state.threadState.markFinalized(run.runId)
+  }
+
+  // The site ends a run it opened after 15 minutes without a status write.
+  const keepRunOpen = (state, run) => {
+    const timer = setInterval(() => {
+      const { threadState } = state
+      if (!states.has(threadState.thread.id) || threadState.currentRun() !== run || threadState.isFinalized(run.runId)) return clearInterval(timer)
+      const { interactions } = threadState.thread
+      if (interactions.hasPending() && !interactions.hasQuestion()) return // approval_required has no time limit
+      threadState.heartbeat('running').catch(() => {})
+    }, RUN_RENEW_MS)
+    timer.unref()
+  }
+
+  // Serialize deliveries per thread so a second delivery cannot open a run
+  // while the first is opening or finishing a notification-only run.
+  const withDeliveryRun = async (threadId, deliver) => {
+    try {
+      const state = deliveryState(threadId)
+      const delivery = (state.delivery ?? Promise.resolve()).then(async () => {
+        let opened
+        try {
+          const current = state.threadState.currentRun()
+          if (!current || state.threadState.isFinalized(current.runId)) {
+            const runtimeId = env.WP_CODING_AGENTS_RUNTIME_ID
+            if (!runtimeId) throw new Error('WP_CODING_AGENTS_RUNTIME_ID is required to open a WordPress chat run')
+            const result = await runAbility(state.binding, START_RUNTIME_RUN, {
+              agent: state.binding.agentSlug, session_id: state.conversationId, runtime_id: runtimeId,
+            })
+            if (result?.error || typeof result?.run_id !== 'string' || !result.run_id || typeof result.claim_token !== 'string' || !result.claim_token) {
+              throw new Error(`Could not open WordPress chat run: ${result?.error?.code ?? 'no run_id or claim_token returned'}`)
+            }
+            opened = { runId: result.run_id, claimToken: result.claim_token, runtimeInitiated: true }
+            const adopted = state.threadState.currentRun()
+            // A human turn can arrive while the site is opening this run.
+            if (adopted && !state.threadState.isFinalized(adopted.runId)) {
+              await finishRun(state, opened, 'completed')
+              opened = undefined
+            } else {
+              state.runs.set(opened.runId, opened)
+              await state.threadState.adoptRun(opened)
+              keepRunOpen(state, opened)
+            }
+          }
+          if (!await deliver(state)) await finishRun(state, opened, 'completed')
+          return threadId
+        } catch (error) {
+          await finishRun(state, opened, 'failed').catch(() => {})
+          return asError(error)
+        }
+      })
+      state.delivery = delivery
+      return await delivery
+    } catch (error) {
+      return asError(error)
+    }
+  }
+
+  const enqueueDelivery = async (state, prompt, extra = {}) => {
+    const ready = state.runtime ?? await ensureRuntime(state)
+    if (ready instanceof Error) throw ready
+    const result = await state.runtime.enqueueIncoming({ prompt, userId: '', username: 'Roadie', actorVia: 'cli', mode: 'direct', ...extra })
+    if (result instanceof Error) throw result
+  }
+
+  const notice = async (state, prompt) => {
+    const result = await state.threadState.thread.sendNotice(prompt)
+    if (result instanceof Error) throw result
+  }
+
+  const wakes = new Map()
+  const delivery = {
+    async wake({ sleep, threadId }) {
+      if (typeof runtime.formatSessionSleepWakePrompt !== 'function' || typeof runtime.consumeSessionSleepWake !== 'function') {
+        return new Error('Roadie does not expose the sleep wake delivery helpers')
+      }
+      const deliveryId = sleep.delivery_id
+      const known = wakes.get(deliveryId)
+      if (known) return await known
+      const pending = (async () => {
+        if (await runtime.getThreadSession?.(threadId) !== sleep.session_id) {
+          return new Error(`WordPress thread ${threadId} no longer owns Roadie session ${sleep.session_id}`)
+        }
+        const result = await withDeliveryRun(threadId, async (state) => {
+          const prompt = runtime.formatSessionSleepWakePrompt({ wakeAt: sleep.wake_at, reason: sleep.reason })
+          let consumed = false
+          await enqueueDelivery(state, prompt, {
+            isSleepWake: true, expectedSessionId: sleep.session_id,
+            preprocess: async () => {
+              if (await runtime.getThreadSession?.(threadId) === sleep.session_id) {
+                consumed = await runtime.consumeSessionSleepWake({ deliveryId })
+                if (consumed) await notice(state, prompt)
+              }
+              return { prompt, mode: 'direct', skip: !consumed }
+            },
+          })
+          return consumed && await runtime.getThreadSession?.(threadId) === sleep.session_id
+        })
+        if (result instanceof Error) return result
+      })().catch(asError)
+      wakes.set(deliveryId, pending)
+      const result = await pending
+      if (result instanceof Error) wakes.delete(deliveryId)
+      else if (wakes.size > MAX_REMEMBERED_DELIVERIES) wakes.delete(wakes.keys().next().value)
+      return result
+    },
+    async execute({ payload, prompt, send }) {
+      if (payload.kind !== 'thread') return new Error('WordPress delivery does not support channel targets')
+      if (send?.filePaths?.length) return new Error('WordPress delivery does not support files')
+      if (send?.wait) return new Error('WordPress delivery does not support wait')
+      return withDeliveryRun(payload.threadId, async (state) => {
+        if (send?.notifyOnly) {
+          await state.threadState.thread.sendMessage(prompt)
+          return false
+        }
+        await notice(state, prompt)
+        await enqueueDelivery(state, prompt)
+        return true
+      })
+    },
+  }
+
   const definition = {
     id: PLATFORM_ID,
     async start() {
@@ -737,6 +884,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       runtime.markChatPlatformReady?.(PLATFORM_ID, true)
       return {
         address: server.address(),
+        delivery,
         stop: async () => {
           runtime.markChatPlatformReady?.(PLATFORM_ID, false)
           for (const state of states.values()) {
@@ -744,6 +892,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
             runtime.disposeRuntime?.(state.threadState.thread.id)
           }
           states.clear()
+          wakes.clear()
           await new Promise((resolve) => server.close(resolve))
         },
       }
@@ -759,11 +908,13 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
   const sessionStateChanged = async (status, payload = {}) => {
     if (payload.parentSessionId) return
     const state = [...states.values()].find((entry) => entry.threadState.thread.id === payload.threadId)
-    if (!state || !state.threadState.currentRun()) return
+    const run = state?.threadState.currentRun()
+    if (!run || (run.runtimeInitiated && state.threadState.isFinalized(run.runId))) return
     if (payload.sessionId) {
       const mainSessionId = await Promise.resolve(runtime?.getThreadSession?.(payload.threadId)).catch(() => null)
       if (mainSessionId && payload.sessionId !== mainSessionId) return
     }
+    if (run !== state.threadState.currentRun() || (run.runtimeInitiated && state.threadState.isFinalized(run.runId))) return
     // A Roadie-initiated abort settles as a plain idle (MessageAbortedError
     // is swallowed by handleSessionError); finalize as cancelled instead.
     const aborted = state.threadState.consumeAbortObservation()

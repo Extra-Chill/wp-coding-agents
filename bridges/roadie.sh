@@ -2854,6 +2854,7 @@ _roadie_wordpress_chat_launchd_env_xml() {
   for key in WP_CODING_AGENTS_INBOUND_WORDPRESS_ENABLED \
     WP_CODING_AGENTS_INBOUND_WORDPRESS_ENDPOINT \
     WP_CODING_AGENTS_INBOUND_WORDPRESS_SIGNING_SECRET_ENV \
+    WP_CODING_AGENTS_RUNTIME_ID \
     "$WORDPRESS_CHAT_SECRET_ENV_NAME"; do
     value="$(wordpress_chat_read_env_value "$key" "$env_file")"
     [ -n "$value" ] || continue

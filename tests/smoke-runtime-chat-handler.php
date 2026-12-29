@@ -22,7 +22,7 @@ namespace AgentsAPI\Core\Database\Chat {
 
 	interface WP_Agent_Conversation_Store {
 		public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '' ): string;
-		public function get_session( string $session_id ): ?array;
+		public function get_session( string $session_id, bool $include_messages = true ): ?array;
 	}
 
 	interface WP_Agent_Principal_Conversation_Store extends WP_Agent_Conversation_Store {
@@ -44,8 +44,9 @@ namespace AgentsAPI\Core\Database\Chat {
 			return $id;
 		}
 
-		public function get_session( string $session_id ): ?array {
-			return $this->sessions[ $session_id ] ?? null;
+		public function get_session( string $session_id, bool $include_messages = true ): ?array {
+			$session = $this->sessions[ $session_id ] ?? null;
+			return null === $session ? null : $session + array( 'owner_type' => $session['owner']['type'], 'owner_key' => $session['owner']['key'] );
 		}
 	}
 
@@ -156,7 +157,16 @@ class FakeRunWriteAbility {
 	}
 }
 const RUN_WRITES = array( 'agents/append-chat-run-messages', 'agents/update-chat-run-message', 'agents/append-chat-run-events', 'agents/set-chat-run-status', 'agents/claim-chat-run-input' );
-function wp_get_ability( string $name ): FakeChatAbility|FakeRunWriteAbility|null {
+class FakeStartRunAbility {
+	public function execute( array $input ): array|WP_Error {
+		if ( array_diff_key( $input, array_flip( array( 'agent', 'session_id' ) ) ) ) { return new WP_Error( 'unexpected_start_input' ); }
+		$context = WP_Agent_Chat_Run_Control::context_from_input( $input );
+		$run = WP_Agent_Chat_Run_Control::start_run( 'runtime-notice', $input['session_id'], array( 'agent' => $input['agent'] ), $context['workspace'], $context['owner'], $context['conversation_store'] );
+		return is_wp_error( $run ) ? $run : $run + array( 'claim_token' => 'runtime-claim' );
+	}
+}
+function wp_get_ability( string $name ): FakeChatAbility|FakeRunWriteAbility|FakeStartRunAbility|null {
+	if ( 'agents/start-chat-run' === $name ) { return new FakeStartRunAbility(); }
 	if ( 'agents/chat' === $name ) { return $GLOBALS['chat_ability_registered'] ? new FakeChatAbility() : null; }
 	return in_array( $name, RUN_WRITES, true ) ? new FakeRunWriteAbility( $name ) : null;
 }
@@ -168,6 +178,7 @@ function get_option( string $key, mixed $default = false ): mixed { global $opti
 function update_option( string $key, mixed $value, mixed $autoload = null ): bool { global $options; $options[ $key ] = $value; return true; }
 function dbDelta( string $sql ): void {}
 function get_current_user_id(): int { global $current_user_id; return $current_user_id; }
+function wp_set_current_user( int $id ): void { $GLOBALS['current_user_id'] = $id; }
 function current_user_can( string $capability ): bool { global $current_user_id; return 'manage_options' === $capability && in_array( $current_user_id, array( 7, 8 ), true ); }
 function get_current_blog_id(): int { return 42; }
 function add_action( string $hook, callable $callback, int $priority = 10, int $accepted = 1 ): void { $GLOBALS['action_callbacks'][ $hook ][] = $callback; }
@@ -264,6 +275,29 @@ $assert( 'the event carries the run-write URL next to the claim token (#1110)', 
 $assert( 'the runtime wake was scheduled for the configured runtime', false !== wp_next_scheduled( 'wp_coding_agents_runtime_wake', array( 'runtime-chat-1', 'inbound_event' ) ) );
 
 $assert( 'the first turn persisted the durable session-to-runtime binding', 1 === count( $wpdb->maps ) && $session_id === $wpdb->maps[0]['session_id'] && 'runtime-chat-1' === $wpdb->maps[0]['runtime_id'] );
+
+WpCodingAgents_Runtime_Chat::register_start_ability();
+$start = $abilities['wp-coding-agents/start-runtime-chat-run'];
+$assert( 'the run opener is private to the operator transport', false === $start['meta']['show_in_rest'] && ! $start['permission_callback']() );
+$runtime_input = array( 'agent' => 'site-agent', 'session_id' => $session_id, 'runtime_id' => 'runtime-chat-1' );
+$open = $start['execute_callback'];
+$current_user_id = 8;
+$opened = $open( $runtime_input + array( 'owner' => 8, 'user_id' => 8, 'principal_owner' => array( 'type' => 'user', 'key' => '8' ) ) );
+$assert( 'the run starts as the stored owner, ignoring supplied identities, and restores the operator', 'runtime-claim' === ( $opened['claim_token'] ?? null ) && 8 === get_current_user_id() );
+$current_user_id = 7;
+$store->sessions['unmapped'] = $store->sessions[ $session_id ];
+$store->sessions['wrong-agent'] = array( 'agent_slug' => 'second-agent' ) + $store->sessions[ $session_id ];
+$wpdb->maps[] = array( 'session_id' => 'wrong-agent', 'runtime_id' => 'runtime-chat-1' );
+foreach ( array(
+	'foreign runtime' => array( 'runtime_id' => 'runtime-chat-2', 'agent' => 'second-agent' ),
+	'unmapped session' => array( 'session_id' => 'unmapped' ),
+	'wrong agent' => array( 'session_id' => 'wrong-agent' ),
+) as $case => $overrides ) {
+	$refused = $open( $overrides + $runtime_input );
+	$assert( "the run opener refuses: $case", is_wp_error( $refused ) && 'wp_coding_agents_runtime_chat_unmapped' === $refused->get_error_code() );
+}
+array_pop( $wpdb->maps );
+unset( $store->sessions['unmapped'], $store->sessions['wrong-agent'] );
 
 $replay = call_user_func( $handler, array_merge( $turn, array( 'session_id' => $session_id ) ) );
 $assert( 'a replayed run_id stays a single durable event', is_array( $replay ) && 1 === count( $wpdb->rows ) && true === $replay['metadata']['wp_coding_agents']['duplicate'] );
@@ -451,7 +485,7 @@ $ability = static function( string $name, array $input ) use ( &$abilities ): mi
 };
 // Each request registers stored agents with Agents API on wp_agents_api_init.
 $next_request = static function() use ( &$registered_agents ): void { $registered_agents = array(); WpCodingAgents_Runtime_Pull::register_agents(); };
-$assert( 'the runtime abilities are exposed over the Abilities REST API', array( 'wp-coding-agents/register-runtime-agent', 'wp-coding-agents/claim-runtime-turn', 'wp-coding-agents/ack-runtime-turn' ) === array_keys( $abilities ) && true === $abilities['wp-coding-agents/claim-runtime-turn']['meta']['show_in_rest'] );
+$assert( 'the runtime abilities are exposed over the Abilities REST API', array( 'wp-coding-agents/register-runtime-agent', 'wp-coding-agents/claim-runtime-turn', 'wp-coding-agents/ack-runtime-turn' ) === array_keys( array_filter( $abilities, static fn( array $ability ): bool => $ability['meta']['show_in_rest'] ) ) );
 $current_user_id = 9;
 $subscriber = $ability( 'register-runtime-agent', array( 'agent_slug' => 'studio-test', 'label' => 'Studio Test' ) );
 $assert( 'registering a site-wide agent needs the runtime agent capability', is_wp_error( $subscriber ) && ! isset( $wpdb->agents['studio-test'] ) );
@@ -684,8 +718,8 @@ $a2a_send_code = 200;
 // The run-write route (#1110).
 WP_Agent_Chat_Run_Control::$runs['run_write'] = array( 'run_id' => 'run_write', 'session_id' => $context_id, 'status' => 'running', 'metadata' => array( 'agent' => 'site-agent', '_claim_token' => 'write-claim' ) );
 $run_write = static fn( string $ability, string $claim ): mixed => WpCodingAgents_Runtime_Chat::run_write( new WP_REST_Request( array( 'ability' => $ability, 'input' => array( 'run_id' => 'run_write', 'claim_token' => $claim, 'status' => 'completed' ) ) ) );
-$codes = array_map( static fn( string $ability ): string => $run_write( $ability, 'wrong' )->data['error']['code'], array( ...RUN_WRITES, 'agents/chat', 'agents/start-chat-run' ) );
-$assert( 'the run-write route runs only the five run-write abilities', array( ...array_fill( 0, 5, 'claim_forbidden' ), 'wp_coding_agents_run_write_invalid', 'wp_coding_agents_run_write_invalid' ) === $codes );
+$codes = array_map( static fn( string $ability ): string => $run_write( $ability, 'wrong' )->data['error']['code'], array( ...RUN_WRITES, 'agents/chat', 'agents/start-chat-run', 'wp-coding-agents/start-runtime-chat-run' ) );
+$assert( 'the run-write route runs only the five run-write abilities', array( ...array_fill( 0, 5, 'claim_forbidden' ), ...array_fill( 0, 3, 'wp_coding_agents_run_write_invalid' ) ) === $codes );
 $refused = $run_write( 'agents/set-chat-run-status', 'wrong' );
 $assert( 'a run write with the wrong claim is refused with the ability error', 400 === $refused->status && array( 'error' => array( 'code' => 'claim_forbidden', 'message' => 'Wrong claim.' ) ) === $refused->data && 'running' === WP_Agent_Chat_Run_Control::$runs['run_write']['status'] );
 $written = $run_write( 'agents/set-chat-run-status', 'write-claim' );
