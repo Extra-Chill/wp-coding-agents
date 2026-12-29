@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.14.0] - 2026-12-29
+
+### Added
+- deliver runtime-started messages to WordPress chats
+
+### Changed
+- Update data-machine to 0.293.0
+
 ## [5.13.3] - 2026-12-29
 
 ### Changed
