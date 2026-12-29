@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.13.0] - 2026-12-29
+
+### Added
+- list the abilities of a site's plugins an agent may use
+
 ## [5.12.6] - 2026-12-29
 
 ### Changed
