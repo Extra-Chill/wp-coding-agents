@@ -165,7 +165,9 @@ final class WordPressComConversations {
 	 *
 	 * WordPress.com claims a turn before it runs it, so asking again is safe: each wake asks for every
 	 * turn nobody has claimed yet. A turn that can't be answered ends with the reason, so whoever
-	 * waits for it, such as a scheduled job, hears.
+	 * waits for it, such as a scheduled job, hears. A message to several agents has a turn for each,
+	 * and the request that brought it runs one at a time: the site asks for the others too, so the
+	 * agents work side by side.
 	 */
 	public static function start_turns(string $runtime_id): void {
 		if (1 !== preg_match('/^user-\d+-' . self::CONNECTOR . '$/D', $runtime_id) || !self::available()) {
@@ -183,6 +185,9 @@ final class WordPressComConversations {
 				if ('not_started' === $error->get_error_code() && $turn['age'] < self::START_SECONDS) {
 					Queue::schedule_runtime_wake($runtime_id, MINUTE_IN_SECONDS, 'start_again');
 					continue;
+				}
+				if (!isset($event['attributes']['site_started'])) {
+					continue; // Whoever sent the message still runs it, after the turns before it.
 				}
 				$claim = Queue::claim($runtime_id, null, $event['conversation_id'], MINUTE_IN_SECONDS, $event['attributes']['request_id']);
 				if (null !== $claim) {

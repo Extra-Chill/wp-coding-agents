@@ -558,6 +558,18 @@ $can_start = true;
 add_filter( 'wp_coding_agents_site_starts_runtime', static function( bool $starts, string $runtime_id ) use ( &$can_start ): bool { return $can_start && 'user-7-host' === $runtime_id; }, 10, 2 );
 $started = $room_turn( 'plain-one', 'run_room_job' );
 $elsewhere = $room_turn( 'plain-one', 'run_room_job_2', array( 'client_context' => array( 'runtime_id' => 'user-8-host' ) ) );
+// A message to two agents: its sender takes one turn at a time, so the site asks for the second.
+$alongside = static fn(): array => array_column( array_filter( array_map( static fn( array $row ): array => json_decode( $row['envelope'], true )['attributes'], $wpdb->rows ), static fn( array $attributes ): bool => isset( $attributes['alongside'] ) ), 'run_id' );
+$both = array( 'client_context' => array( 'runtime_id' => 'user-7-host', 'request_id' => 'message-both' ) );
+$room_turn( 'plain-one', 'run_both_one', $both );
+$room_turn( 'plain-two', 'run_both_two', $both );
+$asks_for = $alongside();
+$claims = array( $claim_room( 'ctx-room', 'message-both' ), $claim_room( 'ctx-room', 'message-both' ) );
+$room_turn( 'plain-one', 'run_both_reply', $both + array( '_agents_reply_to_agent' => true ) );
+$after_reply = $alongside();
+$claims[] = $claim_room( 'ctx-room', 'message-both' );
+foreach ( $claims as $claim ) { $ability( 'ack-runtime-turn', array( 'claim_id' => $claim['claim']['id'] ?? 0, 'lease_token' => $claim['claim']['lease_token'] ?? '' ) ); }
+$assert( 'the site asks for the second agent of a message, both turns can be claimed at once, and the sender keeps the turn a reply leads to', array( 'run_both_two' ) === $asks_for && $asks_for === $after_reply && array( 'plain-one', 'plain-two', 'plain-one' ) === array_map( static fn( mixed $claim ): mixed => $claim['claim']['event']['attributes']['agent'] ?? null, $claims ) );
 $can_start = false;
 $claimed = $claim_room( 'ctx-room', 'run_room_job' );
 $ability( 'ack-runtime-turn', array( 'claim_id' => $claimed['claim']['id'] ?? 0, 'lease_token' => $claimed['claim']['lease_token'] ?? '' ) );

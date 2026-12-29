@@ -149,7 +149,7 @@ namespace {
 
 	// Turns the site has WordPress.com answer: each answer it gives, how long the turn has waited, and what happens to it.
 	$runtime = 'user-7-wordpress-com';
-	$turn    = array( 'conversation_id' => 'room-1', 'attributes' => array( 'actor_user_id' => '7', 'run_id' => 'run-1', 'request_id' => 'run-1' ) );
+	$turn    = array( 'conversation_id' => 'room-1', 'attributes' => array( 'actor_user_id' => '7', 'run_id' => 'run-1', 'request_id' => 'run-1', 'site_started' => '1' ) );
 	$assert( 'starts only the runtime WordPress.com registered', Conversations::starts( false, $runtime ) && !Conversations::starts( false, 'user-7-laptop' ) );
 	foreach ( array(
 		'a turn WordPress.com took is left to it'     => array( array( 'code' => 200, 'body' => '{"answered":1}' ), 0, array(), array() ),
@@ -166,6 +166,13 @@ namespace {
 		$assert( $name, $outcome === Queue::$outcome && $replies === WpCodingAgents_Runtime_Chat::$replies && 0 === $user && 7 === $token_user );
 		wp_set_current_user( 7 );
 	}
+	$beside = $turn;
+	unset( $beside['attributes']['site_started'] );
+	Queue::$outcome = array();
+	Queue::$waiting = array( array( 'age' => 0, 'event' => $beside ) );
+	Queue::$queued  = array( array( 'id' => 1, 'lease_token' => 'lease', 'event' => $beside ) );
+	Conversations::start_turns( $runtime );
+	$assert( 'a refused turn that its sender also asks for is left to the sender', array() === Queue::$outcome && 1 === count( Queue::$queued ) );
 	$request = end( $sent );
 	$assert( 'asks for the turn by conversation and request', str_ends_with( $request[0], '/sites/42/ai/agent/site-agent/waiting-turns' ) && array( 'conversation_id' => 'room-1', 'request_id' => 'run-1' ) === json_decode( $request[1]['body'], true ) );
 	Queue::$started = Conversations::DAILY_LIMIT;
