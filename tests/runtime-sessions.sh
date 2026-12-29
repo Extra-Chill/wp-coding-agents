@@ -686,4 +686,61 @@ turn_session resume-batch other '[null,false]'
 turn_session 'bad id' agent '[null,false]'
 step "a turn's approval requests keep its conversation, and the turn can't decide them"
 
+# An agent sends work to another channel from its own turn, and gets a turn with the reply when that's done.
+cat > "$TMP/register-senders.php" <<'PHP'
+<?php
+foreach ( array( 'lead', 'helper' ) as $slug ) {
+    $result = wp_get_ability( 'wp-coding-agents/register-runtime-agent' )->execute( array( 'agent_slug' => $slug, 'label' => $slug ) );
+    if ( is_wp_error( $result ) ) { WP_CLI::error( $result ); }
+}
+PHP
+cat > "$TMP/send-work.php" <<'PHP'
+<?php
+use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
+
+$run = static function ( string $name, array $input ) {
+    $result = wp_get_ability( $name )->execute( $input );
+    if ( is_wp_error( $result ) ) { WP_CLI::error( $name . ': ' . $result->get_error_message() ); }
+    return $result;
+};
+$claim = static fn( string $agent ) => $run( 'wp-coding-agents/claim-runtime-turn', array( 'runtime_id' => 'user-' . get_current_user_id() . '-' . $agent ) )['claim'] ?? null;
+$finish = static function ( array $claim, string $reply ) use ( $run ): void {
+    $turn = array_intersect_key( $claim['event']['attributes'], array( 'run_id' => 1, 'claim_token' => 1 ) );
+    $run( 'agents/append-chat-run-messages', $turn + array( 'messages' => array( array( 'role' => 'assistant', 'content' => $reply ) ) ) );
+    $run( 'agents/set-chat-run-status', $turn + array( 'status' => 'completed' ) );
+    $run( 'wp-coding-agents/ack-runtime-turn', array( 'claim_id' => $claim['id'], 'lease_token' => $claim['lease_token'] ) );
+};
+$check = static function ( bool $ok, string $what ): void { if ( ! $ok ) { WP_CLI::error( $what ); } };
+$channels = array();
+foreach ( array( 'Origin', 'Target' ) as $name ) {
+    $channels[] = $id = $run( 'agents/create-channel', array( 'name' => $name, 'agent' => 'lead', 'members' => array( 'user:' . get_current_user_id() ) ) )['channel']['id'];
+    $run( 'agents/update-member', array( 'scope' => array( 'type' => 'channel', 'id' => (string) $id ), 'member' => 'agent:helper', 'operation' => 'set' ) );
+}
+$origin = $run( 'agents/create-conversation-session', array( 'main' => true, 'session_owner' => array( 'type' => 'channel', 'key' => (string) $channels[0] ) ) )['session']['session_id'];
+$send = static fn( string $agent ) => WP_Agent_Ability_Dispatcher::dispatch_for_model( 'agents/send-message', array(
+    'idempotency_key' => 'one', 'channel_id' => $channels[1], 'start_thread' => true, 'message' => 'Count the pages',
+    'mentions' => array( array( 'type' => 'agent', 'id' => 'helper' ) ),
+), WP_Agent_Ability_Dispatcher::CALLER_TOOL_EXECUTOR, $agent, null, null, $origin );
+
+$run( 'agents/chat', array( 'agent' => 'lead', 'session_id' => $origin, 'message' => 'Get help', 'mentions' => array( array( 'type' => 'agent', 'id' => 'lead' ) ) ) );
+$check( is_wp_error( $send( 'lead' ) ), 'An agent sent before its runtime held the turn.' );
+$asked = $claim( 'lead' );
+$check( is_wp_error( $send( 'helper' ) ), "An agent sent from another agent's turn." );
+$sent = $send( 'lead' );
+$check( ! is_wp_error( $sent ), is_wp_error( $sent ) ? $sent->get_error_message() : '' );
+$finish( $asked, 'I asked helper.' );
+$check( is_wp_error( $send( 'lead' ) ), 'An agent sent after its turn.' );
+$check( null === $claim( 'lead' ), 'The agent was called back before the work was done.' );
+$finish( $claim( 'helper' ), 'There are 7 pages.' );
+$back = $claim( 'lead' );
+$check( $origin === ( $back['event']['conversation_id'] ?? null ) && 'Get help' !== $back['event']['message'], 'The agent was not called back where it was asked.' );
+$context = static fn() => $run( 'agents/compose-chat-context', array( 'agent' => 'lead', 'session_id' => $origin ) )['text'];
+$check( str_contains( $context(), 'There are 7 pages.' ), 'The reply is not in the context of the turn.' );
+$finish( $back, 'Helper counted them.' );
+$check( ! str_contains( $context(), 'There are 7 pages.' ), 'The reply outlived its turn.' );
+PHP
+wp --user=agent eval-file "$TMP/register-senders.php"
+wp --user=agent eval-file "$TMP/send-work.php"
+step 'an agent sends work to another channel only from its own claimed turn, and is called back with the reply'
+
 echo 'PASS: runtime sessions round-trip through the site-local runtime table'

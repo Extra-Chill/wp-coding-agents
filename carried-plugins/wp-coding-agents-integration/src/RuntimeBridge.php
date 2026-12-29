@@ -56,6 +56,8 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			add_action( 'wp_coding_agents_runtime_wake', array( self::class, 'wake_runtime' ), 10, 2 );
 			if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				WP_CLI::add_command( 'coding-agents inbound', array( self::class, 'cli' ) );
+				// A runtime's commands run outside Agents API's own loop, so this tells it which turn they belong to.
+				add_filter( 'agents_api_current_chat_claim', array( self::class, 'claimed_turn' ), 10, 3 );
 			}
 		}
 
@@ -552,6 +554,34 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			);
 		}
 
+		/**
+		 * The run and claim of the chat turn an agent's runtime is working on in this conversation,
+		 * from the event its runtime holds.
+		 *
+		 * @param mixed $claim What another host found.
+		 * @return mixed `run_id`, `token` and `workspace`, or what it was given.
+		 */
+		public static function claimed_turn( $claim, string $agent, string $conversation_id ) {
+			global $wpdb;
+			if ( null !== $claim ) { return $claim; }
+			$rows = $wpdb->get_col( $wpdb->prepare(
+				"SELECT envelope FROM " . self::table() . " WHERE status = 'leased' AND lease_expires_at >= %s AND envelope LIKE %s ORDER BY id DESC",
+				current_time( 'mysql', true ),
+				'%' . $wpdb->esc_like( '"conversation_id":' . wp_json_encode( $conversation_id ) ) . '%'
+			) );
+			foreach ( $rows as $row ) {
+				$event = json_decode( $row, true );
+				$turn  = $event['attributes'] ?? array();
+				if ( 'chat_message' !== ( $event['type'] ?? null ) || $conversation_id !== ( $event['conversation_id'] ?? null ) || $agent !== ( $turn['agent'] ?? null ) || ! isset( $turn['run_id'], $turn['claim_token'] ) ) { continue; }
+				return array(
+					'run_id'    => $turn['run_id'],
+					'token'     => $turn['claim_token'],
+					'workspace' => isset( $turn['workspace_type'], $turn['workspace_id'] ) ? WP_Agent_Workspace_Scope::from_parts( $turn['workspace_type'], $turn['workspace_id'] ) : null,
+				);
+			}
+			return null;
+		}
+
 		/** Whether a message already has a turn on this runtime that isn't done, or one that nobody has claimed yet. */
 		public static function has_open_turn( string $runtime_id, string $conversation_id, string $request_id, bool $unclaimed ): bool {
 			global $wpdb;
@@ -637,6 +667,8 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 	class WpCodingAgents_Runtime_Chat {
 		private const SOURCE = 'agents-chat';
+		/** What an agent is asked when all the work it sent to other conversations has ended. Nobody wrote it, so it's never saved. */
+		private const WORK_DONE = 'The work you sent to other conversations has ended. The replies are in the context of this turn.';
 		public const RUN_WRITE_NAMESPACE = 'wp-coding-agents/v1';
 		public const RUN_WRITE_ROUTE = '/run-write';
 		private const RUN_WRITE_ABILITIES = array(
@@ -1100,7 +1132,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 		 *
 		 * A routed turn answers the input's message or, without one, the newest text from a person,
 		 * or from another agent when that agent's reply triggered the turn. Its history is the text
-		 * since this agent last spoke, without the message being answered. Any other turn gets the
+		 * since this agent last spoke, without the message being answered. A turn that only tells the
+		 * agent its work in other conversations is done answers no message there. Any other turn gets the
 		 * input's message and the whole transcript.
 		 *
 		 * @return array{message:?string,history:list<array<string,mixed>>,last_message_id:?string}|WP_Error
@@ -1115,8 +1148,9 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 
 			$routed = ! empty( $input['_agents_routed_turn'] );
 			$given = self::text( $input['message'] ?? null );
-			$message = $given;
-			$find_answered = $routed;
+			$work_done = $routed && isset( $input['_agents_send_callback_for'] );
+			$message = $work_done ? self::WORK_DONE : $given;
+			$find_answered = $routed && ! $work_done;
 			$own_seen = false;
 			$history = array();
 			foreach ( array_reverse( $session['messages'] ) as $entry ) {

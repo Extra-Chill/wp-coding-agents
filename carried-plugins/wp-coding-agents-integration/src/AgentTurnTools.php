@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace WpCodingAgents\Integration;
 
+use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
+
 if (!defined('ABSPATH')) {
 	exit;
 }
@@ -73,6 +75,11 @@ final class AgentTurnTools {
 		$parameters = json_decode((string) stream_get_contents(STDIN), true);
 		if (!is_array($parameters)) {
 			\WP_CLI::error('The parameters must be a JSON object on stdin.');
+		}
+		// The tool runs as the agent's owner, who may not be in the conversation the turn belongs to.
+		$session_id = (string) getenv('WP_AGENT_SESSION_ID');
+		if (is_callable(array(WP_Agent_Ability_Dispatcher::class, 'host_chat_claim')) && null !== WP_Agent_Ability_Dispatcher::host_chat_claim($assoc['agent'], $session_id)) {
+			add_filter('agents_api_current_session_id', static fn(): string => $session_id, 11);
 		}
 		$result = self::ability('datamachine/run-agent-tool', array('agent_slug' => $assoc['agent'], 'tool' => $args[0], 'parameters' => $parameters));
 		if (is_wp_error($result)) {
