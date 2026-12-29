@@ -51,7 +51,7 @@ fs.writeFileSync(state, JSON.stringify({
   statusLog: [],
   queuedInput: [],
   cancelled: false,
-  claims: { run_1: 'tok_1', run_2: 'tok_2', run_3: 'tok_3', run_4: 'tok_4', run_5: 'tok_5', run_6: 'tok_6', run_7: 'tok_7', run_8: 'tok_8' },
+  claims: { run_1: 'tok_1', run_2: 'tok_2', run_3: 'tok_3', run_4: 'tok_4', run_5: 'tok_5', run_6: 'tok_6', run_7: 'tok_7', run_8: 'tok_8', run_actions: 'tok_actions', run_upload: 'tok_upload', run_action_reply: 'tok_action_reply', run_upload_reply: 'tok_upload_reply', run_reply_failure: 'tok_reply_failure' },
   links: { 'wordpress:7': 7, 'discord:ALICE': 7 },
   roles: { 7: 'admin' },
 }))
@@ -81,12 +81,12 @@ if (ability === 'wp-coding-agents/start-runtime-chat-run') {
 if (!input.run_id || state.claims[input.run_id] !== input.claim_token) fail('agents_chat_run_claim_invalid', 'The presented claim token does not match the reserved run.')
 if (ability === 'agents/append-chat-run-messages') {
   // Regression: upload readiness must not depend on WP completing in 50ms.
-  if (input.messages.some((message) => message.payload?.kind === 'file_request')) {
+  if (input.messages.some((message) => message.payload?.input_required?.max_files > 0)) {
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
   const unsupported = input.messages.find((message) => !['text', 'input_required', 'approval_required'].includes(message.type))
   if (unsupported) fail('ability_invalid_input', unsupported.type)
-  const ids = input.messages.map((message) => { const id = 'm' + (++state.seq); state.messages.push({ id, run_id: input.run_id, message }); return { id } })
+  const ids = input.messages.map((message) => { const id = message.id ?? 'm' + (++state.seq); state.messages.push({ id, run_id: input.run_id, message }); return { id } })
   save(); out({ run_id: input.run_id, messages: ids })
 }
 if (ability === 'agents/update-chat-run-message') {
@@ -124,6 +124,15 @@ fail('unknown_ability', ability)
 fs.writeFileSync(stubPath, `export const calls = []
 export const runtimes = new Map()
 export const parentResolver = {}
+export const questionReplies = []
+export function getAgentBackendProvider() {
+  return { getBackend: (directory) => directory === '/site' ? { sessions: {
+    async replyQuestion(reply) {
+      questionReplies.push(reply)
+      if (reply.requestId === 'fail') return new Error('backend rejected reply')
+    },
+  } } : undefined }
+}
 export async function prepareChatAttachments([{ name, mimetype, bytes }]) {
   calls.push(['attachment', { name, mimetype, bytes }])
   return mimetype.startsWith('image/')
@@ -308,36 +317,53 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assert.deepEqual([recent[0].author, recent[0].fromBot, recent[0].text], ['7', false, 'deploy the fix'])
   assert.deepEqual([recent[1].fromBot, recent[1].text], [true, 'Streamed and edited'])
 
-  stage = 'question request'
-  // --- A question round-trips: input_required message out (the run status
-  // stays canonical `running` while waiting), claim-chat-run-input back.
-  await chat.interactions.question({ sessionId: 's1', directory: '/site', requestId: 'q1', input: { question: 'Which color?', options: ['red', 'blue'] } })
-  assert.equal(chat.interactions.hasQuestion(), true)
-  const question = readState().messages.at(-1)
-  assert.deepEqual([question.message.type, question.message.content, question.message.payload.kind, question.message.payload.request_id], ['input_required', 'Which color?', 'question', 'q1'])
-  assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_1', status: 'running' })
-  setState({ queuedInput: [{ queued_message_id: 'queued_u1', session_id: 'wpca-1', run_id: 'run_1', agent: 'franklin', message: 'blue', attachments: [], client_context: {}, created_at: '2026-01-01T00:00:00+00:00' }] })
-  const answered = await post(inputEvent('run_1', 1))
-  assert.deepEqual([answered.status, answered.body.answered], [200, true])
-  assert(readCalls().some((entry) => entry.ability === 'agents/claim-chat-run-input' && entry.input.run_id === 'run_1' && entry.input.claim_token === 'tok_1'))
-  assert.equal(chat.interactions.hasQuestion(), false)
-  assert.equal(rt.incoming.at(-1).prompt, 'blue')
+  stage = 'sequential questions'
+  const interaction = { sessionId: 's1', directory: '/site' }
+  const colors = [{ label: 'red', description: 'Warm' }, { label: 'blue', description: 'Cool' }]
+  const colorQuestion = { question: 'Which colors?', header: 'Colors', options: colors, multiple: true, custom: false }
+  const nameQuestion = { question: 'What name?', header: 'Name', options: [] }
+  const ask = (requestId, ...questions) => chat.interactions.question({ ...interaction, requestId, input: { questions } })
+  const latestQuestion = () => readState().messages.at(-1)
+  const expectInput = (runId, content, input_required) => {
+    assert.equal(latestQuestion().run_id, runId)
+    const { id, ...message } = latestQuestion().message
+    assert.equal(id, latestQuestion().id)
+    assert.deepEqual(message, { role: 'assistant', type: 'input_required', content, payload: { input_required } })
+  }
+  const answerQuestion = async (runId, n, message, attachments = []) => {
+    setState({ queuedInput: [{ queued_message_id: `queued_u${n}`, run_id: runId, message, attachments, question_id: latestQuestion().id }] })
+    const response = await post(inputEvent(runId, n))
+    assert.deepEqual([response.status, response.body.answered], [200, true])
+  }
+  const beforeAnswers = rt.incoming.length
+  const beforeQuestions = readState().messages.length
+  await ask('q1', colorQuestion, nameQuestion)
+  expectInput('run_1', 'Which colors?', { choices: colors, multiple: true, allow_text: false, max_files: 0 })
+  assert.equal(readState().messages.length, beforeQuestions + 1)
+  await answerQuestion('run_1', 1, 'red, blue')
+  assert.deepEqual(stub.questionReplies, [])
+  expectInput('run_1', 'What name?', { choices: [], multiple: false, allow_text: true, max_files: 0 })
+  const answerFile = { name: 'approval.txt', mimeType: 'text/plain', bytes: 'b2s=' }
+  await answerQuestion('run_1', 2, 'Sky', [answerFile])
+  assert.deepEqual(stub.questionReplies, [{ requestId: 'q1', directory: '/site', answers: [['red', 'blue'], ['Sky\n\n<attachment>ok</attachment>']] }])
+  assert.equal(readState().messages.length, beforeQuestions + 2, 'the site saves answers, not the plugin')
+  assert.equal(rt.incoming.length, beforeAnswers)
   assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_1', status: 'running' })
 
-  // --- An upload request resolves with the answer's attachment URLs.
-  const uploadPromise = chat.interactions.upload({ sessionId: 's1', directory: '/site', prompt: 'Attach the logs', maxFiles: 2 })
-  stage = 'upload request readiness'
-  // upload() first awaits append + heartbeat child processes. A fixed sleep
-  // can send the answer before pendingQuestion is installed, losing it forever.
-  while (!chat.interactions.hasQuestion()) {
-    await new Promise((resolve) => setTimeout(resolve, 10))
+  stage = 'decline upload'
+  const askUpload = async () => {
+    const result = chat.interactions.upload({ ...interaction, prompt: 'Attach the logs', maxFiles: 2 })
+    // Let the WordPress write finish before delivering the answer.
+    const deadline = Date.now() + 5000
+    while (latestQuestion().message.payload?.input_required?.max_files !== 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
+    assert(chat.interactions.hasQuestion())
+    return { result }
   }
-  setState({ queuedInput: [{ queued_message_id: 'queued_u2', session_id: 'wpca-1', run_id: 'run_1', agent: 'franklin', message: '', attachments: [{ type: 'file', url: 'https://example.com/debug.log' }], client_context: {}, created_at: '2026-01-01T00:00:01+00:00' }] })
-  const beforeUpload = rt.incoming.length
-  await post(inputEvent('run_1', 2))
-  stage = 'upload answer resolution'
-  assert.deepEqual(await uploadPromise, ['https://example.com/debug.log'])
-  assert.equal(rt.incoming.length, beforeUpload, 'an upload consumed by the interaction is not enqueued again')
+  const { result: declinedUpload } = await askUpload()
+  expectInput('run_1', 'Attach the logs', { choices: [], multiple: false, allow_text: true, max_files: 2 })
+  await answerQuestion('run_1', 3, 'No logs available')
+  assert.deepEqual(await declinedUpload, [])
+  assert.equal(rt.incoming.at(-1).prompt, 'No logs available')
 
   stage = 'permission request'
   // --- Permission requests become canonical approval_required.
@@ -353,15 +379,15 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   // --- An answer that arrives as a new agents/chat turn supersedes the
   // waiting run explicitly: linking event + terminal status for run_1, then
   // the new run adopts the session and delivers the answer (#778).
-  await chat.interactions.question({ sessionId: 's1', directory: '/site', requestId: 'q2', input: { question: 'Deploy to production?' } })
-  assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_1', status: 'running' })
-  const answerFile = { name: 'approval.txt', mimeType: 'text/plain', bytes: 'b2s=' }
-  const beforeAnswer = stub.calls.filter(([name]) => name === 'attachment').length
-  const answeredTurn = await post(turnEvent('run_4', 'tok_4', { message: 'yes, ship it', attachments: [answerFile] }))
-  assert.equal(stub.calls.filter(([name]) => name === 'attachment').length, beforeAnswer + 1)
+  await ask('q2', nameQuestion, colorQuestion)
+  const replacedQuestion = latestQuestion().id
+  const beforeTakeover = rt.incoming.length
+  const answeredTurn = await post(turnEvent('run_4', 'tok_4', { message: 'Sky' }))
   assert.deepEqual([answeredTurn.status, answeredTurn.body.answered], [200, true])
   assert.equal(chat.interactions.hasQuestion(), false)
-  assert.equal(rt.incoming.at(-1).prompt, 'yes, ship it\n\n<attachment>ok</attachment>')
+  assert.equal(rt.incoming.length, beforeTakeover)
+  assert.deepEqual(stub.questionReplies.at(-1), { requestId: 'q2', directory: '/site', answers: [['Sky'], []] })
+  assert(readState().events.some((event) => event.run_id === 'run_1' && event.type === 'question_cancelled' && event.metadata.message_id === replacedQuestion))
   const superseded = readState().events.find((event) => event.type === 'run_superseded')
   assert.deepEqual([superseded.run_id, superseded.metadata.next_run_id], ['run_1', 'run_4'], 'the stranded run is linked to its successor')
   assert(readState().statusLog.some((entry) => entry.run_id === 'run_1' && entry.status === 'completed'), 'the superseded run ended in a terminal status')
@@ -382,6 +408,46 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   // The main session going idle completes the run.
   await actions.session_idle({ threadId, sessionId: 'main-1' })
   assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_4', status: 'completed' })
+
+  stage = 'idle action buttons'
+  const buttons = [{ label: 'Proceed', color: 'green' }]
+  await post(turnEvent('run_actions', 'tok_actions'))
+  await chat.interactions.actions({ ...interaction, buttons })
+  expectInput('run_actions', 'Choose an action to continue.', { choices: [{ label: 'Proceed' }], multiple: false, allow_text: true, max_files: 0 })
+  await actions.session_idle({ threadId })
+  assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_actions', status: 'running' })
+  await answerQuestion('run_actions', 4, 'Proceed')
+  assert.equal(rt.incoming.at(-1).prompt, 'Proceed')
+  await actions.session_idle({ threadId })
+  assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_actions', status: 'completed' })
+
+  stage = 'action and upload takeovers'
+  await post(turnEvent('run_upload', 'tok_upload'))
+  await chat.interactions.actions({ ...interaction, buttons })
+  await actions.session_idle({ threadId })
+  const actionTurn = await post(turnEvent('run_action_reply', 'tok_action_reply', { message: 'Use a different approach' }))
+  assert.equal(actionTurn.body.answered, true)
+  assert.equal(rt.incoming.at(-1).prompt, 'Use a different approach')
+  assert.deepEqual(readState().statusLog.slice(-2), [{ run_id: 'run_upload', status: 'completed' }, { run_id: 'run_action_reply', status: 'running' }])
+  const { result: uploaded } = await askUpload()
+  const beforeFileTurn = rt.incoming.length
+  const fileTurn = await post(turnEvent('run_upload_reply', 'tok_upload_reply', { message: '', attachments: [{ url: 'https://example.com/debug.log' }] }))
+  assert.equal(fileTurn.body.answered, true)
+  assert.deepEqual(await uploaded, ['https://example.com/debug.log'])
+  assert.equal(rt.incoming.length, beforeFileTurn)
+  assert.deepEqual(readState().statusLog.slice(-2), [{ run_id: 'run_action_reply', status: 'completed' }, { run_id: 'run_upload_reply', status: 'running' }])
+  await actions.session_idle({ threadId })
+
+  stage = 'rejected question reply'
+  await post(turnEvent('run_reply_failure', 'tok_reply_failure', { message: 'Please ask again' }))
+  await ask('fail', nameQuestion)
+  const beforeFailedReply = rt.aborted.length
+  await answerQuestion('run_reply_failure', 5, 'Sky')
+  assert.equal(rt.aborted.length, beforeFailedReply + 1, 'a refused reply does not leave the backend waiting')
+  await actions.session_idle({ threadId })
+  assert.match(latestQuestion().message.content, /couldn’t pass your answer to the agent/i)
+  assert.equal(chat.interactions.hasQuestion(), false)
+  assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_reply_failure', status: 'failed' })
 
   // --- The real inbound-event-connector delivers the next queued turn.
   const bindir = path.join(temp, 'bin')
@@ -416,13 +482,18 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   })
   assert(fs.readFileSync(controlLog, 'utf8').includes('ack 21 --lease-token=lease-21'), 'connector acked after the platform accepted the turn')
   assert.equal(rt.incoming.at(-1).prompt, '<attachment>notes</attachment>', 'the connector delivers a file-only turn')
-  assert.equal(readState().events.filter((event) => event.type === 'run_superseded').length, 1, 'an already-finalized run is not superseded again')
+  assert(!readState().events.some((event) => event.type === 'run_superseded' && event.metadata.next_run_id === 'run_2'), 'an already-finalized run is not superseded again')
 
   // --- agents/cancel-chat-run aborts: the queued chat_cancel stops the
   // session and finalizes the run as cancelled.
+  await ask('cancel', nameQuestion)
+  const cancelledQuestion = latestQuestion().id
+  const aborts = rt.aborted.length
   const cancelled = await post({ source: 'agents-chat', external_id: 'cancel-run_2', type: 'chat_cancel', conversation_id: 'wpca-1', runtime_id: RUNTIME_ID, message: 'cancel', attributes: { run_id: 'run_2', actor_user_id: '7' } })
   assert.deepEqual([cancelled.status, cancelled.body.cancelled], [200, true])
-  assert.equal(rt.aborted.length, 1)
+  assert.equal(rt.aborted.length, aborts + 1)
+  assert.equal(chat.interactions.hasQuestion(), false)
+  assert.deepEqual(readState().events.at(-1), { run_id: 'run_2', type: 'question_cancelled', metadata: { message_id: cancelledQuestion } })
   assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_2', status: 'cancelled' })
 
   // --- Every status heartbeat doubles as cancellation observation: a
@@ -431,18 +502,17 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   setState({ cancelled: true })
   stage = 'cancellation heartbeat'
   await actions.session_idle({ threadId, sessionId: 'main-1' })
-  assert.equal(rt.aborted.length, 2, 'the cancelled echo aborted the session')
+  assert.equal(rt.aborted.length, aborts + 2, 'the cancelled echo aborted the session')
   assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_3', status: 'cancelled' })
   setState({ cancelled: false })
 
-  // --- A Roadie-side abort finalizes the run as cancelled (#777): Roadie's
-  // abortActiveRunInternal calls interactions.cancelQuestion() (the only
-  // abort-time signal the platform receives; roadie#300) and the abort then
-  // settles as a plain session_idle.
+  stage = 'Roadie-side abort while already idle'
   await post(turnEvent('run_6', 'tok_6', { message: 'take it back' }))
-  stage = 'Roadie-side abort and idle'
+  await chat.interactions.actions({ ...interaction, buttons })
+  await actions.session_idle({ threadId })
+  const cancelledButtons = latestQuestion().id
   await chat.interactions.cancelQuestion()
-  await actions.session_idle({ threadId, sessionId: 'main-1' })
+  assert.deepEqual(readState().events.at(-1), { run_id: 'run_6', type: 'question_cancelled', metadata: { message_id: cancelledButtons } })
   assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_6', status: 'cancelled' })
 
   // The abort observation does not leak into the next run: a fresh turn's

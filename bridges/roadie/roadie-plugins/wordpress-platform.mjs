@@ -191,13 +191,15 @@ async function readAttachment(attachment, siteUrl) {
   return { name: name || path.basename(url.pathname) || 'attachment', mimetype, bytes: Buffer.concat(chunks, size) }
 }
 
-async function prepareAttachments(runtime, attachments, siteUrl) {
+async function prepareAttachments(runtime, attachments, siteUrl, textOnly = false) {
   const context = []
   const images = []
   for (const [index, attachment] of attachments.entries()) {
     try {
       if (typeof runtime.prepareChatAttachments !== 'function') throw new Error('Roadie attachment intake is unavailable')
       const file = await readAttachment(attachment, siteUrl)
+      // Question replies take text only; give the agent a local path for images and PDFs.
+      if (textOnly && (file.mimetype.startsWith('image/') || file.mimetype === 'application/pdf')) file.mimetype = 'application/octet-stream'
       const result = await runtime.prepareChatAttachments([{ ...file, name: String(file.name) }])
       if (result instanceof Error) throw new Error('Roadie could not prepare the file')
       if (result.context) context.push(result.context)
@@ -311,7 +313,8 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
   let name = conversationId
   let abortRequested = null
   let abortObserved = false // Roadie-initiated abort seen since the run began
-  let pendingQuestion = null // { kind, requestId?, messageId, maxFiles?, resolveUpload? }
+  let actionIdle = false // suppress the idle that opened the buttons, even if answered quickly
+  let pendingQuestion = null
   const permissions = new Map() // contextHash -> Set(requestId)
   const unconfirmed = new Map() // text of a part whose write failed -> its message id
   let lostReplyRun = null // the run whose latest part could not be written
@@ -327,7 +330,7 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
     const run = requireRun()
     const result = await writer.status(run, status)
     if (TERMINAL_STATUSES.has(status) || TERMINAL_STATUSES.has(result?.status)) finalized.add(run.runId)
-    if (result?.cancelled === true && abortRequested) await abortRequested('cancelled')
+    if (status !== 'cancelled' && result?.cancelled === true && abortRequested) await abortRequested(run.runId)
     return result
   }
 
@@ -339,6 +342,48 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
 
   const writeNotice = async (id, content) => {
     try { await writer.events(requireRun(), [{ type: 'notice', message: content, metadata: { notice_id: id } }]) } catch (error) { return asError(error) }
+  }
+
+  const cancelInput = (run, id) => writer.events(run, [{ type: 'question_cancelled', metadata: { message_id: id } }]).catch(() => {})
+
+  const showInput = async (pending, text, { choices = [], multiple = false, allow_text = true, max_files = 0 }) => {
+    const run = requireRun()
+    const payload = { input_required: { choices, multiple, allow_text, max_files } }
+    // Listen before the write returns: a quick answer can arrive first.
+    const id = crypto.randomUUID()
+    pendingQuestion = { ...pending, run, messageId: id }
+    if (pending.kind === 'actions') actionIdle = true
+    try {
+      await appendOne({ id, ...envelope('input_required', text, payload) }, text)
+    } catch (error) {
+      if (pendingQuestion?.messageId === id) pendingQuestion = null
+      actionIdle = false
+      throw error
+    }
+    if (currentRun !== run || abortObserved || finalized.has(run.runId)) {
+      if (pendingQuestion?.messageId === id) pendingQuestion = null
+      pending.resolveUpload?.([])
+      await cancelInput(run, id)
+      return
+    }
+    await heartbeat('running')
+  }
+
+  const showQuestion = (pending) => {
+    const { question, options, multiple, custom } = pending.questions[pending.answers.length]
+    return showInput(pending, question, {
+      choices: options.map(({ label, description }) => ({ label, description })),
+      multiple,
+      allow_text: custom,
+    })
+  }
+
+  const closeQuestion = async (run) => {
+    const pending = pendingQuestion
+    if (!pending || pending.run !== run) return null
+    pendingQuestion = null
+    await cancelInput(run, pending.messageId)
+    return pending
   }
 
   const interactions = {
@@ -359,46 +404,27 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
       return true
     },
     clearPermission(contextHash) { permissions.delete(contextHash) },
-    // Question → canonical input_required *message*; the run status stays
-    // `running` (there is no input_required run status in the agents-api
-    // vocabulary) and the heartbeat doubles as cancellation observation. The
-    // answer arrives through agents/queue-chat-message → chat_input and is
-    // drained with agents/claim-chat-run-input for this same run (#778).
-    async question({ requestId, input }) {
-      const text = typeof input?.question === 'string' && input.question ? input.question : 'The agent needs an answer to continue.'
-      const { id } = await appendOne(envelope('input_required', text, { kind: 'question', request_id: requestId, question: input }), text)
-      pendingQuestion = { kind: 'question', requestId, messageId: id }
-      await heartbeat('running')
+    async question({ requestId, directory, input }) {
+      if (input.questions.length) await showQuestion({ kind: 'question', requestId, directory, questions: input.questions, answers: [] })
     },
     async actions({ buttons }) {
-      const labels = (Array.isArray(buttons) ? buttons : []).map((button) => button?.label).filter((label) => typeof label === 'string' && label)
-      const text = labels.length ? labels.join(' | ') : 'Choose an action to continue.'
-      const { id } = await appendOne(envelope('input_required', text, { kind: 'actions', buttons }), text)
-      pendingQuestion = { kind: 'actions', messageId: id }
-      await heartbeat('running')
+      await showInput({ kind: 'actions' }, 'Choose an action to continue.', { choices: buttons.map(({ label }) => ({ label })) })
     },
-    // Upload → file request; resolves with the attachment URLs of the answer.
     async upload({ prompt, maxFiles }) {
-      const text = typeof prompt === 'string' && prompt ? prompt : 'Attach the requested files.'
-      const { id } = await appendOne(envelope('input_required', text, { kind: 'file_request', prompt: text, max_files: maxFiles }), text)
-      await heartbeat('running')
-      return new Promise((resolve) => { pendingQuestion = { kind: 'upload', messageId: id, maxFiles, resolveUpload: resolve } })
+      let resolveUpload
+      const answer = new Promise((resolve) => { resolveUpload = resolve })
+      await showInput({ kind: 'upload', maxFiles, resolveUpload }, prompt, { max_files: maxFiles })
+      return answer
     },
     hasQuestion: () => pendingQuestion !== null,
     hasPending: () => pendingQuestion !== null || permissions.size > 0,
     async cancelQuestion() {
-      // Roadie core calls cancelQuestion exactly once, in
-      // abortActiveRunInternal (thread-session-runtime.ts), on every
-      // Roadie-initiated abort — the only signal the platform receives at
-      // abort time (no session_aborted action exists; roadie#300). Remember
-      // it so the settling session_idle finalizes the run as cancelled
-      // rather than completed (#777).
       abortObserved = true
-      if (!pendingQuestion) return
-      const cancelled = pendingQuestion
-      pendingQuestion = null
-      if (cancelled.resolveUpload) cancelled.resolveUpload([])
-      if (currentRun) await writer.events(currentRun, [{ type: 'question_cancelled', metadata: { message_id: cancelled.messageId } }]).catch(() => {})
+      const run = currentRun
+      const cancelled = await closeQuestion(run)
+      cancelled?.resolveUpload?.([])
+      // An interaction can be aborted without another idle event.
+      if (cancelled && currentRun === run && !finalized.has(run.runId)) await heartbeat('cancelled').catch(() => {})
     },
     dispose() {
       if (pendingQuestion?.resolveUpload) pendingQuestion.resolveUpload([])
@@ -481,12 +507,15 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
     async adoptRun(run) {
       const previous = currentRun
       if (previous && previous.runId !== run.runId && !finalized.has(previous.runId)) {
+        const cancelled = await closeQuestion(previous)
+        cancelled?.resolveUpload?.([])
         await writer.events(previous, [{ type: 'run_superseded', metadata: { next_run_id: run.runId } }]).catch(() => {})
         await writer.status(previous, lostReplyRun === previous ? 'failed' : 'completed').catch(() => {})
         finalized.add(previous.runId)
       }
       currentRun = run
       abortObserved = false
+      actionIdle = false
       unconfirmed.clear()
     },
     markFinalized(runId) { finalized.add(runId) },
@@ -494,27 +523,22 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
     currentRun: () => currentRun,
     /** Whether the current run's latest part never reached the site. */
     replyLost: () => currentRun !== null && lostReplyRun === currentRun,
-    /** True once if Roadie aborted since the current run began. */
-    consumeAbortObservation() { const seen = abortObserved; abortObserved = false; return seen },
+    wasAborted: () => abortObserved,
+    observeAbort() { abortObserved = true },
     onAbortRequested(fn) { abortRequested = fn },
     recordIncoming(text, userId) { history.push({ id: `wp-user-${history.length + 1}`, author: String(userId), fromBot: false, text }) },
-    /** Deliver drained answers to the pending interaction, if any. */
-    async deliverAnswers(answers) {
-      if (!pendingQuestion || !answers.length) return null
+    showQuestion,
+    closeQuestion,
+    keepIdleOpen() {
+      const keep = actionIdle || pendingQuestion !== null
+      actionIdle = false
+      return keep
+    },
+    takeAnswer(run, questionId) {
+      if (!pendingQuestion || pendingQuestion.run !== run || pendingQuestion.messageId !== questionId) return null
       const pending = pendingQuestion
       pendingQuestion = null
-      if (pending.kind === 'upload') {
-        const files = answers
-          .flatMap((answer) => (Array.isArray(answer.attachments) ? answer.attachments : []))
-          .map((attachment) => attachment?.url)
-          .filter((url) => typeof url === 'string' && url)
-          .slice(0, Math.max(1, Number(pending.maxFiles) || 1))
-        pending.resolveUpload(files)
-        if (currentRun) await heartbeat('running').catch(() => {})
-        return { kind: 'upload', files }
-      }
-      if (currentRun) await heartbeat('running').catch(() => {})
-      return { kind: pending.kind, requestId: pending.requestId, answers }
+      return pending
     },
   }
 }
@@ -558,10 +582,10 @@ export async function loadRuntimeApi(env = process.env, argv = process.argv) {
   const base = resolveRuntimeDir(argv[1])
   const api = {}
   for (const name of RUNTIME_MODULES) Object.assign(api, await import(pathToFileURL(path.join(base, name)).href))
-  const attachments = path.join(base, 'chat-platform/attachments.js')
-  if (fs.existsSync(attachments)) Object.assign(api, await import(pathToFileURL(attachments).href))
-  const schedule = path.join(base, 'task-schedule.js')
-  if (fs.existsSync(schedule)) Object.assign(api, await import(pathToFileURL(schedule).href))
+  for (const name of ['chat-platform/attachments.js', 'task-schedule.js', 'agent-backend/registry.js']) {
+    const module = path.join(base, name)
+    if (fs.existsSync(module)) Object.assign(api, await import(pathToFileURL(module).href))
+  }
   if (typeof api.getOrCreateRuntime !== 'function') throw new Error('The Roadie runtime modules do not expose getOrCreateRuntime; set WP_CODING_AGENTS_ROADIE_RUNTIME_MODULE')
   return api
 }
@@ -581,16 +605,21 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     const writer = createRunWriter(found.binding)
     const threadState = createWordPressChatThread({ contextKey: found.contextKey, conversationId, writer })
     state = { conversationId, contextKey: found.contextKey, binding: found.binding, writer, threadState, runs: new Map(), runtime: null }
-    threadState.onAbortRequested(() => abortState(state))
+    threadState.onAbortRequested((runId) => abortState(state, runId))
     states.set(threadId, state)
     return state
   }
 
   const abortState = async (state, runId) => {
-    const threadId = state.threadState.thread.id
+    const { threadState } = state
+    const run = (runId && state.runs.get(runId)) ?? threadState.currentRun()
+    if (run !== threadState.currentRun()) return
+    threadState.observeAbort()
+    const closed = await threadState.closeQuestion(run)
+    closed?.resolveUpload?.([])
+    if (run !== threadState.currentRun()) return
     if (state.runtime) await state.runtime.abortActiveRun('Cancelled from WordPress')
-    else if (runtime?.disposeRuntime) runtime.disposeRuntime(threadId)
-    const run = (runId && state.runs.get(runId)) ?? state.threadState.currentRun()
+    else if (runtime?.disposeRuntime) runtime.disposeRuntime(threadState.thread.id)
     if (run) {
       await state.writer.status(run, 'cancelled').catch(() => {})
       state.threadState.markFinalized(run.runId)
@@ -658,6 +687,56 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     })
   }
 
+  const deliverAnswer = async (state, parsed, pending, answer) => {
+    const { threadState } = state
+    const run = threadState.currentRun()
+    const takeover = pending.run !== run
+    const attachments = Array.isArray(answer.attachments) ? answer.attachments : []
+    if (pending.kind === 'question') {
+      const question = pending.questions[pending.answers.length]
+      const labels = question.options.map(({ label }) => label)
+      const text = answer.content.trim()
+      let choices = text ? [text] : []
+      if (question.multiple && !labels.includes(text)) {
+        const parts = text.split(/[,\n]/).map((part) => part.trim()).filter(Boolean)
+        if (parts.every((part) => labels.includes(part))) choices = parts
+      }
+      const files = await prepareAttachments(runtime, attachments, run.writeUrl, true)
+      if (threadState.currentRun() !== run || threadState.wasAborted()) return
+      if (files.context.length) choices.push([choices.pop(), ...files.context].filter(Boolean).join('\n\n'))
+      pending.answers.push(choices)
+      if (!takeover && pending.answers.length < pending.questions.length) {
+        await threadState.showQuestion(pending)
+        return
+      }
+      const { requestId, directory } = pending
+      // A takeover closes the old run, so any questions not yet shown get empty answers.
+      try {
+        const backend = runtime?.getAgentBackendProvider?.().getBackend(directory)
+        if (!backend?.sessions.replyQuestion) throw new Error('Question replies are unavailable')
+        const answers = pending.questions.map((_, index) => pending.answers[index] ?? [])
+        const result = await backend.sessions.replyQuestion({ requestId, directory, answers })
+        if (result instanceof Error) throw result
+      } catch {
+        if (threadState.currentRun() !== run || threadState.wasAborted()) return
+        await threadState.thread.sendMessage('I couldn’t pass your answer to the agent. Please try again in a new message.').catch(() => {})
+        await finishRun(state, run, 'failed').catch(() => {})
+        if (threadState.currentRun() === run) {
+          await threadState.thread.interactions.cancelQuestion()
+          await state.runtime?.abortActiveRun('Could not deliver the answer')
+        }
+      }
+      return
+    }
+    if (pending.kind === 'upload') {
+      const files = attachments.map((attachment) => attachment?.url)
+        .filter((url) => typeof url === 'string' && url).slice(0, pending.maxFiles)
+      pending.resolveUpload(files)
+      if (!answer.content.trim() || (files.length && !takeover)) return
+    }
+    await enqueuePrompt(state, parsed, answer.content, undefined, pending.kind === 'upload' ? [] : attachments, run.writeUrl)
+  }
+
   const handleTurn = async (config, parsed) => {
     const found = bindingForAgent(config, parsed.attributes.agent)
     if (!found) return { status: 422, error: `No WordPress context is bound to agent ${String(parsed.attributes.agent)}` }
@@ -668,20 +747,18 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     const state = stateFor(parsed.conversationId, found)
     const run = { runId: parsed.attributes.run_id, claimToken, writeUrl: parsed.attributes.run_write_url }
     state.runs.set(run.runId, run)
-    // Adopting the new run supersedes an unfinalized previous one (linking
-    // event + terminal status), so a turn that takes over a waiting session
-    // never strands the earlier run (#778).
-    await state.threadState.adoptRun(run)
-    state.threadState.recordIncoming(parsed.message, parsed.attributes.actor_user_id)
-    // A turn that arrives while a question is open answers it; otherwise it
-    // starts or continues the session through the shared intake path.
-    if (state.threadState.thread.interactions.hasQuestion() && state.runtime) {
-      const delivered = await state.threadState.deliverAnswers([{ content: parsed.message, attachments: parsed.attachments }])
-      // Upload requests consume the URLs themselves. Text questions take their
-      // answer through the runtime prompt, including any accompanying files.
-      if (parsed.message.trim() || delivered?.kind !== 'upload') {
-        await enqueuePrompt(state, parsed, parsed.message, undefined, delivered?.kind === 'upload' ? [] : parsed.attachments)
+    const { threadState } = state
+    const previous = threadState.currentRun()
+    const pending = state.runtime && await threadState.closeQuestion(previous)
+    await threadState.adoptRun(run)
+    threadState.recordIncoming(parsed.message, parsed.attributes.actor_user_id)
+    if (pending) {
+      await threadState.heartbeat('running')
+      if (threadState.currentRun() !== run || threadState.isFinalized(run.runId)) {
+        pending.resolveUpload?.([])
+        return { status: 200, accepted: true, ignored: true }
       }
+      await deliverAnswer(state, parsed, pending, { content: parsed.message, attachments: parsed.attachments })
       return { status: 200, accepted: true, answered: true }
     }
     const intake = await ensureRuntime(state, parsed)
@@ -708,7 +785,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
   const handleInput = async (parsed) => {
     const state = stateForControl(parsed)
     const run = state?.runs.get(parsed.attributes.run_id)
-    if (!state || !run) return { status: 200, accepted: true, ignored: true }
+    if (!run || state.threadState.currentRun() !== run) return { status: 200, accepted: true, ignored: true }
     // Drain only when the drained answers have somewhere to go: a pending
     // interaction consumes them, or the live session runtime takes them as
     // follow-up prompts. With neither (e.g. the turn was ignored at intake),
@@ -718,26 +795,22 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       return { status: 200, accepted: true, ignored: true }
     }
     const result = await state.writer.claimInput(run)
-    // Claimed queue items are canonical public_queue_item shapes: the answer
-    // text is the `message` string (what agents/queue-chat-message stored),
-    // alongside queued_message_id/run_id/attachments (agents-api#586).
-    const answers = (Array.isArray(result.messages) ? result.messages : [])
-      .map((item) => ({ content: typeof item?.message === 'string' ? item.message : '', attachments: item?.attachments }))
-      .filter((answer) => answer.content || (Array.isArray(answer.attachments) && answer.attachments.length))
-    const delivered = await state.threadState.deliverAnswers(answers)
-    if (delivered?.kind === 'upload') return { status: 200, accepted: true, answered: true }
-    // Claimed answers are never dropped: ones that matched a pending
-    // question resume the session as its answer; ones that arrived without a
-    // pending interaction continue the session as follow-up prompts (the
-    // guard above guarantees a runtime exists whenever nothing was pending).
-    const prompts = delivered ? delivered.answers : answers
-    if (state.runtime) {
-      for (const answer of prompts) {
-        state.threadState.recordIncoming(answer.content, parsed.attributes.actor_user_id)
-        await enqueuePrompt(state, parsed, answer.content, undefined, Array.isArray(answer.attachments) ? answer.attachments : [], run.writeUrl)
+    let answered = false
+    for (const item of Array.isArray(result.messages) ? result.messages : []) {
+      if (state.threadState.currentRun() !== run || state.threadState.wasAborted()) break
+      const answer = { content: item.message ?? '', attachments: Array.isArray(item.attachments) ? item.attachments : [] }
+      if (!answer.content && !answer.attachments.length) continue
+      const pending = state.threadState.takeAnswer(run, item.question_id)
+      if (item.question_id && !pending) continue
+      state.threadState.recordIncoming(answer.content, parsed.attributes.actor_user_id)
+      if (pending) {
+        answered = true
+        await deliverAnswer(state, parsed, pending, answer)
+      } else if (state.runtime) {
+        await enqueuePrompt(state, parsed, answer.content, undefined, answer.attachments, run.writeUrl)
       }
     }
-    return { status: 200, accepted: true, answered: Boolean(delivered) }
+    return { status: 200, accepted: true, answered }
   }
 
   // agents/cancel-chat-run reached WpCodingAgents_Runtime_Chat, which queued
@@ -986,10 +1059,15 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     if (run !== state.threadState.currentRun() || (run.runtimeInitiated && state.threadState.isFinalized(run.runId))) return
     // A Roadie-initiated abort settles as a plain idle (MessageAbortedError
     // is swallowed by handleSessionError); finalize as cancelled instead.
-    const aborted = state.threadState.consumeAbortObservation()
+    const aborted = state.threadState.wasAborted()
+    if (aborted && state.threadState.isFinalized(run.runId)) return
+    if (!aborted && status === 'completed' && state.threadState.keepIdleOpen()) return
+    const closed = await state.threadState.closeQuestion(run)
+    closed?.resolveUpload?.([])
+    if (run !== state.threadState.currentRun()) return
     // A turn whose final reply was not saved has not completed.
-    const completed = aborted ? 'cancelled' : state.threadState.replyLost() ? 'failed' : 'completed'
-    await state.threadState.heartbeat(status === 'completed' ? completed : status).catch(() => {})
+    const terminal = aborted ? 'cancelled' : state.threadState.replyLost() ? 'failed' : status
+    await state.threadState.heartbeat(terminal).catch(() => {})
   }
 
   // Seed Roadie's session-start context without enqueueing any historical
