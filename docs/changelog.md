@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.15.8] - 2026-12-29
+
+### Changed
+- Update data-machine to 0.298.0
+
+### Fixed
+- resume Roadie questions from WordPress answers
+
 ## [5.15.7] - 2026-12-29
 
 ### Changed
