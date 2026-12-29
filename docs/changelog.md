@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.12.6] - 2026-12-29
+
+### Changed
+- Update homeboy to 0.575.1
+  - send the failing output in CI repair feedback
+  - sweep provider evidence with gate inputs
+  - publish gate-green incomplete candidates with --publish-incomplete-draft
+
 ## [5.12.5] - 2026-12-29
 
 ### Changed
