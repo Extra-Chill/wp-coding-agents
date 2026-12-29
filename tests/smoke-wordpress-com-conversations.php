@@ -53,6 +53,7 @@ namespace {
 	function wp_json_encode( mixed $value ): string { return json_encode( $value ); }
 	function wp_generate_uuid4(): string { return '00000000-0000-4000-8000-000000000001'; }
 	function add_filter( ...$args ): void {}
+	function fastcgi_finish_request(): bool { return true; }
 	function add_action( string $hook, callable $callback, ...$args ): bool { $GLOBALS['actions'][ $hook ] = $callback; return true; }
 	function apply_filters( string $hook, mixed $value ): mixed { return $value; }
 	function do_action( string $hook, mixed ...$args ): void { $GLOBALS['logged'][] = $args[1]; }
@@ -192,10 +193,13 @@ namespace {
 	Conversations::start_turns( $runtime );
 	$assert( 'turns that wait together are asked for together', array( 3 ) === array_map( 'count', WpOrg\Requests\Requests::$batches ) );
 	WpOrg\Requests\Requests::$batches = array();
-	$asks = array_map( static fn( array $attributes ): bool => Conversations::start_after_request( false, array( 'runtime_id' => $runtime, 'attributes' => $attributes ) ), array( array(), array( 'alongside' => '1' ), array( 'site_started' => '1' ) ) );
-	$before = WpOrg\Requests\Requests::$batches;
+	unset( $actions['shutdown'] );
+	Conversations::start_after_request( array( 'runtime_id' => $runtime, 'attributes' => array() ) );
+	$assert( 'a turn that its sender runs is left alone', ! isset( $actions['shutdown'] ) );
+	Conversations::start_after_request( array( 'runtime_id' => $runtime, 'attributes' => array( 'alongside' => '1' ) ) );
+	$assert( 'the request that queues a turn for the site gets its answer first', array() === WpOrg\Requests\Requests::$batches );
 	$actions['shutdown']();
-	$assert( 'the request that queues a turn the site has to start asks for it when it ends, without the scheduler', array( false, true, true ) === $asks && array() === $before && 1 === count( WpOrg\Requests\Requests::$batches ) );
+	$assert( 'then it asks for the turn, without the scheduler', 1 === count( WpOrg\Requests\Requests::$batches ) );
 	Queue::$started = Conversations::DAILY_LIMIT;
 	$assert( 'refuses a turn past the daily limit', 'wp_coding_agents_conversation_limit' === Conversations::turn_refusal( null )->get_error_code() );
 	exit( $failures ? 1 : 0 );

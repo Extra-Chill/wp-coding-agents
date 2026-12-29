@@ -59,7 +59,7 @@ final class WordPressComConversations {
 		add_filter('wp_coding_agents_site_starts_runtime', array(self::class, 'starts'), 10, 2);
 		add_filter('wp_coding_agents_site_started_turn_refusal', array(self::class, 'turn_refusal'));
 		add_action('wp_coding_agents_runtime_requested', array(self::class, 'start_turns'));
-		add_filter('wp_coding_agents_request_asks_runtime', array(self::class, 'start_after_request'), 10, 2);
+		add_action('wp_coding_agents_inbound_event_queued', array(self::class, 'start_after_request'));
 		// Also after each run of the scheduler: WP-Cron can lose a wake when two requests write its
 		// list at once, and a process that dies mid-send leaves a message that nothing else wakes for.
 		add_action('action_scheduler_run_queue', static function (): void {
@@ -208,25 +208,22 @@ final class WordPressComConversations {
 	}
 
 	/**
-	 * Start a turn once the request that queued it has its answer. The scheduler can take up to a
-	 * minute to get to it, and somebody may be waiting in the conversation.
+	 * Ask for a turn as soon as the request that queued it has its answer. WP-Cron asks too, but it can
+	 * miss its wake and take a minute, while somebody waits in the conversation. A process that can't
+	 * answer first, such as WP-CLI, leaves it to WP-Cron.
 	 *
-	 * @param mixed                $asks
 	 * @param array<string, mixed> $event
 	 */
-	public static function start_after_request($asks, array $event): bool {
+	public static function start_after_request(array $event): void {
 		$runtime_id = (string) $event['runtime_id'];
-		if (!isset($event['attributes']['site_started']) && !isset($event['attributes']['alongside']) || !self::starts(false, $runtime_id)) {
-			return (bool) $asks;
+		if (!isset($event['attributes']['site_started']) && !isset($event['attributes']['alongside']) || !function_exists('fastcgi_finish_request') || !self::starts(false, $runtime_id)) {
+			return;
 		}
 		// One callback for each runtime, however many turns the request queues.
 		self::$after_request[$runtime_id] ??= add_action('shutdown', static function () use ($runtime_id): void {
-			if (function_exists('fastcgi_finish_request')) {
-				fastcgi_finish_request();
-			}
+			fastcgi_finish_request();
 			self::start_turns($runtime_id);
 		});
-		return true;
 	}
 
 	/**
