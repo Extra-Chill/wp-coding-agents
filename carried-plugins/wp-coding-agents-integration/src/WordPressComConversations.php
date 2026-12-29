@@ -18,6 +18,7 @@ namespace WpCodingAgents\Integration;
 use Automattic\Jetpack\Connection\Client;
 use Automattic\Jetpack\Connection\Manager;
 use WpCodingAgents_Inbound_Events as Queue;
+use WpOrg\Requests\Requests;
 
 if (!defined('ABSPATH')) {
 	exit;
@@ -174,11 +175,12 @@ final class WordPressComConversations {
 			return;
 		}
 		$previous = get_current_user_id();
-		foreach (Queue::site_started_turns($runtime_id) as $turn) {
+		$turns    = Queue::site_started_turns($runtime_id);
+		foreach (self::ask_for_turns(array_column($turns, 'event')) as $index => $error) {
+			$turn  = $turns[$index];
 			$event = $turn['event'];
 			wp_set_current_user((int) $event['attributes']['actor_user_id']);
 			try {
-				$error = self::start_turn($event);
 				if (!is_wp_error($error)) {
 					continue;
 				}
@@ -201,31 +203,61 @@ final class WordPressComConversations {
 		}
 	}
 
-	/** @return true|\WP_Error `not_started` when asking again can help. */
-	private static function start_turn(array $event) {
-		$token = self::token();
-		if (is_wp_error($token)) {
-			return $token;
+	/**
+	 * Send the requests for these turns together, so that no agent starts later because another was asked first.
+	 *
+	 * @param list<array<string, mixed>> $events
+	 * @return array<int, true|\WP_Error> What came of each. `not_started` when asking again can help.
+	 */
+	private static function ask_for_turns(array $events): array {
+		$results  = $requests = $tokens = array();
+		$previous = get_current_user_id();
+		foreach ($events as $index => $event) {
+			$user_id = (int) $event['attributes']['actor_user_id'];
+			if (!isset($tokens[$user_id])) {
+				wp_set_current_user($user_id);
+				try {
+					$tokens[$user_id] = self::token();
+				} finally {
+					wp_set_current_user($previous);
+				}
+			}
+			$results[$index] = $tokens[$user_id];
+			if (is_wp_error($tokens[$user_id])) {
+				continue;
+			}
+			$requests[$index] = array(
+				'url'     => 'https://public-api.wordpress.com/wpcom/v2/sites/' . self::blog_id() . '/ai/agent/site-agent/waiting-turns',
+				'type'    => 'POST',
+				'headers' => array('Authorization' => 'Bearer ' . $tokens[$user_id], 'Content-Type' => 'application/json'),
+				'data'    => wp_json_encode(array('conversation_id' => $event['conversation_id'], 'request_id' => $event['attributes']['request_id'])),
+			);
 		}
-		$response = wp_remote_post(
-			'https://public-api.wordpress.com/wpcom/v2/sites/' . self::blog_id() . '/ai/agent/site-agent/waiting-turns',
-			array(
-				'timeout'     => self::START_TIMEOUT,
-				'redirection' => 0,
-				'headers'     => array('Authorization' => 'Bearer ' . $token, 'Content-Type' => 'application/json'),
-				'body'        => wp_json_encode(array('conversation_id' => $event['conversation_id'], 'request_id' => $event['attributes']['request_id'])),
-			)
-		);
-		if (is_wp_error($response)) {
-			$reason = $response->get_error_message();
+		if (array() === $requests) {
+			return $results;
+		}
+		$options = array('timeout' => self::START_TIMEOUT, 'follow_redirects' => false, 'verify' => ABSPATH . WPINC . '/certificates/ca-bundle.crt');
+		foreach (Requests::request_multiple($requests, $options) as $index => $response) {
+			$results[$index] = self::start_result($response);
+		}
+		return $results;
+	}
+
+	/**
+	 * @param \WpOrg\Requests\Response|\Exception $response
+	 * @return true|\WP_Error
+	 */
+	private static function start_result($response) {
+		if ($response instanceof \Exception) {
+			$reason = $response->getMessage();
 			// The usual case: WordPress.com has the request and goes on without us.
 			return str_contains($reason, 'Operation timed out') ? true : new \WP_Error('not_started', $reason);
 		}
-		$status = (int) wp_remote_retrieve_response_code($response);
+		$status = (int) $response->status_code;
 		if ($status < 400) {
 			return true;
 		}
-		$reason = json_decode((string) wp_remote_retrieve_body($response), true)['message'] ?? 'HTTP ' . $status;
+		$reason = json_decode((string) $response->body, true)['message'] ?? 'HTTP ' . $status;
 		return new \WP_Error($status >= 500 || 429 === $status ? 'not_started' : 'failed', (string) $reason);
 	}
 
