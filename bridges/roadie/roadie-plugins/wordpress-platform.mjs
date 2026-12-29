@@ -64,7 +64,9 @@ export const SESSION_STATUS = Object.freeze({
 
 const DEFAULT_ENDPOINT = 'http://127.0.0.1:3712/wordpress/events'
 const MAX_REMEMBERED_DELIVERIES = 1000
-const MAX_BODY_BYTES = 64 * 1024
+// Match the connector's 512 KiB chat event limit, plus its JSON wrapper.
+const MAX_BODY_BYTES = 512 * 1024 + 32
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
 const RUN_RENEW_MS = 5 * 60 * 1000
 const SIGNATURE_TOLERANCE_SECONDS = 300
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]']
@@ -131,8 +133,10 @@ export function validateEvent(event) {
   if (!event || typeof event !== 'object') return new Error('Event is not an object')
   if (event.source !== EVENT_SOURCE) return new Error(`Unsupported event source: ${String(event.source)}`)
   if (!EVENT_TYPES.has(event.type)) return new Error(`Unsupported event type: ${String(event.type)}`)
-  for (const key of ['conversation_id', 'message']) {
-    if (typeof event[key] !== 'string' || !event[key]) return new Error(`Event is missing ${key}`)
+  if (typeof event.conversation_id !== 'string' || !event.conversation_id) return new Error('Event is missing conversation_id')
+  const attachments = Array.isArray(event.attachments) ? event.attachments.filter((entry) => entry && typeof entry === 'object') : []
+  if (typeof event.message !== 'string' || (!event.message.trim() && !(event.type === 'chat_message' && attachments.length))) {
+    return new Error('Event is missing message')
   }
   const attributes = event.attributes
   if (!attributes || typeof attributes !== 'object') return new Error('Event is missing attributes')
@@ -140,11 +144,69 @@ export function validateEvent(event) {
   if (typeof attributes.actor_user_id !== 'string' || !/^[1-9][0-9]{0,18}$/.test(attributes.actor_user_id)) {
     return new Error('Event is missing an authenticated actor_user_id')
   }
-  const attachments = Array.isArray(event.attachments) ? event.attachments.filter((entry) => entry && typeof entry === 'object') : []
   const history = event.type === 'chat_message' && Array.isArray(event.conversation_history)
     ? event.conversation_history.filter((entry) => ['user', 'assistant'].includes(entry?.role) && typeof entry.content === 'string')
     : []
   return { type: event.type, conversationId: event.conversation_id, message: event.message, attributes, attachments, history }
+}
+
+// `siteUrl` is any URL the site itself generated, such as the run-write URL.
+async function readAttachment(attachment, siteUrl) {
+  if (attachment.too_large) throw new Error('too large for the WordPress event')
+  const value = attachment.url ?? attachment.uri
+  const name = attachment.name || attachment.filename
+  const mime = attachment.mimeType || attachment.mime_type || attachment.mime
+  const mimeType = (value) => String(value || 'application/octet-stream').split(';')[0].trim().toLowerCase()
+  const isDataUrl = typeof value === 'string' && value.startsWith('data:')
+  if (isDataUrl || (!value && typeof attachment.bytes === 'string')) {
+    const inline = isDataUrl ? /^data:([^;,]+);base64,(.*)$/i.exec(value) : [null, mime, attachment.bytes]
+    if (!inline) throw new Error('invalid inline attachment')
+    const [, type, data] = inline
+    if (data.length > Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4) throw new Error('too large')
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(data) || data.length % 4 === 1) throw new Error('invalid inline attachment')
+    const bytes = Buffer.from(data, 'base64')
+    if (bytes.length > MAX_ATTACHMENT_BYTES) throw new Error('too large')
+    return { name: name || 'attachment', mimetype: mimeType(type), bytes }
+  }
+  if (typeof value !== 'string' || !value) throw new Error('missing attachment URL')
+  const site = typeof siteUrl === 'string' && URL.canParse(siteUrl) ? new URL(siteUrl) : null
+  const url = site && URL.canParse(value, site) ? new URL(value, site) : null
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.origin !== site.origin || url.username || url.password) {
+    throw new Error('URL is not on the originating WordPress site')
+  }
+  // Do not follow redirects: a same-site URL could redirect outside the site.
+  const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) })
+  if (!response.ok || Number(response.headers.get('content-length')) > MAX_ATTACHMENT_BYTES) {
+    await response.body?.cancel()
+    throw new Error(response.ok ? 'too large' : `HTTP ${response.status}`)
+  }
+  const chunks = []
+  let size = 0
+  for await (const chunk of response.body ?? []) {
+    size += chunk.length
+    if (size > MAX_ATTACHMENT_BYTES) throw new Error('too large')
+    chunks.push(chunk)
+  }
+  const mimetype = mimeType(mime || response.headers.get('content-type'))
+  return { name: name || path.basename(url.pathname) || 'attachment', mimetype, bytes: Buffer.concat(chunks, size) }
+}
+
+async function prepareAttachments(runtime, attachments, siteUrl) {
+  const context = []
+  const images = []
+  for (const [index, attachment] of attachments.entries()) {
+    try {
+      if (typeof runtime.prepareChatAttachments !== 'function') throw new Error('Roadie attachment intake is unavailable')
+      const file = await readAttachment(attachment, siteUrl)
+      const result = await runtime.prepareChatAttachments([{ ...file, name: String(file.name) }])
+      if (result instanceof Error) throw new Error('Roadie could not prepare the file')
+      if (result.context) context.push(result.context)
+      images.push(...result.images)
+    } catch (error) {
+      context.push(`WordPress attachment ${index + 1} could not be delivered: ${asError(error).message}.`)
+    }
+  }
+  return { context, images }
 }
 
 // ---------------------------------------------------------------------------
@@ -496,6 +558,8 @@ export async function loadRuntimeApi(env = process.env, argv = process.argv) {
   const base = resolveRuntimeDir(argv[1])
   const api = {}
   for (const name of RUNTIME_MODULES) Object.assign(api, await import(pathToFileURL(path.join(base, name)).href))
+  const attachments = path.join(base, 'chat-platform/attachments.js')
+  if (fs.existsSync(attachments)) Object.assign(api, await import(pathToFileURL(attachments).href))
   const schedule = path.join(base, 'task-schedule.js')
   if (fs.existsSync(schedule)) Object.assign(api, await import(pathToFileURL(schedule).href))
   if (typeof api.getOrCreateRuntime !== 'function') throw new Error('The Roadie runtime modules do not expose getOrCreateRuntime; set WP_CODING_AGENTS_ROADIE_RUNTIME_MODULE')
@@ -578,9 +642,11 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     return intake
   }
 
-  const enqueuePrompt = async (state, parsed, prompt, intake = { outcome: 'respond' }) => {
+  const enqueuePrompt = async (state, parsed, prompt, intake = { outcome: 'respond' }, attachments = [], siteUrl = parsed.attributes.run_write_url) => {
+    const parts = attachments.length ? await prepareAttachments(runtime, attachments, siteUrl) : null
     await state.runtime.enqueueIncoming({
-      prompt,
+      prompt: parts ? [prompt, ...parts.context].filter(Boolean).join('\n\n') : prompt,
+      ...(parts?.images.length ? { images: parts.images } : {}),
       userId: parsed.attributes.actor_user_id,
       username: `wp-user-${parsed.attributes.actor_user_id}`,
       actorPlatform: PLATFORM_ID,
@@ -610,8 +676,12 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     // A turn that arrives while a question is open answers it; otherwise it
     // starts or continues the session through the shared intake path.
     if (state.threadState.thread.interactions.hasQuestion() && state.runtime) {
-      await state.threadState.deliverAnswers([{ content: parsed.message, attachments: parsed.attachments }])
-      await enqueuePrompt(state, parsed, parsed.message)
+      const delivered = await state.threadState.deliverAnswers([{ content: parsed.message, attachments: parsed.attachments }])
+      // Upload requests consume the URLs themselves. Text questions take their
+      // answer through the runtime prompt, including any accompanying files.
+      if (parsed.message.trim() || delivered?.kind !== 'upload') {
+        await enqueuePrompt(state, parsed, parsed.message, undefined, delivered?.kind === 'upload' ? [] : parsed.attachments)
+      }
       return { status: 200, accepted: true, answered: true }
     }
     const intake = await ensureRuntime(state, parsed)
@@ -623,7 +693,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       return { status: 200, accepted: true, ignored: true }
     }
     if (parsed.history.length) state.initialHistory = parsed.history
-    await enqueuePrompt(state, parsed, parsed.message, intake)
+    await enqueuePrompt(state, parsed, parsed.message, intake, parsed.attachments)
     return { status: 200, accepted: true }
   }
 
@@ -663,9 +733,8 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     const prompts = delivered ? delivered.answers : answers
     if (state.runtime) {
       for (const answer of prompts) {
-        if (!answer.content) continue
         state.threadState.recordIncoming(answer.content, parsed.attributes.actor_user_id)
-        await enqueuePrompt(state, parsed, answer.content)
+        await enqueuePrompt(state, parsed, answer.content, undefined, Array.isArray(answer.attachments) ? answer.attachments : [], run.writeUrl)
       }
     }
     return { status: 200, accepted: true, answered: Boolean(delivered) }

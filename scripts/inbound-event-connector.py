@@ -43,11 +43,14 @@ def claim_error(value, runtime_id):
     if not has_lease(value) or set(value) - {"attempts"} != {"id", "lease_token", "event"}:
         return "invalid claim envelope"
     event = value["event"]
-    if not isinstance(event, dict) or set(event) - {"attachments", "conversation_history", "judge"} != REQUIRED or not all(isinstance(event[key], str) and event[key] and len(event[key]) <= 65535 for key in REQUIRED - {"attributes"}):
+    if not isinstance(event, dict) or set(event) - {"attachments", "conversation_history", "judge"} != REQUIRED or not all(isinstance(event[key], str) and len(event[key]) <= 65535 for key in REQUIRED - {"attributes"}):
         return "invalid event fields"
     attachments = event.get("attachments", [])
     if not isinstance(attachments, list) or len(attachments) > 8 or not all(isinstance(entry, dict) and entry for entry in attachments):
         return "invalid event attachments"
+    chat_turn = event["source"] == "agents-chat" and event["type"] == "chat_message"
+    if not all(event[key] for key in REQUIRED - {"attributes", "message"}) or (not event["message"].strip() and not (chat_turn and attachments)):
+        return "invalid event fields"
     if "conversation_history" in event:
         history = event["conversation_history"]
         if (event["source"] != "agents-chat" or event["type"] != "chat_message" or not isinstance(history, list)

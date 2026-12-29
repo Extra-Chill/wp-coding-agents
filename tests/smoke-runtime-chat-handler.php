@@ -380,6 +380,20 @@ $assert( 'the configured runtime claims the chat turn with its attachments', is_
 $assert( 'a foreign lease token cannot acknowledge the claimed chat turn', ! WpCodingAgents_Inbound_Events::acknowledge( $claim['id'], 'wrong-token' ) );
 $assert( 'the lease owner acknowledges after the runtime accepts the turn', WpCodingAgents_Inbound_Events::acknowledge( $claim['id'], $claim['lease_token'] ) );
 
+$file_only = array( 'run_id' => 'run_file_only', 'message' => '' ) + $turn;
+$file_result = call_user_func( $handler, $file_only );
+$file_event = json_decode( end( $wpdb->rows )['envelope'], true );
+$assert( 'file-only turns keep their attachments', is_array( $file_result ) && '' === $file_event['message'] && $turn['attachments'] === $file_event['attachments'] );
+$large_result = call_user_func( $handler, array( 'run_id' => 'run_large_file', 'attachments' => array( array( 'url' => 'data:text/plain;base64,' . str_repeat( 'A', 524288 ) ) ) ) + $file_only );
+$large_event = json_decode( end( $wpdb->rows )['envelope'], true );
+$assert( 'an oversized inline file becomes a notice marker instead of rejecting the turn', is_array( $large_result ) && array( array( 'too_large' => true ) ) === $large_event['attachments'] );
+$assert( 'inline file data stays out of the saved conversation', ! str_contains( (string) json_encode( $store->sessions ), str_repeat( 'A', 1000 ) ) );
+
+$store->sessions[ $session_id ]['messages'][] = array( 'id' => 'saved-file', 'role' => 'user', 'content' => '', 'attachments' => $turn['attachments'] );
+$routed_file = call_user_func( $handler, array( 'agent' => 'site-agent', 'run_id' => 'run_routed_file', 'session_id' => $session_id, '_agents_routed_turn' => true ) );
+$routed_event = json_decode( end( $wpdb->rows )['envelope'], true );
+$assert( 'a routed runtime can recover attachments from the saved ingress message', is_array( $routed_file ) && '' === $routed_event['message'] && $turn['attachments'] === $routed_event['attachments'] );
+
 $principal_turn = array_merge( $turn, array(
 	'run_id' => 'run_principal',
 	'workspace' => WP_Agent_Workspace_Scope::from_parts( 'site', '99' ),

@@ -124,6 +124,12 @@ fail('unknown_ability', ability)
 fs.writeFileSync(stubPath, `export const calls = []
 export const runtimes = new Map()
 export const parentResolver = {}
+export async function prepareChatAttachments([{ name, mimetype, bytes }]) {
+  calls.push(['attachment', { name, mimetype, bytes }])
+  return mimetype.startsWith('image/')
+    ? { images: [{ type: 'file', filename: name, mime: mimetype, url: 'data:' + mimetype + ';base64,' + bytes.toString('base64') }], context: '' }
+    : { images: [], context: '<attachment>' + bytes.toString() + '</attachment>' }
+}
 export function getOrCreateRuntime(input) {
   calls.push(['getOrCreateRuntime', { threadId: input.threadId, channelId: input.channelId, projectDirectory: input.projectDirectory }])
   let rt = runtimes.get(input.threadId)
@@ -327,9 +333,11 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
   setState({ queuedInput: [{ queued_message_id: 'queued_u2', session_id: 'wpca-1', run_id: 'run_1', agent: 'franklin', message: '', attachments: [{ type: 'file', url: 'https://example.com/debug.log' }], client_context: {}, created_at: '2026-01-01T00:00:01+00:00' }] })
+  const beforeUpload = rt.incoming.length
   await post(inputEvent('run_1', 2))
   stage = 'upload answer resolution'
   assert.deepEqual(await uploadPromise, ['https://example.com/debug.log'])
+  assert.equal(rt.incoming.length, beforeUpload, 'an upload consumed by the interaction is not enqueued again')
 
   stage = 'permission request'
   // --- Permission requests become canonical approval_required.
@@ -347,10 +355,13 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   // the new run adopts the session and delivers the answer (#778).
   await chat.interactions.question({ sessionId: 's1', directory: '/site', requestId: 'q2', input: { question: 'Deploy to production?' } })
   assert.deepEqual(readState().statusLog.at(-1), { run_id: 'run_1', status: 'running' })
-  const answeredTurn = await post(turnEvent('run_4', 'tok_4', { message: 'yes, ship it' }))
+  const answerFile = { name: 'approval.txt', mimeType: 'text/plain', bytes: 'b2s=' }
+  const beforeAnswer = stub.calls.filter(([name]) => name === 'attachment').length
+  const answeredTurn = await post(turnEvent('run_4', 'tok_4', { message: 'yes, ship it', attachments: [answerFile] }))
+  assert.equal(stub.calls.filter(([name]) => name === 'attachment').length, beforeAnswer + 1)
   assert.deepEqual([answeredTurn.status, answeredTurn.body.answered], [200, true])
   assert.equal(chat.interactions.hasQuestion(), false)
-  assert.equal(rt.incoming.at(-1).prompt, 'yes, ship it')
+  assert.equal(rt.incoming.at(-1).prompt, 'yes, ship it\n\n<attachment>ok</attachment>')
   const superseded = readState().events.find((event) => event.type === 'run_superseded')
   assert.deepEqual([superseded.run_id, superseded.metadata.next_run_id], ['run_1', 'run_4'], 'the stranded run is linked to its successor')
   assert(readState().statusLog.some((entry) => entry.run_id === 'run_1' && entry.status === 'completed'), 'the superseded run ended in a terminal status')
@@ -383,7 +394,9 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   const control = path.join(bindir, 'wp-control')
   fs.writeFileSync(control, '#!/usr/bin/env python3\nimport os,sys\nopen(os.environ["CONTROL_LOG"],"a").write(" ".join(sys.argv[1:])+"\\n")\nif "poll" in sys.argv: print(open(os.environ["CONTROL_STATE"]).read())\n')
   fs.chmodSync(control, 0o755)
-  fs.writeFileSync(controlState, JSON.stringify({ status: 'claimed', claim: { id: 21, lease_token: 'lease-21', event: turnEvent('run_2', 'tok_2', { message: 'and run the tests' }) } }))
+  const inlineFile = { name: 'note.txt', url: 'data:text/plain;base64,bm90ZXM=' }
+  const queuedTurn = turnEvent('run_2', 'tok_2', { message: '', attachments: [inlineFile] })
+  fs.writeFileSync(controlState, JSON.stringify({ status: 'claimed', claim: { id: 21, lease_token: 'lease-21', event: queuedTurn } }))
   // Async: the connector posts back into this process's ingress server, so
   // the event loop must stay free to answer while the connector waits.
   stage = 'python connector --once'
@@ -402,7 +415,7 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
     }, (error) => (error ? reject(new Error(`python connector --once failed: ${error.message}`, { cause: error })) : resolve()))
   })
   assert(fs.readFileSync(controlLog, 'utf8').includes('ack 21 --lease-token=lease-21'), 'connector acked after the platform accepted the turn')
-  assert.equal(rt.incoming.at(-1).prompt, 'and run the tests')
+  assert.equal(rt.incoming.at(-1).prompt, '<attachment>notes</attachment>', 'the connector delivers a file-only turn')
   assert.equal(readState().events.filter((event) => event.type === 'run_superseded').length, 1, 'an already-finalized run is not superseded again')
 
   // --- agents/cancel-chat-run aborts: the queued chat_cancel stops the
@@ -463,8 +476,17 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
 
   // --- Writes over HTTP (#1110), against a real local server.
   const posted = []
+  const downloaded = []
   let respond
   site = http.createServer(async (request, response) => {
+    if (request.method === 'GET') {
+      downloaded.push(request.url)
+      if (request.url === '/image.png') response.writeHead(200, { 'content-type': 'image/png' }).end('image bytes')
+      else if (request.url === '/large.txt') response.end(Buffer.alloc(8 * 1024 * 1024 + 1))
+      else if (request.url === '/redirect') response.writeHead(302, { location: '/image.png' }).end()
+      else response.writeHead(404).end()
+      return
+    }
     let body = ''
     for await (const chunk of request) body += chunk
     posted.push({ method: request.method, url: request.url, body: JSON.parse(body) })
@@ -546,6 +568,29 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assert.equal((await chat.sendPart('The answer')).id, lostId)
   await actions.session_idle({ threadId, sessionId: 'main-1' })
   assert.equal(posted.at(-1).body.input.status, 'completed')
+
+  const siteUrl = new URL(writeUrl).origin
+  const attachmentTurn = await post(turnEvent('run_media', 'tok_media', {
+    conversation: 'media',
+    writeUrl,
+    message: 'Look at this',
+    attachments: [
+      { type: 'image', url: '/image.png' },
+      { url: `${siteUrl}/missing.txt` },
+      { url: `http://localhost:${site.address().port}/foreign.txt` },
+      { url: '/large.txt' },
+      { url: '/redirect' },
+    ],
+  }))
+  assert.equal(attachmentTurn.status, 200)
+  const media = stub.runtimes.get('wordpress:site:media').incoming.at(-1)
+  assert.deepEqual(media.images, [{ type: 'file', filename: 'image.png', mime: 'image/png', url: 'data:image/png;base64,aW1hZ2UgYnl0ZXM=' }])
+  assert.match(media.prompt, /^Look at this/)
+  assert.match(media.prompt, /attachment 2 .*HTTP 404/)
+  assert.match(media.prompt, /attachment 3 .*not on the originating WordPress site/)
+  assert.match(media.prompt, /attachment 4 .*too large/)
+  assert.match(media.prompt, /attachment 5 .*HTTP 302/)
+  assert.deepEqual(downloaded, ['/image.png', '/missing.txt', '/large.txt', '/redirect'])
 
   stage = 'identity resolution'
   // --- Identity: the actor goes through the existing person filter with
