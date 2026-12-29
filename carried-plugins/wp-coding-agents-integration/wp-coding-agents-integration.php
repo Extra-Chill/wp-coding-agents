@@ -27,6 +27,7 @@ require_once __DIR__ . '/src/HostCapabilities.php';
 require_once __DIR__ . '/src/PluginUpdates.php';
 require_once __DIR__ . '/src/SiteAgentSetup.php';
 require_once __DIR__ . '/src/Onboarding.php';
+require_once __DIR__ . '/src/AgentTurnTools.php';
 require_once __DIR__ . '/src/WordPressComConversations.php';
 require_once __DIR__ . '/src/WordPressComApprovals.php';
 
@@ -85,5 +86,6 @@ if (defined('WP_CLI') && WP_CLI) {
 add_action('plugins_loaded', array(SiteAgentSetup::class, 'register_memory'), 30);
 add_action('wp_abilities_api_init', array(SiteAgentSetup::class, 'register_ability'));
 Onboarding::register();
+AgentTurnTools::register();
 WordPressComConversations::register();
 WordPressComApprovals::register();
