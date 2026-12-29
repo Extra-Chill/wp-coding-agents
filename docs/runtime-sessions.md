@@ -165,3 +165,19 @@ that changes nothing.
 A turn's commands run with `WP_AGENT_SESSION_ID` set to the conversation's session ID. The integration plugin gives it to Agents API, so an approval request raised by a `wp` command shows up in that conversation. An ID the current user can't save to is ignored.
 
 A `wp` command inside a turn can't approve or decline a request; a person does that. This keeps an agent from answering its own request, but it isn't a sandbox: an agent with a shell on the site can change the site without asking.
+
+## An agent's own tools
+
+An agent can be limited to some tools: its `tool_policy` in Data Machine. Data Machine applies it to the turns it runs itself. Pi runs tools with its own access to the site, so the integration plugin applies the policy to those turns through Agents API: `tools` in the answer of `wp agents chat-context --agent=<slug>` and `chat_tools` in `agents/can-access-agent`. It counts for everyone, administrators included. A caller passes the list on as the turn's [`tools`](turn-contract.md), and doesn't run the turn when it can't get one.
+
+The list names two kinds of tools:
+
+- **Pi's own:** `read`, `grep`, `find`, `ls`, `bash`, `edit` and `write`. `bash` can do whatever the others do, so an agent that has it isn't really limited.
+- **The site's:** the tools `datamachine/list-agent-tools` gives the agent, such as `agent_memory`. A caller registers these with Pi. An agent without `bash` has no other way to use its memory.
+
+| Command | What it does |
+|---|---|
+| `wp coding-agents tools list --agent=<slug>` | Prints the site tools the agent has, as a JSON array of `name`, `description`, `parameters` and more. |
+| `wp coding-agents tools run <tool> --agent=<slug>` | Runs one as the agent. Its parameters are a JSON object on stdin, and its result is printed as JSON, also when the tool fails. |
+
+`tests/smoke-agent-turn-tools.php` checks the list.
