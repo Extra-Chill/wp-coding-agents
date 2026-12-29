@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.12.1] - 2026-12-29
+
+### Changed
+- Update data-machine to 0.289.2
+- Update homeboy to 0.574.15
+  - share setup across gates in one Cook attempt
+
 ## [5.12.0] - 2026-12-29
 
 ### Added
