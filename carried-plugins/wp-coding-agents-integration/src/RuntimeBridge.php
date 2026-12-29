@@ -366,24 +366,24 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . self::table() . ' WHERE source = %s AND created_at > %s', $source, gmdate( 'Y-m-d H:i:s', time() - $seconds ) ) );
 		}
 
-		/** The turns the site itself has to start that still wait for their runtime, oldest first. @return list<array{age:int,event:array<string,mixed>}> */
+		/** The turns the site asks for that still wait for their runtime, oldest first. @return list<array{age:int,event:array<string,mixed>}> */
 		public static function site_started_turns( string $runtime_id ): array {
 			global $wpdb;
 			self::recover_leases();
-			$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT envelope, created_at FROM ' . self::table() . " WHERE runtime_id = %s AND status = 'queued' AND available_at <= %s AND envelope LIKE %s ORDER BY id ASC LIMIT 20", $runtime_id, current_time( 'mysql', true ), self::site_started_like() ), ARRAY_A );
+			$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT envelope, created_at FROM ' . self::table() . " WHERE runtime_id = %s AND status = 'queued' AND available_at <= %s AND (envelope LIKE %s OR envelope LIKE %s) ORDER BY id ASC LIMIT 20", $runtime_id, current_time( 'mysql', true ), self::attribute_like( 'site_started' ), self::attribute_like( 'alongside' ) ), ARRAY_A );
 			return array_map( static fn( array $row ): array => array( 'age' => time() - strtotime( $row['created_at'] . ' UTC' ), 'event' => json_decode( $row['envelope'], true ) ), (array) $rows );
 		}
 
 		/** How many turns the site started in the last $seconds. */
 		public static function count_site_started( int $seconds ): int {
 			global $wpdb;
-			return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . self::table() . ' WHERE created_at > %s AND envelope LIKE %s', gmdate( 'Y-m-d H:i:s', time() - $seconds ), self::site_started_like() ) );
+			return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . self::table() . ' WHERE created_at > %s AND envelope LIKE %s', gmdate( 'Y-m-d H:i:s', time() - $seconds ), self::attribute_like( 'site_started' ) ) );
 		}
 
 		/** Quotes inside a message are escaped in the envelope, so only the attribute itself matches. */
-		private static function site_started_like(): string {
+		private static function attribute_like( string $name ): string {
 			global $wpdb;
-			return '%' . $wpdb->esc_like( '"site_started":"1"' ) . '%';
+			return '%' . $wpdb->esc_like( '"' . $name . '":"1"' ) . '%';
 		}
 
 		/** Whether this event was queued for this runtime. */
@@ -552,6 +552,12 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			);
 		}
 
+		/** Whether a message already has a turn on this runtime that isn't done, or one that nobody has claimed yet. */
+		public static function has_open_turn( string $runtime_id, string $conversation_id, string $request_id, bool $unclaimed ): bool {
+			global $wpdb;
+			return null !== self::first_matching( $wpdb->prepare( 'runtime_id = %s', $runtime_id ) . ( $unclaimed ? " AND status = 'queued'" : " AND status IN ('queued', 'leased')" ), $conversation_id, $request_id );
+		}
+
 		public static function acknowledge( int $id, string $token, ?int $user_id = null ): bool {
 			global $wpdb;
 			$now = current_time( 'mysql', true );
@@ -712,6 +718,11 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				if ( is_wp_error( $refusal ) ) { return $refusal; }
 				$attributes['request_id'] = $run_id;
 				$attributes['site_started'] = '1';
+			} elseif ( isset( $attributes['request_id'] ) && self::runs_on_request( $agent ) && self::site_starts( $runtime_id )
+				&& WpCodingAgents_Inbound_Events::has_open_turn( $runtime_id, $session_id, $attributes['request_id'], ! empty( $input['_agents_reply_to_agent'] ) ) ) {
+				// The sender runs one turn at a time, so the site asks for this one to run alongside. After an
+				// agent's reply the sender is free again, and takes the first turn that leads to itself.
+				$attributes['alongside'] = '1';
 			}
 			$workspace = is_array( $input['workspace'] ?? null ) ? $input['workspace'] : array();
 			foreach ( array( 'workspace_type', 'workspace_id' ) as $key ) {

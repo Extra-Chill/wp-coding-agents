@@ -11,8 +11,20 @@ namespace WpCodingAgents\Integration {
 	class HostCapabilities { public static bool $beside = false; public static function runs_beside_wordpress(): bool { return self::$beside; } }
 }
 
+namespace WpOrg\Requests {
+	class Requests {
+		public static array $batches = array();
+		public static function request_multiple( array $requests, array $options ): array {
+			self::$batches[] = $requests;
+			$answer = $GLOBALS['answer'];
+			return array_map( static fn(): object => $answer instanceof \WP_Error ? new \Exception( $answer->get_error_message() ) : (object) array( 'status_code' => $answer['code'], 'body' => $answer['body'] ), $requests );
+		}
+	}
+}
+
 namespace {
 	const ABSPATH = __DIR__ . '/';
+	const WPINC = 'wp-includes';
 	const MINUTE_IN_SECONDS = 60;
 	const DAY_IN_SECONDS = 86400;
 	class WP_Error { public function __construct( private string $code = '', private string $message = '', public mixed $data = null ) {} public function get_error_data(): mixed { return $this->data; } public function get_error_code(): string { return $this->code; } public function get_error_message(): string { return $this->message; } }
@@ -149,7 +161,7 @@ namespace {
 
 	// Turns the site has WordPress.com answer: each answer it gives, how long the turn has waited, and what happens to it.
 	$runtime = 'user-7-wordpress-com';
-	$turn    = array( 'conversation_id' => 'room-1', 'attributes' => array( 'actor_user_id' => '7', 'run_id' => 'run-1', 'request_id' => 'run-1' ) );
+	$turn    = array( 'conversation_id' => 'room-1', 'attributes' => array( 'actor_user_id' => '7', 'run_id' => 'run-1', 'request_id' => 'run-1', 'site_started' => '1' ) );
 	$assert( 'starts only the runtime WordPress.com registered', Conversations::starts( false, $runtime ) && !Conversations::starts( false, 'user-7-laptop' ) );
 	foreach ( array(
 		'a turn WordPress.com took is left to it'     => array( array( 'code' => 200, 'body' => '{"answered":1}' ), 0, array(), array() ),
@@ -166,8 +178,19 @@ namespace {
 		$assert( $name, $outcome === Queue::$outcome && $replies === WpCodingAgents_Runtime_Chat::$replies && 0 === $user && 7 === $token_user );
 		wp_set_current_user( 7 );
 	}
-	$request = end( $sent );
-	$assert( 'asks for the turn by conversation and request', str_ends_with( $request[0], '/sites/42/ai/agent/site-agent/waiting-turns' ) && array( 'conversation_id' => 'room-1', 'request_id' => 'run-1' ) === json_decode( $request[1]['body'], true ) );
+	$beside = $turn;
+	unset( $beside['attributes']['site_started'] );
+	Queue::$outcome = array();
+	Queue::$waiting = array( array( 'age' => 0, 'event' => $beside ) );
+	Queue::$queued  = array( array( 'id' => 1, 'lease_token' => 'lease', 'event' => $beside ) );
+	Conversations::start_turns( $runtime );
+	$assert( 'a refused turn that its sender also asks for is left to the sender', array() === Queue::$outcome && 1 === count( Queue::$queued ) );
+	$request = end( WpOrg\Requests\Requests::$batches )[0];
+	$assert( 'asks for the turn by conversation and request', str_ends_with( $request['url'], '/sites/42/ai/agent/site-agent/waiting-turns' ) && array( 'conversation_id' => 'room-1', 'request_id' => 'run-1' ) === json_decode( $request['data'], true ) );
+	Queue::$waiting = array_fill( 0, 3, array( 'age' => 0, 'event' => $beside ) );
+	WpOrg\Requests\Requests::$batches = array();
+	Conversations::start_turns( $runtime );
+	$assert( 'turns that wait together are asked for together', array( 3 ) === array_map( 'count', WpOrg\Requests\Requests::$batches ) );
 	Queue::$started = Conversations::DAILY_LIMIT;
 	$assert( 'refuses a turn past the daily limit', 'wp_coding_agents_conversation_limit' === Conversations::turn_refusal( null )->get_error_code() );
 	exit( $failures ? 1 : 0 );
