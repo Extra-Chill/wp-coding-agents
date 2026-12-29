@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.12.0] - 2026-12-29
+
+### Added
+- keep a hosted agent to its own tools, and let it run the site's
+
 ## [5.11.10] - 2026-12-29
 
 ### Changed
