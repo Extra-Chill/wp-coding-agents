@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.15.1] - 2026-12-29
+
+### Changed
+- Update data-machine to 0.294.0
+- Update homeboy to 0.575.3
+  - let gates share setup with the lint gate when the base is the same
+  - continue the original task after a provider interruption
+
 ## [5.15.0] - 2026-12-29
 
 ### Added
