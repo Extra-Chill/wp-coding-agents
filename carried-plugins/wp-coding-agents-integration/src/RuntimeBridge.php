@@ -376,10 +376,10 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			return array_map( static fn( array $row ): array => array( 'age' => time() - strtotime( $row['created_at'] . ' UTC' ), 'event' => json_decode( $row['envelope'], true ) ), (array) $rows );
 		}
 
-		/** How many turns the site started in the last $seconds. */
+		/** How many turns the site started by itself in the last $seconds, without what they led to. */
 		public static function count_site_started( int $seconds ): int {
 			global $wpdb;
-			return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . self::table() . ' WHERE created_at > %s AND envelope LIKE %s', gmdate( 'Y-m-d H:i:s', time() - $seconds ), self::attribute_like( 'site_started' ) ) );
+			return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . self::table() . ' WHERE created_at > %s AND envelope LIKE %s AND envelope NOT LIKE %s', gmdate( 'Y-m-d H:i:s', time() - $seconds ), self::attribute_like( 'site_started' ), self::attribute_like( 'follows_turn' ) ) );
 		}
 
 		/** Quotes inside a message are escaped in the envelope, so only the attribute itself matches. */
@@ -797,8 +797,14 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			if ( null !== $request_id && strlen( $request_id ) <= 191 ) { $attributes['request_id'] = $request_id; }
 			if ( self::runs_on_request( $agent ) && null === self::text( $input['client_context']['runtime_id'] ?? null ) ) {
 				// Nobody else will ask for this turn, so the site does, by the turn's own run.
-				$refusal = apply_filters( 'wp_coding_agents_site_started_turn_refusal', null, $runtime_id );
-				if ( is_wp_error( $refusal ) ) { return $refusal; }
+				// What an earlier turn leads to, such as work sent to another channel and its answer, has
+				// Agents API's own limits. The daily one is for what the site starts by itself.
+				if ( $run_id === ( self::text( $input['_agents_send_chain'] ?? null ) ?? $run_id ) ) {
+					$refusal = apply_filters( 'wp_coding_agents_site_started_turn_refusal', null, $runtime_id );
+					if ( is_wp_error( $refusal ) ) { return $refusal; }
+				} else {
+					$attributes['follows_turn'] = '1';
+				}
 				$attributes['request_id'] = $run_id;
 				$attributes['site_started'] = '1';
 			} elseif ( isset( $attributes['request_id'] ) && self::runs_on_request( $agent ) && self::site_starts( $runtime_id )

@@ -687,6 +687,8 @@ turn_session 'bad id' agent '[null,false]'
 step "a turn's approval requests keep its conversation, and the turn can't decide them"
 
 # An agent sends work to another channel from its own turn, and gets a turn with the reply when that's done.
+# Both are the site's own agents, whose turns nobody runs unless the site asks, as with WordPress.com.
+printf '%s\n' '<?php add_action( "wp_agents_api_init", static function () { foreach ( array( "lead", "helper" ) as $slug ) { wp_register_agent( $slug, array( "label" => $slug ) ); } } );' > "$SITE/wp-content/mu-plugins/site-agents.php"
 cat > "$TMP/register-senders.php" <<'PHP'
 <?php
 foreach ( array( 'lead', 'helper' ) as $slug ) {
@@ -722,7 +724,11 @@ $send = static fn( string $agent ) => WP_Agent_Ability_Dispatcher::dispatch_for_
     'mentions' => array( array( 'type' => 'agent', 'id' => 'helper' ) ),
 ), WP_Agent_Ability_Dispatcher::CALLER_TOOL_EXECUTOR, $agent, null, null, $origin );
 
-$run( 'agents/chat', array( 'agent' => 'lead', 'session_id' => $origin, 'message' => 'Get help', 'mentions' => array( array( 'type' => 'agent', 'id' => 'lead' ) ) ) );
+// The site may start one turn a day by itself. What that turn leads to doesn't count.
+add_filter( 'wp_coding_agents_site_starts_runtime', '__return_true' );
+add_filter( 'wp_coding_agents_site_started_turn_refusal', static fn() => 1 > WpCodingAgents_Inbound_Events::count_site_started( DAY_IN_SECONDS ) ? null : new WP_Error( 'limit', 'limit' ) );
+$ask = static fn() => wp_get_ability( 'agents/chat' )->execute( array( 'agent' => 'lead', 'session_id' => $origin, 'message' => 'Get help', 'mentions' => array( array( 'type' => 'agent', 'id' => 'lead' ) ) ) );
+$ask();
 $check( is_wp_error( $send( 'lead' ) ), 'An agent sent before its runtime held the turn.' );
 $asked = $claim( 'lead' );
 $check( is_wp_error( $send( 'helper' ) ), "An agent sent from another agent's turn." );
@@ -738,6 +744,8 @@ $context = static fn() => $run( 'agents/compose-chat-context', array( 'agent' =>
 $check( str_contains( $context(), 'There are 7 pages.' ), 'The reply is not in the context of the turn.' );
 $finish( $back, 'Helper counted them.' );
 $check( ! str_contains( $context(), 'There are 7 pages.' ), 'The reply outlived its turn.' );
+$ask();
+$check( null === $claim( 'lead' ), 'The daily limit let a second turn start.' );
 PHP
 wp --user=agent eval-file "$TMP/register-senders.php"
 wp --user=agent eval-file "$TMP/send-work.php"
