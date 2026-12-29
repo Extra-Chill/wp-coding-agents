@@ -251,7 +251,6 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 				if ( ! is_array( $attachment ) || array() === $attachment ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event has invalid attachments.', array( 'status' => 400 ) ); }
 				$clean_attachments[] = $attachment;
 			}
-			if ( $is_chat && is_string( $event['site_url'] ?? null ) && strlen( $event['site_url'] ) <= 191 ) { $normalized['site_url'] = $event['site_url']; }
 			if ( $is_chat && is_string( $event['judge']['criteria'] ?? null ) ) { $normalized['judge'] = array( 'criteria' => $event['judge']['criteria'] ); }
 			if ( array() !== $clean_attachments ) {
 				// Keep the turn deliverable even when inline attachment data cannot fit.
@@ -835,7 +834,6 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				'runtime_id' => $runtime_id,
 				'message' => $message,
 				'attachments' => $attachments,
-				'site_url' => home_url(),
 				'attributes' => $attributes,
 				// The agent decides whether this message is for it, by what its team wrote.
 				'judge' => true === ( $input['judge'] ?? null ) ? array( 'criteria' => (string) self::text( $input['judge_criteria'] ?? null ) ) : null,
@@ -879,8 +877,9 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			if ( is_wp_error( $context ) ) { return $context; }
 			$store = $context['conversation_store'];
 			$message = array( 'id' => $id ) + WP_Agent_Message::with_turn_author( WP_Agent_Message::text( 'user', $text ), '', $user_id );
-			$attachments = self::turn_attachments( $input );
-			if ( $attachments ) { $message['attachments'] = $attachments; }
+			// Inline data goes to the runtime only: every later read of the conversation would return it.
+			$attachments = array_filter( self::turn_attachments( $input ), static fn( array $item ): bool => ! isset( $item['bytes'] ) && ! str_starts_with( (string) self::text( $item['url'] ?? $item['uri'] ?? null ), 'data:' ) );
+			if ( $attachments ) { $message['attachments'] = array_values( $attachments ); }
 			if ( ! $store instanceof WP_Agent_Conversation_Store || ! WP_Agent_Conversation_Events::append( $store, $session_id, array( $message ), array( 'run_id' => $run_id ) ) ) {
 				return new WP_Error( 'wp_coding_agents_runtime_chat_message_not_saved', 'The conversation store did not save the message.' );
 			}

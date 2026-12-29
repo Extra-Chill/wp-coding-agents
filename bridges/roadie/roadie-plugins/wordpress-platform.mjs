@@ -147,9 +147,10 @@ export function validateEvent(event) {
   const history = event.type === 'chat_message' && Array.isArray(event.conversation_history)
     ? event.conversation_history.filter((entry) => ['user', 'assistant'].includes(entry?.role) && typeof entry.content === 'string')
     : []
-  return { type: event.type, conversationId: event.conversation_id, message: event.message, attributes, attachments, history, siteUrl: event.site_url }
+  return { type: event.type, conversationId: event.conversation_id, message: event.message, attributes, attachments, history }
 }
 
+// `siteUrl` is any URL the site itself generated, such as the run-write URL.
 async function readAttachment(attachment, siteUrl) {
   if (attachment.too_large) throw new Error('too large for the WordPress event')
   const value = attachment.url ?? attachment.uri
@@ -641,8 +642,8 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     return intake
   }
 
-  const enqueuePrompt = async (state, parsed, prompt, intake = { outcome: 'respond' }, attachments = []) => {
-    const parts = attachments.length ? await prepareAttachments(runtime, attachments, parsed.siteUrl) : null
+  const enqueuePrompt = async (state, parsed, prompt, intake = { outcome: 'respond' }, attachments = [], siteUrl = parsed.attributes.run_write_url) => {
+    const parts = attachments.length ? await prepareAttachments(runtime, attachments, siteUrl) : null
     await state.runtime.enqueueIncoming({
       prompt: parts ? [prompt, ...parts.context].filter(Boolean).join('\n\n') : prompt,
       ...(parts?.images.length ? { images: parts.images } : {}),
@@ -665,8 +666,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       return { status: 422, error: 'Turn event carried no claim_token; run writes cannot be authorized (agents-api#585)' }
     }
     const state = stateFor(parsed.conversationId, found)
-    parsed.siteUrl ??= parsed.attributes.run_write_url // older bridges only supplied the site-generated write URL
-    const run = { runId: parsed.attributes.run_id, claimToken, writeUrl: parsed.attributes.run_write_url, siteUrl: parsed.siteUrl }
+    const run = { runId: parsed.attributes.run_id, claimToken, writeUrl: parsed.attributes.run_write_url }
     state.runs.set(run.runId, run)
     // Adopting the new run supersedes an unfinalized previous one (linking
     // event + terminal status), so a turn that takes over a waiting session
@@ -734,7 +734,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     if (state.runtime) {
       for (const answer of prompts) {
         state.threadState.recordIncoming(answer.content, parsed.attributes.actor_user_id)
-        await enqueuePrompt(state, { ...parsed, siteUrl: run.siteUrl }, answer.content, undefined, Array.isArray(answer.attachments) ? answer.attachments : [])
+        await enqueuePrompt(state, parsed, answer.content, undefined, Array.isArray(answer.attachments) ? answer.attachments : [], run.writeUrl)
       }
     }
     return { status: 200, accepted: true, answered: Boolean(delivered) }

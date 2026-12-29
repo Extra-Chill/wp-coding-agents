@@ -395,7 +395,7 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   fs.writeFileSync(control, '#!/usr/bin/env python3\nimport os,sys\nopen(os.environ["CONTROL_LOG"],"a").write(" ".join(sys.argv[1:])+"\\n")\nif "poll" in sys.argv: print(open(os.environ["CONTROL_STATE"]).read())\n')
   fs.chmodSync(control, 0o755)
   const inlineFile = { name: 'note.txt', url: 'data:text/plain;base64,bm90ZXM=' }
-  const queuedTurn = { ...turnEvent('run_2', 'tok_2', { message: '', attachments: [inlineFile] }), site_url: 'https://example.com' }
+  const queuedTurn = turnEvent('run_2', 'tok_2', { message: '', attachments: [inlineFile] })
   fs.writeFileSync(controlState, JSON.stringify({ status: 'claimed', claim: { id: 21, lease_token: 'lease-21', event: queuedTurn } }))
   // Async: the connector posts back into this process's ingress server, so
   // the event loop must stay free to answer while the connector waits.
@@ -570,8 +570,9 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assert.equal(posted.at(-1).body.input.status, 'completed')
 
   const siteUrl = new URL(writeUrl).origin
-  const attachmentTurn = await post({ ...turnEvent('run_media', 'tok_media', {
+  const attachmentTurn = await post(turnEvent('run_media', 'tok_media', {
     conversation: 'media',
+    writeUrl,
     message: 'Look at this',
     attachments: [
       { type: 'image', url: '/image.png' },
@@ -580,7 +581,7 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
       { url: '/large.txt' },
       { url: '/redirect' },
     ],
-  }), site_url: siteUrl })
+  }))
   assert.equal(attachmentTurn.status, 200)
   const media = stub.runtimes.get('wordpress:site:media').incoming.at(-1)
   assert.deepEqual(media.images, [{ type: 'file', filename: 'image.png', mime: 'image/png', url: 'data:image/png;base64,aW1hZ2UgYnl0ZXM=' }])
