@@ -84,6 +84,8 @@ if (ability === 'agents/append-chat-run-messages') {
   if (input.messages.some((message) => message.payload?.input_required?.max_files > 0)) {
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
+  // Like WP_Agent_Message::normalize(): anything but an envelope is plain text.
+  input.messages = input.messages.map((message) => message.schema && message.version === 1 ? message : { ...message, type: 'text', payload: undefined })
   const unsupported = input.messages.find((message) => !['text', 'input_required', 'approval_required'].includes(message.type))
   if (unsupported) fail('ability_invalid_input', unsupported.type)
   const ids = input.messages.map((message) => { const id = message.id ?? 'm' + (++state.seq); state.messages.push({ id, run_id: input.run_id, message }); return { id } })
@@ -328,7 +330,7 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
     assert.equal(latestQuestion().run_id, runId)
     const { id, ...message } = latestQuestion().message
     assert.equal(id, latestQuestion().id)
-    assert.deepEqual(message, { role: 'assistant', type: 'input_required', content, payload: { input_required } })
+    assert.deepEqual(message, { schema: 'agents-api.message', version: 1, role: 'assistant', type: 'input_required', content, payload: { input_required } })
   }
   const answerQuestion = async (runId, n, message, attachments = []) => {
     setState({ queuedInput: [{ queued_message_id: `queued_u${n}`, run_id: runId, message, attachments, question_id: latestQuestion().id }] })
@@ -701,7 +703,7 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assert.equal(readState().messages.length, messageCount + 1)
   assert.equal(stub.runtimes.get(wakeThread).incoming.length, turnCount)
   assert.notEqual(notification.run_id, wakeRun)
-  assert.deepEqual(notification.message, { role: 'assistant', type: 'text', content: 'CI passed' })
+  assert.deepEqual(notification.message, { schema: 'agents-api.message', version: 1, role: 'assistant', type: 'text', content: 'CI passed' })
   assert.deepEqual(readState().statusLog.at(-1), { run_id: notification.run_id, status: 'completed' })
   assert.equal(await handle.delivery.wake({ ...wake, sleep: { ...wake.sleep, delivery_id: 'skipped' } }), undefined)
   assert.equal(readState().statusLog.at(-1).status, 'completed')

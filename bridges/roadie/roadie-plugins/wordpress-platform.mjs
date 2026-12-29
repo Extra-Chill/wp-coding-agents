@@ -296,7 +296,8 @@ export function createRunWriter(binding) {
 // ChatThread (roadie#297 cli/src/chat-platform/types.ts) over one WP session.
 // ---------------------------------------------------------------------------
 
-const envelope = (type, content, payload) => ({ role: 'assistant', type, content, ...(payload ? { payload } : {}) })
+// WordPress reads a message without a schema and version as plain text and drops its type and payload.
+const envelope = (type, content, payload) => ({ schema: 'agents-api.message', version: 1, role: 'assistant', type, content, ...(payload ? { payload } : {}) })
 const asError = (error) => (error instanceof Error ? error : new Error(String(error)))
 
 // agents/set-chat-run-status accepts only the canonical chat run vocabulary
