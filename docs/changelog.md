@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.15.13] - 2026-12-29
+
+### Changed
+- Update @extrachill/roadie to 0.113.1
+  - let agents read attached PDFs
+
 ## [5.15.12] - 2026-12-29
 
 ### Fixed
