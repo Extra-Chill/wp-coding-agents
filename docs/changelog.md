@@ -1,5 +1,17 @@
 # Changelog
 
+## [5.11.9] - 2026-12-29
+
+### Changed
+- Run the agents a message calls on side by side
+- Update data-machine to 0.289.0
+- Update homeboy to 0.574.14
+  - give runtime tmp maintenance its share of the daemon pass
+  - stop spawning ps during normal macOS supervision
+  - defer base test runs until candidate comparison needs them
+  - share one tree remover
+  - leave clean moved-target replays to PR checks by default
+
 ## [5.11.8] - 2026-12-29
 
 ### Changed
