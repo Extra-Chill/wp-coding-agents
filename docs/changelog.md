@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.15.6] - 2026-12-29
+
+### Changed
+- Update data-machine to 0.296.0
+- Update homeboy to 0.575.4
+  - count workflow CPU once
+  - resolve gate dependency folders once and send gate inputs over one connection
+
 ## [5.15.5] - 2026-12-29
 
 ### Fixed
