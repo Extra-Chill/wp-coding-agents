@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.15.0] - 2026-12-29
+
+### Added
+- let agents on outside runtimes send work to other channels and hear back
+
+### Changed
+- Update intelligence to 2.0.3
+  - mark abilities that only look things up as read-only
+
 ## [5.14.1] - 2026-12-29
 
 ### Changed
