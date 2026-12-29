@@ -45,6 +45,8 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		/** A chat turn holds a person's whole message, up to 64 KB before JSON escapes it. */
 		private const MAX_CHAT_ENVELOPE_BYTES = 524288;
 		private const STALLED_SECONDS = 60;
+		/** When the scheduler looks for an event that the request that queued it asked the runtime for. */
+		private const ASK_AGAIN_SECONDS = 30;
 		private const SCHEMA_OPTION = 'wp_coding_agents_inbound_events_schema';
 		private const LEASE_SECONDS = 300;
 		/** How long a turn waits when its agent is back but another run holds the session. */
@@ -166,7 +168,14 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			if ( $queued['new'] ) {
 				do_action( 'wp_coding_agents_inbound_event_queued', $normalized, $queued['id'] );
 			}
-			$queued['wake'] = self::schedule_runtime_wake( $normalized['runtime_id'] );
+			/**
+			 * Whether this request itself asks the runtime for the event. The scheduler then only looks again later.
+			 *
+			 * @param bool                $asks  Default false.
+			 * @param array<string,mixed> $event Queued event.
+			 */
+			$asks = $queued['new'] && apply_filters( 'wp_coding_agents_request_asks_runtime', false, $normalized );
+			$queued['wake'] = $asks ? self::schedule_runtime_wake( $normalized['runtime_id'], self::ASK_AGAIN_SECONDS, 'ask_again' ) : self::schedule_runtime_wake( $normalized['runtime_id'] );
 			if ( $queued['new'] && WpCodingAgents_Runtime_Chat::can_wait( $normalized ) ) {
 				self::schedule_runtime_wake( $normalized['runtime_id'], self::STALLED_SECONDS, 'unclaimed_' . $queued['id'] );
 			}
