@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.15.11] - 2026-12-29
+
+### Changed
+- Update homeboy to 0.575.9
+  - refresh Composer root metadata after restoring vendor
+  - publish archives from beside the dist manifest
+  - protect existing pull requests from incomplete candidates
+
 ## [5.15.10] - 2026-12-29
 
 ### Changed
