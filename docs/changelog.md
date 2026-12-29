@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.11.8] - 2026-12-29
+
+### Changed
+- Update data-machine to 0.287.0
+- Update homeboy to 0.574.11
+  - set up the hermetic test environment in one process
+  - remove child folders after the last record is released
+  - reclaim recovered attempts after their source checkout is gone
+
 ## [5.11.7] - 2026-12-28
 
 ### Changed
