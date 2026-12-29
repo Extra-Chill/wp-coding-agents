@@ -45,7 +45,7 @@ final class SetupCommand {
 		self::converge( $options, true );
 	}
 
-	/** Continue after a plugin has been installed or activated in another process. */
+	/** One step in its own process: activates the next plugin, or ensures the agent once both are active. */
 	public static function resume( array $args, array $options ): void {
 		self::converge( $options, false );
 	}
@@ -89,22 +89,24 @@ final class SetupCommand {
 			}
 		}
 
-		if ( $installed ) {
-			self::restart( $options );
+		$inactive = array_filter( array_keys( self::PLUGINS ), static fn( $slug ) => ! is_plugin_active( "$slug/$slug.php" ) );
+		if ( $install && ( $installed || $inactive ) ) {
+			// New code loads only in a new process. This one starts each in turn, one per activation and
+			// one for the agent: nested, they would all be in memory together, and a small host kills them.
+			for ( $steps = count( $inactive ) + 1; $steps > 0; --$steps ) {
+				self::run_step( $options );
+			}
 			return;
 		}
-
-		foreach ( self::PLUGINS as $slug => $uri ) {
-			$file = "$slug/$slug.php";
-			if ( ! is_plugin_active( $file ) ) {
-				$result = activate_plugin( $file );
-				if ( is_wp_error( $result ) || ! is_plugin_active( $file ) ) {
-					WP_CLI::error( "Could not activate $slug: " . ( is_wp_error( $result ) ? $result->get_error_message() : 'the plugin is still inactive.' ) );
-				}
-				WP_CLI::log( "Activated $slug." );
-				self::restart( $options );
-				return;
+		if ( $inactive ) {
+			$slug   = reset( $inactive );
+			$file   = "$slug/$slug.php";
+			$result = activate_plugin( $file );
+			if ( is_wp_error( $result ) || ! is_plugin_active( $file ) ) {
+				WP_CLI::error( "Could not activate $slug: " . ( is_wp_error( $result ) ? $result->get_error_message() : 'the plugin is still inactive.' ) );
 			}
+			WP_CLI::log( "Activated $slug." );
+			return;
 		}
 		WP_CLI::log( 'Both plugins are active.' );
 		self::ensure_agent( $options );
@@ -135,7 +137,7 @@ final class SetupCommand {
 		WP_CLI::log( "$action $slug {$release['version']} from the release lock." );
 	}
 
-	private static function restart( array $options ): void {
+	private static function run_step( array $options ): void {
 		// WP-CLI forwards its global flags (including --path, --url and --allow-root).
 		$options = array_intersect_key( $options, array_flip( array( 'agent', 'name', 'owner', 'preserve-unmanaged' ) ) );
 		$result = WP_CLI::runcommand(
