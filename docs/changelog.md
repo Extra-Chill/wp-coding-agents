@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.15.29] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.19
+  - reap SSH workspaces in two connections
+  - reuse runner identity reads within each startup phase
+  - time every part of the source copy before an agent attempt
+
 ## [5.15.28] - 2026-12-30
 
 ### Changed
