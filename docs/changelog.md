@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.15.21] - 2026-12-30
+
+### Changed
+- Update data-machine to 0.303.1
+- Update homeboy to 0.575.13
+  - resolve worktree paths without per-registration Git probes
+  - deliver steers to attempts dispatched through deferred staging
+  - preserve Cook component and mission on later attempts
+
 ## [5.15.20] - 2026-12-30
 
 ### Changed
