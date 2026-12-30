@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.15.19] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.11
+  - preserve Cook component and mission on later attempts
+
+### Fixed
+- wake the bot when its question is answered
+
 ## [5.15.18] - 2026-12-30
 
 ### Changed
