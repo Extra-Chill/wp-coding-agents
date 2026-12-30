@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.15.16] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.10
+  - keep the shared gate setup when an extension updates mid-Cook
+
 ## [5.15.15] - 2026-12-30
 
 ### Changed
