@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.15.34] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.23
+  - reconcile version-only conflicts after overlapping releases
+
 ## [5.15.33] - 2026-12-30
 
 ### Changed
