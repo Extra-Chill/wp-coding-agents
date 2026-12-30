@@ -7,7 +7,7 @@
 #
 # Builds a throwaway SQLite-backed site. Inputs default to downloads and can be
 # pointed at local copies for offline runs:
-#   WP_CLI_PHAR, AGENTS_API_DIR, SQLITE_INTEGRATION_DIR, WP_CLI_CACHE_DIR.
+#   WP_CLI_PHAR, AGENTS_API_DIR, SQLITE_INTEGRATION_DIR, WP_CLI_CACHE_DIR, DATA_MACHINE_DIR.
 set -eu
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
@@ -768,10 +768,11 @@ add_filter( 'wp_agent_pending_action_handlers', static fn( array $handlers ) => 
         return array( 'renamed' => $action->get_apply_input()['name'], 'applied_by' => get_current_user_id(), 'action_id' => $action->get_action_id() );
     }
 } ) );
-add_action( 'wp_abilities_api_init', static fn() => wp_register_ability( 'datamachine/run-agent-tool', array(
+// The first set of cases isolates Agents API approvals; the real transport takes over below.
+add_action( 'wp_abilities_api_init', static fn() => ! class_exists( DataMachine\Abilities\AgentToolAbilities::class ) && wp_register_ability( 'datamachine/run-agent-tool', array(
     'label' => 'Run', 'description' => 'Run', 'category' => 'agents-api', 'input_schema' => array( 'type' => 'object' ), 'permission_callback' => '__return_true',
     'execute_callback' => static function ( array $input ): array {
-        $action = WP_Agent_Pending_Action::from_array( array( 'action_id' => 'act_' . wp_generate_uuid4(), 'kind' => 'test/rename', 'summary' => 'Rename the site', 'preview' => array(), 'apply_input' => $input['parameters'], 'agent' => $input['agent_slug'], 'metadata' => array( 'always_ask' => 'always-ask' === $input['tool'], 'test_capability' => 'editor-ok' === $input['tool'] ? 'edit_posts' : 'manage_options' ), 'session_id' => AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher::current_session_id(), 'created_at' => gmdate( 'c' ) ) );
+        $action = WP_Agent_Pending_Action::from_array( array( 'action_id' => 'act_' . wp_generate_uuid4(), 'kind' => 'test/rename', 'summary' => 'Rename the site', 'preview' => array(), 'apply_input' => $input['parameters'], 'agent' => $input['agent_slug'], 'metadata' => array( 'always_ask' => 'always-ask' === $input['tool'], 'test_capability' => 'editor-ok' === $input['tool'] ? 'edit_posts' : 'manage_options' ), 'created_at' => gmdate( 'c' ) ) + array_filter( array( 'session_id' => AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher::current_session_id() ) ) );
         agents_get_pending_action_store()->store( $action );
         $held = $action->to_approval_envelope();
         return 'nested' === $input['tool'] ? array( 'success' => true, 'result' => $held ) : $held;
@@ -794,11 +795,8 @@ $wpdb->query( "UPDATE {$wpdb->prefix}wp_coding_agents_inbound_events SET status 
 remove_all_filters( 'wp_coding_agents_site_started_turn_refusal' );
 add_filter( 'wp_coding_agents_site_starts_runtime', '__return_true' );
 if ( 'cron' === $by ) { add_filter( 'wp_doing_cron', '__return_true' ); }
-if ( 'guest' === $by ) {
-    add_filter( 'agents_chat_permission', '__return_true' );
-    wp_set_current_user( get_user_by( 'login', 'other' )->ID );
-} elseif ( in_array( $by, array( 'admin', 'editor', 'revoked' ), true ) ) {
-    wp_set_current_user( get_user_by( 'login', 'revoked' === $by ? 'editor' : $by )->ID );
+if ( in_array( $by, array( 'admin', 'editor' ), true ) ) {
+    wp_set_current_user( get_user_by( 'login', $by )->ID );
 }
 $session = $run( 'agents/chat', array( 'agent' => 'lead', 'message' => 'Rename the site', 'run_id' => $run_id ) )['session_id'];
 wp_set_current_user( $agent->ID );
@@ -844,14 +842,7 @@ held() { # name, account mode, who wrote it, run ID, tool, expected site name, [
   wp --user=agent eval "AgentsAPI\\AI\\Approvals\\agents_set_approval_mode( get_current_user_id(), '$2' );"
   wp option update blogname before --quiet
   session="$(wp --user=agent eval-file "$TMP/ask.php" "$3" "$4")"
-  [ "$3" != elsewhere ] || session=not-a-turn
-  if [ "$3" = revoked ]; then
-    # shellcheck disable=SC2016 # PHP code, expanded by WordPress.
-    wp --user=agent eval '
-    $result = wp_get_ability( "agents/revoke-agent-access" )->execute( array( "agent" => "lead", "user_id" => get_user_by( "login", "editor" )->ID ) );
-    if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); }
-    '
-  fi
+  [ "$3" != elsewhere ] || session=''
   printf '%s' '{"name":"after"}' | WP_AGENT_SESSION_ID="$session" wp --user=agent coding-agents tools run "$5" --agent=lead > "$TMP/held.json"
   got="$(wp option get blogname)"
   [ "$got" = "$6" ] || { echo "FAIL: $1: the site is called $got, expected $6: $(cat "$TMP/held.json")"; exit 1; }
@@ -861,7 +852,6 @@ held() { # name, account mode, who wrote it, run ID, tool, expected site name, [
 held 'approved for them'           approve person    run-a             plain  after
 held 'approved inside a result'    approve person    run-b             nested after
 held 'asked by default'            ask     person    run-c             plain  before
-held 'someone else asked'         approve guest     run-g             plain  before
 held 'started in the background'   approve cron      run-d             plain  before
 held 'someone else joined'         approve joined    run-e             plain  before
 held 'outside the turn'            approve elsewhere run-f             plain  before
@@ -869,20 +859,199 @@ wp user create admin admin@example.test --role=administrator --porcelain >/dev/n
 wp user create editor editor@example.test --role=editor --porcelain >/dev/null
 # shellcheck disable=SC2016 # PHP code, expanded by WordPress.
 wp --user=agent eval '
-$grant = wp_get_ability( "agents/grant-agent-access" )->execute( array( "agent" => "lead", "user_id" => get_user_by( "login", "editor" )->ID, "role" => "operator" ) );
 // The approval-mode ability requires an authenticated session, not just WP-CLI --user.
 $GLOBALS["wp_rest_auth_cookie"] = true;
 $mode = wp_get_ability( "agents/set-approval-mode" )->execute( array( "agent" => "lead", "scope" => "agent", "mode" => "approve" ) );
-foreach ( array( $grant, $mode ) as $result ) { if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); } }
+if ( is_wp_error( $mode ) ) { WP_CLI::error( $mode->get_error_message() ); }
 '
 held 'approved as another administrator' ask     admin   run-admin        plain      after  admin
-held 'editor cannot rename the site'     approve editor  run-editor       plain      before editor
 held 'always ask'                        approve admin   run-always-ask   always-ask before admin
-held 'asker lost access to the agent'     approve revoked run-revoked      editor-ok  before editor
 wp --user=admin eval 'AgentsAPI\AI\Approvals\agents_set_approval_mode( get_current_user_id(), "ask", "lead" );'
 held 'the asker chose ask'               approve admin  run-ask          plain before admin
 held 'an automation wrote it'            approve person datamachine-job-7 plain before agent
-rm "$SITE/wp-content/mu-plugins/held-tool.php"
 step 'a held change uses the effective mode, permissions and identity of the turn asker; other turns still wait'
+
+# Use the actual person-aware Data Machine transport on the same real site.
+if [ -z "${DATA_MACHINE_DIR:-}" ]; then
+  curl -fsSL -o "$TMP/data-machine.zip" https://github.com/Extra-Chill/data-machine/releases/download/data-machine-v0.314.0/data-machine.zip
+  unzip -q "$TMP/data-machine.zip" -d "$TMP"
+  DATA_MACHINE_DIR="$TMP/data-machine"
+fi
+rm -rf "$SITE/wp-content/plugins/data-machine"
+cp -R "$DATA_MACHINE_DIR" "$SITE/wp-content/plugins/data-machine"
+rm -rf "$SITE/wp-content/plugins/data-machine/vendor/wordpress/agents-api"
+cp -R "$AGENTS_API_DIR" "$SITE/wp-content/plugins/data-machine/vendor/wordpress/agents-api"
+wp plugin deactivate data-machine --quiet
+wp --user=agent plugin activate data-machine --quiet
+
+# These abilities exercise the real Data Machine permission checks, execution and approvals.
+cat > "$SITE/wp-content/mu-plugins/person-tools.php" <<'PHP'
+<?php
+use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action;
+use function AgentsAPI\AI\Approvals\agents_get_pending_action_store;
+
+add_action( 'wp_abilities_api_init', static function () {
+    foreach ( array( 'record-editor' => 'edit_posts', 'record-admin' => 'manage_options', 'record-confirm' => 'edit_posts' ) as $name => $cap ) {
+        wp_register_ability( 'test/' . $name, array(
+            'label' => $name, 'description' => $name, 'category' => 'agents-api',
+            'permission_callback' => static fn() => current_user_can( $cap ),
+            'execute_callback' => static function () use ( $name, $cap ): array {
+                if ( 'record-editor' === $name ) {
+                    return array( 'ran_as' => get_current_user_id() );
+                }
+                $action = WP_Agent_Pending_Action::from_array( array(
+                    'action_id' => 'act_' . wp_generate_uuid4(), 'kind' => 'test/rename', 'summary' => 'Rename the site',
+                    'preview' => array(), 'apply_input' => array( 'name' => 'confirmed' ), 'agent' => 'lead',
+                    'metadata' => array( 'always_ask' => true, 'test_capability' => $cap ),
+                    'session_id' => AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher::current_session_id(), 'created_at' => gmdate( 'c' ),
+                ) );
+                agents_get_pending_action_store()->store( $action );
+                return $action->to_approval_envelope();
+            },
+        ) );
+    }
+} );
+add_filter( 'datamachine_ability_tool_projections', static function ( array $tools ): array {
+    foreach ( array( 'record-editor' => 'record-editor', 'record-admin' => 'record-admin', 'record-confirm' => 'record-confirm', 'bash' => 'record-editor', 'denied' => 'record-editor' ) as $name => $ability ) {
+        $tools[$name] = array( 'ability' => 'test/' . $ability, 'modes' => array( 'runtime' ) );
+    }
+    return $tools;
+} );
+add_filter( 'wp_register_ability_args', static function ( array $args, string $name ): array {
+    if ( getenv( 'TEST_OLD_DATA_MACHINE' ) && 'datamachine/run-agent-tool' === $name ) {
+        unset( $args['input_schema']['properties']['person_id'] );
+    }
+    return $args;
+}, 10, 2 );
+PHP
+cat > "$TMP/create-tool-agent.php" <<'PHP'
+<?php
+$repo = new DataMachine\Core\Database\Agents\Agents();
+$id = $repo->create_if_missing( 'lead', 'Lead', get_current_user_id() );
+if ( ! $id ) { WP_CLI::error( 'Could not create the agent.' ); }
+// A second runtime agent has no policy: administrators should still see no tool limit there.
+if ( ! $repo->create_if_missing( 'helper', 'Helper', get_current_user_id() ) ) { WP_CLI::error( 'Could not create the helper.' ); }
+if ( ! $repo->update_agent( $id, array( 'agent_config' => array( 'tool_policy' => array( 'mode' => 'allow', 'tools' => array( 'record-editor', 'record-admin', 'record-confirm', 'bash' ) ) ) ) ) ) {
+    WP_CLI::error( 'Could not set the tool policy.' );
+}
+PHP
+wp --user=agent eval-file "$TMP/create-tool-agent.php"
+# Data Machine supplies its own agent access store once the real plugin is active.
+# shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+wp --user=agent eval '
+$result = wp_get_ability( "agents/grant-agent-access" )->execute( array( "agent" => "lead", "user_id" => get_user_by( "login", "editor" )->ID, "role" => "operator" ) );
+if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); }
+'
+
+check_access_tools() {
+  # shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+  wp --user="$1" eval '
+  add_filter( "datamachine_trusted_runtime_context", "__return_false" );
+  $turn = array( "agent" => getenv( "TEST_AGENT" ) ?: "lead" );
+  echo wp_json_encode( array(
+      "can_chat"   => AgentsAPI\AI\Connectors\agents_chat_permission( $turn ),
+      "chat_tools" => AgentsAPI\AI\Connectors\agents_chat_tools( $turn + array( "session_id" => (string) getenv( "TEST_SESSION" ) ) ),
+  ) );
+  ' > "$TMP/access.json"
+  python3 - "$TMP/access.json" "$2" "$3" <<'PY'
+import json, sys
+result = json.load(open(sys.argv[1]))
+expected = json.loads(sys.argv[3])
+assert result['can_chat'] == json.loads(sys.argv[2]), result
+actual = result['chat_tools']
+assert actual == expected or (isinstance(actual, list) and isinstance(expected, list) and sorted(actual) == sorted(expected)), result
+PY
+}
+TEST_AGENT=helper check_access_tools admin true null
+check_access_tools other false '[]'
+check_access_tools editor true '[]'
+session="$(wp --user=agent eval-file "$TMP/ask.php" admin run-admin-tools)"
+TEST_SESSION="$session" check_access_tools editor true '[]'
+step 'an editor gets no tools without a turn of their own, which a tool would need to know who asks'
+
+session="$(wp --user=agent eval-file "$TMP/ask.php" editor run-editor-tools)"
+TEST_SESSION="$session" check_access_tools editor true '["record-editor","record-admin","record-confirm"]'
+step 'an editor is never offered Pi tools, even when a site tool is called bash'
+
+turn_tools() { WP_AGENT_SESSION_ID="$session" wp --user=agent coding-agents tools "$@" --agent=lead; }
+run_tool() { printf '%s' '{}' | turn_tools run "$1"; }
+turn_tools list > "$TMP/site-tools.json"
+python3 - "$TMP/site-tools.json" <<'PY'
+import json, sys
+assert sorted(tool['name'] for tool in json.load(open(sys.argv[1]))) == ['record-admin', 'record-confirm', 'record-editor']
+PY
+run_tool record-editor > "$TMP/tool-result.json"
+python3 - "$TMP/tool-result.json" "$(wp user get editor --field=ID)" <<'PY'
+import json, sys
+result = json.load(open(sys.argv[1]))
+assert result['success'] and result['result']['ran_as'] == int(sys.argv[2]), result
+PY
+step 'the turn lists the same site tools and runs them as the editor'
+
+# shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+pending_rows() { wp eval '
+    global $wpdb;
+    $store = AgentsAPI\AI\Approvals\agents_get_pending_action_store();
+    if ( ! $store->maybe_install_schema() ) { WP_CLI::error( "Could not install the pending actions table." ); }
+    $count = $wpdb->get_var( "SELECT COUNT(*) FROM " . $store->table_name() );
+    if ( null === $count ) { WP_CLI::error( "Could not count pending actions." ); }
+    echo (int) $count;
+'; }
+before="$(pending_rows)"
+run_tool record-admin > "$TMP/tool-result.json"
+python3 - "$TMP/tool-result.json" <<'PY'
+import json, sys
+result = json.load(open(sys.argv[1]))
+assert not result['success'] and 'permission' in result['error'], result
+PY
+[ "$before" = "$(pending_rows)" ]
+step 'the editor gets a permission refusal in words, with no pending action'
+
+run_tool record-confirm > "$TMP/tool-result.json"
+cat > "$TMP/confirm-tool.php" <<'PHP'
+<?php
+use function AgentsAPI\AI\Approvals\agents_get_pending_action_store;
+
+$held = json_decode( file_get_contents( $args[0] ), true )['result'];
+$id = $held['payload']['action_id'];
+$record = agents_get_pending_action_store()->find( $id );
+$person = get_current_user_id();
+if ( $person !== $record['user_id'] || 'user:' . $person !== $record['action']->get_creator() || 'pending' !== $record['action']->get_status() ) {
+    WP_CLI::error( 'The pending change does not belong to the editor.' );
+}
+$GLOBALS['wp_rest_auth_cookie'] = true;
+$result = wp_get_ability( 'agents/resolve-pending-action' )->execute( array( 'action_id' => $id, 'decision' => 'accepted' ) );
+if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); }
+if ( $person !== ( $result['result']['applied_by'] ?? null ) || 'confirmed' !== get_option( 'blogname' ) ) {
+    WP_CLI::error( 'The editor did not apply the change.' );
+}
+PHP
+wp --user=editor eval-file "$TMP/confirm-tool.php" "$TMP/tool-result.json"
+step 'a held change belongs to the editor, who can confirm it themselves'
+
+session="$(wp --user=agent eval-file "$TMP/ask.php" editor datamachine-job-editor)"
+[ "$(turn_tools list)" = '[]' ]
+run_tool record-editor > "$TMP/tool-result.json"
+grep -Fq 'not answering a message from one identifiable person' "$TMP/tool-result.json"
+step 'an automated turn for an editor has no tools'
+
+session="$(wp --user=agent eval-file "$TMP/ask.php" editor run-editor-old-data-machine)"
+TEST_SESSION="$session" TEST_OLD_DATA_MACHINE=1 check_access_tools editor true '[]'
+[ "$(TEST_OLD_DATA_MACHINE=1 turn_tools list)" = '[]' ]
+TEST_OLD_DATA_MACHINE=1 run_tool record-editor > "$TMP/tool-result.json"
+grep -Fq 'cannot run tools as the person who asked' "$TMP/tool-result.json"
+step 'an older Data Machine without person_id leaves an editor with no tools'
+
+# shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+wp --user=agent eval '
+$result = wp_get_ability( "agents/revoke-agent-access" )->execute( array( "agent" => "lead", "user_id" => get_user_by( "login", "editor" )->ID ) );
+if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); }
+'
+[ "$(turn_tools list)" = '[]' ]
+if run_tool record-confirm > "$TMP/tool-result.json" 2>&1; then
+  echo 'FAIL: an editor who lost chat access ran a site tool'; exit 1
+fi
+grep -Fq 'does not have permission to chat' "$TMP/tool-result.json"
+step 'revoking chat access also removes tools from an already claimed turn'
 
 echo 'PASS: runtime sessions round-trip through the site-local runtime table'

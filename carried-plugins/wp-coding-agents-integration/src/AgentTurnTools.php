@@ -3,9 +3,8 @@
  * Keeps a bot to its own tools when a runtime outside WordPress runs it.
  *
  * Data Machine applies an agent's saved `tool_policy` to the turns it runs itself. A runtime with a
- * shell runs tools with its own access to the site, so it asks for the turn's tools instead
- * (`wp agents chat-context`). The answer covers the runtime's own tools and the site's, which the
- * runtime offers the agent through `wp coding-agents tools`.
+ * shell asks for the turn's tools through Agents API. For someone who isn't an administrator,
+ * the runtime can offer only site tools mediated by `wp coding-agents tools`.
  *
  * @package WpCodingAgents\Integration
  */
@@ -16,6 +15,8 @@ namespace WpCodingAgents\Integration;
 
 use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
 use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action;
+use DataMachine\Abilities\PermissionHelper;
+use function AgentsAPI\AI\Connectors\agents_chat_permission;
 
 if (!defined('ABSPATH')) {
 	exit;
@@ -24,6 +25,9 @@ if (!defined('ABSPATH')) {
 final class AgentTurnTools {
 	/** Pi's own tools, as a policy names them. */
 	const RUNTIME_TOOLS = array('read', 'grep', 'find', 'ls', 'bash', 'edit', 'write');
+
+	private const LIST_ABILITY = 'datamachine/list-agent-tools';
+	private const RUN_ABILITY = 'datamachine/run-agent-tool';
 
 	private static bool $settling = false;
 
@@ -43,14 +47,31 @@ final class AgentTurnTools {
 	}
 
 	/**
-	 * Narrow the tools a turn may run to the agent's own, whoever is asking.
+	 * Keep administrator policy limits, and offer other chatters only mediated site tools.
 	 *
 	 * @param mixed                $tools Tools the person asking may use through the agent; null for no limit.
-	 * @param array<string, mixed> $input The turn: `agent` is its slug.
+	 * @param array<string, mixed> $input The turn: `agent` is its slug and `session_id` its conversation.
 	 * @return mixed
 	 */
 	public static function limit($tools, $input) {
 		$slug   = is_array($input) && is_string($input['agent'] ?? null) ? $input['agent'] : '';
+		// Agents API checks the current WordPress user, not a person named in the input.
+		if (!current_user_can('manage_options')) {
+			// A tool finds who is asking from the turn the site keeps for the conversation. Without one it
+			// would run as the agent's owner, so nothing is offered unless this person's own turn is there.
+			$session = is_array($input) && is_string($input['session_id'] ?? null) ? $input['session_id'] : '';
+			if ('' === $slug || '' === $session || !get_current_user_id() || get_current_user_id() !== \WpCodingAgents_Inbound_Events::turn_asker($slug, $session)
+				|| !self::supports_person()
+				|| !is_callable(array(PermissionHelper::class, 'run_as_system'))
+				|| !\WpCodingAgents_Runtime_Chat::has_runtime($slug)
+				|| !agents_chat_permission(array_intersect_key($input, array('agent' => true, 'workspace_id' => true, 'client_id' => true)))) {
+				return array();
+			}
+			// Only read the agent's policy-filtered declarations. The web request cannot use person_id.
+			$site = PermissionHelper::run_as_system(static fn() => self::site_tools($slug, true));
+			$names = is_wp_error($site) ? array() : array_column($site, 'name');
+			return is_array($tools) && $tools ? array_values(array_intersect($tools, $names)) : $names;
+		}
 		$policy = self::policy($slug);
 		if (null === $policy) {
 			return $tools;
@@ -63,7 +84,15 @@ final class AgentTurnTools {
 
 	/** @param array<string, string|bool> $assoc */
 	public static function cli_list(array $args, array $assoc): void {
-		$tools = self::site_tools($assoc['agent'], !empty($assoc['site-abilities']));
+		$person = self::turn_person($assoc['agent'], (string) getenv('WP_AGENT_SESSION_ID'));
+		if (is_wp_error($person)) {
+			\WP_CLI::line('[]');
+			return;
+		}
+		$tools = self::site_tools($assoc['agent'], $person > 0 || !empty($assoc['site-abilities']), $person);
+		if ($person > 0 && is_wp_error($tools)) {
+			$tools = array();
+		}
 		if (is_wp_error($tools)) {
 			\WP_CLI::error($tools->get_error_message());
 		}
@@ -79,10 +108,19 @@ final class AgentTurnTools {
 		if (!is_array($parameters)) {
 			\WP_CLI::error('The parameters must be a JSON object on stdin.');
 		}
-		// The tool runs as the agent's owner, who may not be in the conversation the turn belongs to.
 		$session_id = (string) getenv('WP_AGENT_SESSION_ID');
 		$agent      = $assoc['agent'];
-		$person     = static function (int $user_id, WP_Agent_Pending_Action $action) use ($agent, $session_id): int {
+		$asker      = self::turn_person($agent, $session_id);
+		if (is_wp_error($asker) || ($asker > 0 && in_array($args[0], self::RUNTIME_TOOLS, true))) {
+			$error = is_wp_error($asker) ? $asker->get_error_message() : 'This turn cannot use runtime tools.';
+			\WP_CLI::line((string) wp_json_encode(array('success' => false, 'error' => $error)));
+			return;
+		}
+		$input = array('agent_slug' => $agent, 'tool' => $args[0], 'parameters' => $parameters);
+		if ($asker > 0) {
+			$input['person_id'] = $asker;
+		}
+		$person = static function (int $user_id, WP_Agent_Pending_Action $action) use ($agent, $session_id): int {
 			if (null !== $action->get_session_id() && $session_id !== $action->get_session_id()) {
 				return $user_id;
 			}
@@ -94,7 +132,7 @@ final class AgentTurnTools {
 			add_filter('agents_pending_action_person', $person, 10, 2);
 		}
 		try {
-			$result = self::ability('datamachine/run-agent-tool', array('agent_slug' => $agent, 'tool' => $args[0], 'parameters' => $parameters));
+			$result = self::ability(self::RUN_ABILITY, $input);
 		} finally {
 			remove_filter('agents_pending_action_person', $person);
 		}
@@ -108,6 +146,37 @@ final class AgentTurnTools {
 		\WP_CLI::line((string) wp_json_encode($result));
 	}
 
+	/** Zero keeps the command's original behavior; a positive ID scopes it to the recorded person. */
+	private static function turn_person(string $agent, string $session_id): int|\WP_Error {
+		if ('' === $session_id) {
+			return 0;
+		}
+		$asker = \WpCodingAgents_Inbound_Events::turn_asker($agent, $session_id);
+		if (0 === $asker) {
+			$actor = \WpCodingAgents_Inbound_Events::turn_actor($agent, $session_id);
+			return $actor > 0 && user_can($actor, 'manage_options') ? 0 : new \WP_Error(
+				'no_turn_asker',
+				'This turn cannot use site tools because it is not answering a message from one identifiable person.'
+			);
+		}
+		// Not because it is the command's own account: that one can be anybody's.
+		if (user_can($asker, 'manage_options')) {
+			return 0;
+		}
+		return self::supports_person() ? $asker : new \WP_Error('person_tools_unavailable', 'This site cannot run tools as the person who asked.');
+	}
+
+	/** Both discovery and execution must support the restricted turn context. */
+	private static function supports_person(): bool {
+		foreach (array(self::LIST_ABILITY, self::RUN_ABILITY) as $name) {
+			$ability = wp_has_ability($name) ? wp_get_ability($name) : null;
+			if (!$ability || !isset($ability->get_input_schema()['properties']['person_id'])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	/** Whether a held change is being approved now for the person who asked, as they chose beforehand. */
 	public static function settles_for_asker(): bool {
 		return self::$settling;
@@ -115,8 +184,6 @@ final class AgentTurnTools {
 
 	/**
 	 * Approve a change the tool held, when the person asking has that done for them.
-	 *
-	 * The tool still runs as the command's account. Only the decision and application run as the asker.
 	 *
 	 * @param mixed $result
 	 * @return mixed
@@ -175,10 +242,15 @@ final class AgentTurnTools {
 	 * The site's tools the agent's policy allows, but for one named like a tool of the runtime.
 	 *
 	 * @param bool $site_abilities Whether to include the abilities of the site's plugins that have no tool.
+	 * @param int  $person The asker for a scoped WP-CLI listing, or zero for unscoped discovery.
 	 * @return array<int, array<string, mixed>>|\WP_Error
 	 */
-	private static function site_tools(string $slug, bool $site_abilities) {
-		$result = self::ability('datamachine/list-agent-tools', array('agent_slug' => $slug, 'site_abilities' => $site_abilities));
+	private static function site_tools(string $slug, bool $site_abilities, int $person = 0) {
+		$input = array('agent_slug' => $slug, 'site_abilities' => $site_abilities);
+		if ($person > 0) {
+			$input['person_id'] = $person;
+		}
+		$result = self::ability(self::LIST_ABILITY, $input);
 		return is_wp_error($result) ? $result : array_values(array_filter(
 			$result['tools'],
 			static fn(array $tool): bool => !in_array($tool['name'], self::RUNTIME_TOOLS, true)

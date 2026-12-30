@@ -28,6 +28,17 @@ namespace {
 	define('ABSPATH', __DIR__);
 
 	class WP_Error {}
+	function current_user_can(string $capability): bool {
+		return $GLOBALS['is_admin'];
+	}
+	function get_current_user_id(): int {
+		return 1;
+	}
+	class WpCodingAgents_Runtime_Chat {
+		public static function has_runtime(string $slug): bool {
+			return true;
+		}
+	}
 	function is_wp_error($value): bool {
 		return $value instanceof WP_Error;
 	}
@@ -37,6 +48,9 @@ namespace {
 	// The site's tools the agent has; one is named like a tool of the runtime.
 	function wp_get_ability(string $name): object {
 		return new class() {
+			public function get_input_schema(): array {
+				return array('type' => 'object');
+			}
 			public function execute(array $input) {
 				return $GLOBALS['listing'] ? array('tools' => array_merge(array(array('name' => 'agent_memory'), array('name' => 'bash')), $input['site_abilities'] ? array(array('name' => 'wpab__shop__list-orders')) : array())) : new WP_Error();
 			}
@@ -68,6 +82,7 @@ namespace {
 		'site tools that can\'t be listed are left out'           => array('looker', null, false, array('read')),
 	);
 	foreach ($cases as $name => list($agent, $person, $listing, $expected)) {
+		$is_admin = array() !== $person;
 		$actual = AgentTurnTools::limit($person, array('agent' => $agent));
 		if ($expected !== $actual) {
 			fwrite(STDERR, "FAIL: {$name}: " . json_encode($actual) . "\n");
