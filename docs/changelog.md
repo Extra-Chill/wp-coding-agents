@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.15.17] - 2026-12-30
+
+### Changed
+- Update @extrachill/roadie to 0.113.3
+  - name an unsaved session after its conversation
+
 ## [5.15.16] - 2026-12-30
 
 ### Changed
