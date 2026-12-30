@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.15.22] - 2026-12-30
+
+### Fixed
+- deliver files sent in answer to a file request
+
 ## [5.15.21] - 2026-12-30
 
 ### Changed
