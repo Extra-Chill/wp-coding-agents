@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.15.26] - 2026-12-30
+
+### Changed
+- Update data-machine to 0.306.0
+- Update homeboy to 0.575.16
+  - check origin refs in one process and find repository roots without Git
+  - resolve launch destination and transfer cost once
+
 ## [5.15.25] - 2026-12-30
 
 ### Changed
