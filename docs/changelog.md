@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.15.14] - 2026-12-30
+
+### Fixed
+- release a deleted agent's runtime registration
+
 ## [5.15.13] - 2026-12-29
 
 ### Changed
