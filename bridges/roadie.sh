@@ -14,8 +14,9 @@
 #   seed-kimaki-credential.mjs                 ROADIE_BOT_TOKEN_FILE
 #
 # Install layout:
-#   VPS:   Roadie package  /usr/local/lib/wp-coding-agents/roadie  (root-owned,
-#                          world-readable so www-data can run `roadie send`)
+#   VPS:   Roadie package  /usr/local/lib/wp-coding-agents/roadie/.releases
+#          Stable CLI      /usr/local/lib/wp-coding-agents/roadie/bin/roadie
+#                          (world-readable so www-data can run `roadie send`)
 #          Config          /opt/roadie-config/{roadie-plugins,prompt-config.yaml}
 #          Secrets         /etc/wp-coding-agents/roadie<suffix>/{bot-token,send-token}
 #          Unit            /etc/systemd/system/roadie[-<name>].service
@@ -365,20 +366,87 @@ _roadie_system_prefix() {
   printf '%s\n' "${ROADIE_SYSTEM_PREFIX:-/usr/local/lib/wp-coding-agents/roadie}"
 }
 
-# The installed Roadie package directory (system prefix or global npm root).
+# Read only our publication link, not the inner npm bin symlink. A legacy
+# npm link (or shim) still belongs to the original prefix.
+_roadie_release_prefix() {
+  local prefix="${1%/}" target
+  target="$(readlink "$prefix/bin/${3:-$2}" 2>/dev/null || true)"
+  case "$target" in
+    ../.releases/*/bin/"$2")
+      target="${target%/bin/$2}"
+      printf '%s/%s\n' "$prefix" "${target#../}"
+      ;;
+    *) printf '%s\n' "$prefix" ;;
+  esac
+}
+
+# The installed Roadie package directory (managed release or global npm root).
 roadie_package_dir() {
   if _roadie_uses_system_prefix; then
-    printf '%s/lib/node_modules/%s\n' "$(_roadie_system_prefix)" "$ROADIE_PACKAGE_NAME"
+    printf '%s/lib/node_modules/%s\n' "$(_roadie_release_prefix "$(_roadie_system_prefix)" roadie)" "$ROADIE_PACKAGE_NAME"
   else
     printf '%s/%s\n' "$(npm root -g 2>/dev/null)" "$ROADIE_PACKAGE_NAME"
   fi
 }
 
+_roadie_package_version() {
+  [ -f "$1/package.json" ] || return 0
+  python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version",""))' "$1/package.json" 2>/dev/null || true
+}
+
 _roadie_installed_version() {
-  local package_json
-  package_json="$(roadie_package_dir)/package.json"
-  [ -f "$package_json" ] || return 0
-  python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version",""))' "$package_json" 2>/dev/null || true
+  _roadie_package_version "$(roadie_package_dir)"
+}
+
+# Install into a never-before-used prefix. Never reify a published release,
+# even if a later upgrade rolls back to the same version. Leave the legacy
+# lib/node_modules in place: a process started before migration may still
+# lazy-load files from that exact path. Publish only the bin link, with one
+# rename (mv would follow some destination symlinks; os.replace does not).
+_roadie_install_release() {
+  local prefix="${1%/}" bin="$2" package="$3" want="$4" spec="$5" verify="$6"
+  local release published_bin="${7:-$2}"
+  if [ "${DRY_RUN:-false}" = true ]; then
+    _roadie_run_with_progress install -g --prefix "$prefix/.releases/$want.NEW" "$spec"
+    return
+  fi
+  case "$want" in ''|*[!0-9A-Za-z.+-]*) return 1 ;; esac
+  mkdir -p "$prefix/bin" "$prefix/.releases" || return 1
+  chmod a+rx "$prefix" "$prefix/bin" "$prefix/.releases" || return 1
+  release="$(mktemp -d "$prefix/.releases/$want.XXXXXXXX")" || return 1
+  if _roadie_run_with_progress install -g --prefix "$release" "$spec" &&
+     [ "$(_roadie_package_version "$release/lib/node_modules/$package")" = "$want" ] &&
+     [ -x "$release/bin/$bin" ] && chmod -R a+rX "$release" &&
+     "$verify" "$release" "$want" &&
+     python3 - "$prefix" "$release" "$bin" "$published_bin" <<'PY'
+import os
+import sys
+
+prefix, release, binary, published_bin = sys.argv[1:]
+# Node resolves npm's CLI symlink at startup. Reject a bin pointing outside
+# this release: its imports (and later extension paths) must stay here.
+entry = os.path.realpath(os.path.join(release, 'bin', binary))
+root = os.path.realpath(release)
+if os.path.commonpath((root, entry)) != root:
+    sys.exit('npm binary points outside its release')
+link = os.path.join(release, '.publish')
+os.symlink('../.releases/' + os.path.basename(release) + '/bin/' + binary, link)
+os.replace(link, os.path.join(prefix, 'bin', published_bin))
+PY
+  then
+    # A missing marker only prevents eventual pruning, not use of the release.
+    touch "$release/.verified" || true
+    return 0
+  fi
+  rm -rf -- "$release"
+  return 1
+}
+
+_roadie_verify_release() {
+  [ -r "$1/lib/node_modules/$ROADIE_PACKAGE_NAME/dist/agent-backend/pi/roadie-extension.js" ] || {
+    warn "  Roadie $2 is missing its Pi extension in $1."
+    return 1
+  }
 }
 
 _roadie_provision_package() {
@@ -405,22 +473,11 @@ _roadie_provision_package() {
     PENDING_ITEMS+=("Roadie $want install (root)")
     return 0
   fi
-  run_cmd mkdir -p "$prefix" || return 1
-  # A failed npm install (e.g. a dependency not yet on the registry) leaves the
-  # previous Roadie in place. Report it instead of claiming the upgrade, so the
-  # caller stops before restarting onto a version that is not there.
-  if ! _roadie_run_with_progress install -g --prefix "$prefix" "$url"; then
-    warn "  Roadie $want install into $prefix failed; ${have:-no version} remains installed."
+  if ! _roadie_install_release "$prefix" roadie "$ROADIE_PACKAGE_NAME" "$want" "$url" _roadie_verify_release; then
+    warn "  Roadie $want install or verification failed in $prefix; ${have:-no version} remains installed."
     return 1
   fi
   if [ "${DRY_RUN:-false}" != true ]; then
-    chmod -R a+rX "$prefix"
-    local installed
-    installed="$(_roadie_installed_version)"
-    if [ "$installed" != "$want" ]; then
-      warn "  Roadie install reported success but ${installed:-nothing} is installed in $prefix, not $want."
-      return 1
-    fi
     log "Roadie ${have:+$have → }$want installed in $prefix"
     UPDATED_ITEMS+=("Roadie $want")
   fi
@@ -450,15 +507,28 @@ _roadie_pi_prefix() {
   fi
 }
 
+_roadie_pi_release_prefix() {
+  local prefix
+  prefix="$(_roadie_pi_prefix)"
+  if _roadie_uses_system_prefix; then
+    _roadie_release_prefix "$prefix" pi pi-managed
+  else
+    printf '%s\n' "$prefix"
+  fi
+}
+
 _roadie_pi_bin() {
-  printf '%s/bin/pi\n' "$(_roadie_pi_prefix)"
+  printf '%s/bin/pi\n' "$(_roadie_pi_release_prefix)"
 }
 
 _roadie_pi_installed_version() {
-  local package_json
-  package_json="$(_roadie_pi_prefix)/lib/node_modules/$ROADIE_PI_PACKAGE_NAME/package.json"
-  [ -f "$package_json" ] || return 0
-  python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version",""))' "$package_json" 2>/dev/null || true
+  _roadie_package_version "$(_roadie_pi_release_prefix)/lib/node_modules/$ROADIE_PI_PACKAGE_NAME"
+}
+
+_roadie_verify_pi_release() {
+  local version
+  version="$(_roadie_pi_service_version "$1/bin/pi")" || return 1
+  [ "$version" = "$2" ] && [ "${version%%.*}" -ge "$ROADIE_PI_MIN_MAJOR" ]
 }
 
 # Install the pinned Pi. Returns non-zero when it is not installed afterwards.
@@ -478,10 +548,12 @@ _roadie_provision_pi() {
     PENDING_ITEMS+=("Pi $want install (root)")
     return 1
   fi
-  run_cmd mkdir -p "$prefix" || return 1
-  _roadie_run_with_progress install -g --prefix "$prefix" "$ROADIE_PI_PACKAGE_NAME@$want" || return 1
+  # Old units already carry $prefix/bin/pi. Leave that exact path alone on
+  # migration too: unlike Roadie's entry point, the old process spawns it on
+  # every new turn. Publish managed Pi under a different bin name.
+  _roadie_install_release "$prefix" pi "$ROADIE_PI_PACKAGE_NAME" "$want" \
+    "$ROADIE_PI_PACKAGE_NAME@$want" _roadie_verify_pi_release pi-managed || return 1
   if [ "${DRY_RUN:-false}" != true ]; then
-    chmod -R a+rX "$prefix"
     log "Pi ${have:+$have → }$want installed in $prefix"
     UPDATED_ITEMS+=("Pi $want")
   fi

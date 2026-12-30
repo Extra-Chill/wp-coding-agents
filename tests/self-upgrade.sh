@@ -372,7 +372,34 @@ printf 'a.bak\n' > "$B/roadie-config/prompt.yaml.bak-1"
 [ "$(upgrade_with "printf '{\"version\":\"1.1.0\"}\n' > $B/roadie/lib/node_modules/roadie/package.json")" = roadie.service ]; check $? "new Roadie package restarts the bridge"
 [ "$(upgrade_with "printf 'b\n' > $B/roadie-config/prompt.yaml")" = roadie.service ]; check $? "changed bridge config restarts the bridge"
 [ "$(upgrade_with "printf 'Environment=X=1\n' >> $B/units/roadie.service")" = roadie.service ]; check $? "changed unit file restarts the bridge"
-unset -f systemctl
+
+# Older Roadie/Pi releases are pruned only after every bridge unit on the host
+# restarted and reported a ready gateway.
+bridge_healthy_after() { snapshot_bridges; printf '%s\n' "$1" > "$B/roadie-config/prompt.yaml"; restart_bridges >/dev/null 2>&1; [ "$BRIDGES_RESTARTED_HEALTHY" = true ]; }
+sleep() { :; }
+HEALTH='{"discordReady":true}'
+curl() { printf '%s\n' "$HEALTH"; }
+roadie_prune=old-release
+bridge_healthy_after c; check $? "restarted bridge with a ready gateway allows pruning"
+HEALTH='{"discordReady":false}'
+! bridge_healthy_after d; check $? "an unready gateway keeps older releases"
+HEALTH='{"discordReady":true}'
+printf 'WorkingDirectory=/var/www/other\n' > "$B/units/roadie-other.service"
+! bridge_healthy_after e; check $? "another site's unrestarted bridge keeps older releases"
+rm "$B/units/roadie-other.service"
+unset -f systemctl curl sleep
+
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/roadie-releases.sh"
+R="$TMP/releases"; mkdir -p "$R/bin" "$R/.releases/1.a/bin" "$R/.releases/2.b/bin" "$R/.releases/3.partial" "$R/.releases/4.d/bin"
+touch "$R/.releases/1.a/.verified" "$R/.releases/2.b/.verified" "$R/.releases/4.d/.verified"
+ln -s ../.releases/2.b/bin/roadie "$R/bin/roadie"
+candidates="$(_roadie_release_prune_candidates "$R" roadie)"
+[ "$candidates" = "$R/.releases/1.a
+$R/.releases/4.d" ]; check $? "candidates exclude the current release and unfinished installs"
+ln -sfn ../.releases/4.d/bin/roadie "$R/bin/roadie"
+_roadie_prune_releases "$R" roadie "$candidates"
+[ ! -e "$R/.releases/1.a" ] && [ -d "$R/.releases/2.b" ] && [ -d "$R/.releases/3.partial" ] && [ -d "$R/.releases/4.d" ]; check $? "pruning keeps the previous, unfinished and newly current releases"
 
 echo
 if [ "$FAIL" -gt 0 ]; then echo "FAIL: $FAIL assertion(s)"; exit 1; fi

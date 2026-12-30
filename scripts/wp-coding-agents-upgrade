@@ -440,7 +440,7 @@ site_bridge_units() {
 # binary it names (Roadie, Pi). An upgrade that leaves all of these unchanged
 # leaves the running bridge correct, so it is not restarted.
 bridge_fingerprint() {
-  local unit="$1" ref bin pkg
+  local unit="$1" ref bin pkg entry
   {
     cat "$unit"
     sed -n 's/^EnvironmentFile=-\{0,1\}//p' "$unit" | while IFS= read -r ref; do cat "$ref" 2>/dev/null; done
@@ -448,7 +448,9 @@ bridge_fingerprint() {
       [ -d "$ref" ] && find "$ref" -type f ! -name '*.bak-*' -exec sha256sum {} + 2>/dev/null | sort
     done
     grep -oE '/[^ ",=:]*/bin/[a-z]+' "$unit" | sort -u | while IFS= read -r bin; do
-      pkg="$(dirname "$(readlink -f "$bin" 2>/dev/null || printf '%s' "$bin")")"
+      entry="$(readlink -f "$bin" 2>/dev/null || printf '%s' "$bin")"
+      printf '%s\n' "$entry"
+      pkg="$(dirname "$entry")"
       while [ "$pkg" != / ] && [ ! -f "$pkg/package.json" ]; do pkg="$(dirname "$pkg")"; done
       [ -f "$pkg/package.json" ] && cat "$pkg/package.json"
     done
@@ -464,9 +466,12 @@ snapshot_bridges() {
   done < <(site_bridge_units)
 }
 
-# Restart only the bridges whose fingerprint changed (or that are new).
+# Pruning a shared prefix requires every managed unit to have restarted and
+# passed the real gateway probe, not merely systemd's Type=simple active check.
+# If another site (or a disabled unit) has a unit here, retain the generations.
 restart_bridges() {
-  local unit entry before
+  local unit entry before rc=0 restarted=() unchanged=false
+  BRIDGES_RESTARTED_HEALTHY=false
   while IFS= read -r unit; do
     [ -n "$unit" ] || continue
     before=""
@@ -475,11 +480,42 @@ restart_bridges() {
     done
     if [ -n "$before" ] && [ "$before" = "$(bridge_fingerprint "$unit")" ]; then
       log "$(basename "$unit"): unchanged; not restarting"
+      unchanged=true
       continue
     fi
     log "restarting $(basename "$unit")"
-    systemctl restart "$(basename "$unit")"
+    if systemctl restart "$(basename "$unit")"; then
+      restarted+=("$unit")
+    else
+      rc=1
+    fi
   done < <(site_bridge_units)
+  [ "$rc" -eq 0 ] || return "$rc"
+  [ "$unchanged" = false ] && [ "${#restarted[@]}" -gt 0 ] || return 0
+  for unit in /etc/systemd/system/roadie*.service; do
+    [ -f "$unit" ] || continue
+    printf '%s\n' "${restarted[@]}" | grep -Fxq -- "$unit" || return 0
+  done
+  # Skip the probes if there is nothing to collect (also the first migration).
+  [ -n "${roadie_prune:-}${pi_prune:-}" ] || return 0
+  local port pending
+  for _ in {1..12}; do
+    pending=false
+    for unit in "${restarted[@]}"; do
+      port="$(sed -n 's/^Environment="\{0,1\}ROADIE_LOCK_PORT=\([0-9]*\)"\{0,1\}$/\1/p' "$unit" | head -1)"
+      if ! systemctl is-active --quiet "$(basename "$unit")" ||
+         ! curl -fsS -m 2 "http://127.0.0.1:${port:-29988}/health" 2>/dev/null | grep -q '"discordReady":true'; then
+        pending=true
+        break
+      fi
+    done
+    if [ "$pending" = false ]; then
+      BRIDGES_RESTARTED_HEALTHY=true
+      return 0
+    fi
+    sleep 3
+  done
+  log 'Roadie health not confirmed after restart; retaining older releases'
 }
 
 # Runs only inside the transient unit, never from the caller's sudo (the grant
@@ -498,6 +534,16 @@ cmd_apply() {
   commit="$(git -C "$CHECKOUT" rev-parse --short HEAD)"
   # The checkout now holds the merged wrapper; it validates the host config.
   host_config_collect_flags "$CHECKOUT/scripts/wp-coding-agents-upgrade"
+  # These are the default bridge prefixes. Manual/custom-prefix upgrades
+  # do not have a host-wide restart proof, so leave their releases alone.
+  local roadie_prefix=/usr/local/lib/wp-coding-agents/roadie pi_prefix=/usr/local/lib/wp-coding-agents/pi
+  local roadie_prune="" pi_prune=""
+  if [ -f "$CHECKOUT/lib/roadie-releases.sh" ]; then
+    # shellcheck source=lib/roadie-releases.sh
+    source "$CHECKOUT/lib/roadie-releases.sh"
+    roadie_prune="$(_roadie_release_prune_candidates "$roadie_prefix" roadie)"
+    pi_prune="$(_roadie_release_prune_candidates "$pi_prefix" pi-managed)"
+  fi
   snapshot_bridges
   log "upgrading $SITE_PATH from $CHECKOUT at $commit (origin/$TRUST_REF)"
   (cd "$CHECKOUT" && env PATH="$child_path" ./upgrade.sh --wp-path "$SITE_PATH" \
@@ -507,6 +553,10 @@ cmd_apply() {
     die "upgrade.sh exited $rc at $commit; bridges not restarted" 1
   fi
   restart_bridges || rc=$?
+  if [ "$BRIDGES_RESTARTED_HEALTHY" = true ]; then
+    _roadie_prune_releases "$roadie_prefix" roadie "$roadie_prune"
+    _roadie_prune_releases "$pi_prefix" pi-managed "$pi_prune"
+  fi
   record "$rc" "$commit"
   log "done at $commit (exit $rc)"
   return "$rc"
