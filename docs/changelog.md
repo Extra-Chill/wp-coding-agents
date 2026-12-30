@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.15.46] - 2026-12-30
+
+### Changed
+- Internal improvements
+
 ## [5.15.45] - 2026-12-30
 
 ### Fixed
