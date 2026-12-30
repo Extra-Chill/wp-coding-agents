@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.15.41] - 2026-12-30
+
+### Changed
+- Update @extrachill/roadie to 0.114.0
+  - keep agents running while Roadie restarts
+
 ## [5.15.40] - 2026-12-30
 
 ### Changed
