@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.15.39] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.24
+  - reuse stable source paths for Cargo gates
+  - keep the generated lint gate when gates are replaced
+
 ## [5.15.38] - 2026-12-30
 
 ### Fixed
