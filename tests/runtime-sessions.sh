@@ -760,19 +760,18 @@ use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Handler;
 use function AgentsAPI\AI\Approvals\agents_get_pending_action_store;
 
 add_filter( 'wp_agent_pending_action_handlers', static fn( array $handlers ) => $handlers + array( 'test/rename' => new class() implements WP_Agent_Pending_Action_Handler {
-    // As Data Machine does, only someone who can see the conversation may decide.
     public function can_resolve_pending_action( WP_Agent_Pending_Action $action, WP_Agent_Approval_Decision $decision, array $payload = array(), array $context = array() ): bool {
-        return ! is_wp_error( wp_get_ability( 'agents/get-conversation-session' )->execute( array( 'session_id' => (string) $action->get_session_id() ) ) );
+        return current_user_can( $action->get_metadata()['test_capability'] );
     }
     public function handle_pending_action( WP_Agent_Pending_Action $action, WP_Agent_Approval_Decision $decision, array $payload = array(), array $context = array() ): mixed {
         update_option( 'blogname', $action->get_apply_input()['name'] );
-        return array( 'renamed' => $action->get_apply_input()['name'] );
+        return array( 'renamed' => $action->get_apply_input()['name'], 'applied_by' => get_current_user_id(), 'action_id' => $action->get_action_id() );
     }
 } ) );
 add_action( 'wp_abilities_api_init', static fn() => wp_register_ability( 'datamachine/run-agent-tool', array(
     'label' => 'Run', 'description' => 'Run', 'category' => 'agents-api', 'input_schema' => array( 'type' => 'object' ), 'permission_callback' => '__return_true',
     'execute_callback' => static function ( array $input ): array {
-        $action = WP_Agent_Pending_Action::from_array( array( 'action_id' => 'act_' . wp_generate_uuid4(), 'kind' => 'test/rename', 'summary' => 'Rename the site', 'preview' => array(), 'apply_input' => $input['parameters'], 'session_id' => AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher::current_session_id(), 'created_at' => gmdate( 'c' ) ) );
+        $action = WP_Agent_Pending_Action::from_array( array( 'action_id' => 'act_' . wp_generate_uuid4(), 'kind' => 'test/rename', 'summary' => 'Rename the site', 'preview' => array(), 'apply_input' => $input['parameters'], 'agent' => $input['agent_slug'], 'metadata' => array( 'always_ask' => 'always-ask' === $input['tool'], 'test_capability' => 'editor-ok' === $input['tool'] ? 'edit_posts' : 'manage_options' ), 'session_id' => AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher::current_session_id(), 'created_at' => gmdate( 'c' ) ) );
         agents_get_pending_action_store()->store( $action );
         $held = $action->to_approval_envelope();
         return 'nested' === $input['tool'] ? array( 'success' => true, 'result' => $held ) : $held;
@@ -798,6 +797,8 @@ if ( 'cron' === $by ) { add_filter( 'wp_doing_cron', '__return_true' ); }
 if ( 'guest' === $by ) {
     add_filter( 'agents_chat_permission', '__return_true' );
     wp_set_current_user( get_user_by( 'login', 'other' )->ID );
+} elseif ( in_array( $by, array( 'admin', 'editor', 'revoked' ), true ) ) {
+    wp_set_current_user( get_user_by( 'login', 'revoked' === $by ? 'editor' : $by )->ID );
 }
 $session = $run( 'agents/chat', array( 'agent' => 'lead', 'message' => 'Rename the site', 'run_id' => $run_id ) )['session_id'];
 wp_set_current_user( $agent->ID );
@@ -808,26 +809,80 @@ if ( 'joined' === $by ) {
 }
 WP_CLI::line( $session );
 PHP
-held() { # name, mode, who wrote it, run ID, tool, expected
+cat > "$TMP/check-held.php" <<'PHP'
+<?php
+use function AgentsAPI\AI\Approvals\agents_get_pending_action_store;
+
+list( $file, $login, $outcome ) = $args;
+$result = json_decode( file_get_contents( $file ), true );
+$id = $result['action_id'] ?? $result['payload']['action_id'];
+$record = agents_get_pending_action_store()->find( $id );
+$person = get_user_by( 'login', $login )->ID;
+if ( null === $record || $person !== $record['user_id'] || 'user:' . $person !== $record['action']->get_creator() ) {
+    WP_CLI::error( 'The request was not raised for ' . $login );
+}
+$action = $record['action'];
+if ( 'after' === $outcome ) {
+    if ( $person !== $result['applied_by'] || 'accepted' !== $action->get_status() || 'user:' . $person !== $action->get_resolver() ) {
+        WP_CLI::error( 'The request was not approved and applied as ' . $login );
+    }
+    return;
+}
+if ( 'pending' !== $action->get_status() ) { WP_CLI::error( 'The request did not stay pending.' ); }
+// Simulate an authenticated session to check the decisions offered to each viewer.
+$GLOBALS['wp_rest_auth_cookie'] = true;
+foreach ( array_unique( array( $person, get_current_user_id() ) ) as $viewer ) {
+    wp_set_current_user( $viewer );
+    $visible = wp_get_ability( 'agents/get-pending-action' )->execute( array( 'action_id' => $id ) );
+    if ( empty( $visible['action'] ) ) { WP_CLI::error( 'The pending request is not visible to user ' . $viewer ); }
+    $may_accept = in_array( 'accepted', $visible['action']['allowed_decisions'], true );
+    if ( $may_accept !== user_can( $viewer, $action->get_metadata()['test_capability'] ) ) { WP_CLI::error( 'The decision does not respect user ' . $viewer . ' permissions.' ); }
+}
+PHP
+held() { # name, account mode, who wrote it, run ID, tool, expected site name, [request owner]
   local session got
   wp --user=agent eval "AgentsAPI\\AI\\Approvals\\agents_set_approval_mode( get_current_user_id(), '$2' );"
   wp option update blogname before --quiet
   session="$(wp --user=agent eval-file "$TMP/ask.php" "$3" "$4")"
   [ "$3" != elsewhere ] || session=not-a-turn
+  if [ "$3" = revoked ]; then
+    # shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+    wp --user=agent eval '
+    $result = wp_get_ability( "agents/revoke-agent-access" )->execute( array( "agent" => "lead", "user_id" => get_user_by( "login", "editor" )->ID ) );
+    if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); }
+    '
+  fi
   printf '%s' '{"name":"after"}' | WP_AGENT_SESSION_ID="$session" wp --user=agent coding-agents tools run "$5" --agent=lead > "$TMP/held.json"
   got="$(wp option get blogname)"
   [ "$got" = "$6" ] || { echo "FAIL: $1: the site is called $got, expected $6: $(cat "$TMP/held.json")"; exit 1; }
   if [ "$6" = after ]; then grep -Fq '"renamed":"after"' "$TMP/held.json"; else grep -Fq approval_required "$TMP/held.json"; fi
+  if [ -n "${7:-}" ]; then wp --user=agent eval-file "$TMP/check-held.php" "$TMP/held.json" "$7" "$6"; fi
 }
 held 'approved for them'           approve person    run-a             plain  after
 held 'approved inside a result'    approve person    run-b             nested after
 held 'asked by default'            ask     person    run-c             plain  before
 held 'someone else asked'         approve guest     run-g             plain  before
-held 'an automation wrote it'      approve person    datamachine-job-7 plain  before
 held 'started in the background'   approve cron      run-d             plain  before
 held 'someone else joined'         approve joined    run-e             plain  before
 held 'outside the turn'            approve elsewhere run-f             plain  before
+wp user create admin admin@example.test --role=administrator --porcelain >/dev/null
+wp user create editor editor@example.test --role=editor --porcelain >/dev/null
+# shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+wp --user=agent eval '
+$grant = wp_get_ability( "agents/grant-agent-access" )->execute( array( "agent" => "lead", "user_id" => get_user_by( "login", "editor" )->ID, "role" => "operator" ) );
+// The approval-mode ability requires an authenticated session, not just WP-CLI --user.
+$GLOBALS["wp_rest_auth_cookie"] = true;
+$mode = wp_get_ability( "agents/set-approval-mode" )->execute( array( "agent" => "lead", "scope" => "agent", "mode" => "approve" ) );
+foreach ( array( $grant, $mode ) as $result ) { if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); } }
+'
+held 'approved as another administrator' ask     admin   run-admin        plain      after  admin
+held 'editor cannot rename the site'     approve editor  run-editor       plain      before editor
+held 'always ask'                        approve admin   run-always-ask   always-ask before admin
+held 'asker lost access to the agent'     approve revoked run-revoked      editor-ok  before editor
+wp --user=admin eval 'AgentsAPI\AI\Approvals\agents_set_approval_mode( get_current_user_id(), "ask", "lead" );'
+held 'the asker chose ask'               approve admin  run-ask          plain before admin
+held 'an automation wrote it'            approve person datamachine-job-7 plain before agent
 rm "$SITE/wp-content/mu-plugins/held-tool.php"
-step 'a held change is approved for the person who asked for it, when they chose that, and for nobody else'
+step 'a held change uses the effective mode, permissions and identity of the turn asker; other turns still wait'
 
 echo 'PASS: runtime sessions round-trip through the site-local runtime table'

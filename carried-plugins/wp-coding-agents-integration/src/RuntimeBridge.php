@@ -26,7 +26,9 @@
  * next delivery asks about that task instead of sending the message again.
  */
 
+use AgentsAPI\AI\Approvals\WP_Agent_Resolution_Actor;
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\AI\WP_Agent_Message;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Events;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
@@ -595,7 +597,7 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		public static function turn_asker( string $agent, string $conversation_id ): int {
 			global $wpdb;
 			$turn = self::claimed_attributes( $agent, $conversation_id );
-			if ( null === $turn || '1' !== ( $turn['asked_by_person'] ?? null ) ) { return 0; }
+			if ( null === $turn || '1' !== ( $turn['asked_by_person'] ?? null ) || empty( $turn['actor_user_id'] ) ) { return 0; }
 			$added = $wpdb->get_col( $wpdb->prepare(
 				"SELECT envelope FROM " . self::table() . " WHERE envelope LIKE %s AND envelope LIKE %s",
 				'%' . $wpdb->esc_like( '"type":"chat_input"' ) . '%',
@@ -605,6 +607,18 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 				if ( $turn['actor_user_id'] !== ( json_decode( $envelope, true )['attributes']['actor_user_id'] ?? null ) ) { return 0; }
 			}
 			return (int) $turn['actor_user_id'];
+		}
+
+		/** Apply the agents/chat administrator or operator access check without changing the current user. */
+		public static function asker_can_chat( int $asker, string $agent, string $conversation_id ): bool {
+			if ( \AgentsAPI\AI\Connectors\agents_chat_is_reserved_agent_id( strtolower( $agent ) ) ) { return false; }
+			if ( user_can( $asker, 'manage_options' ) ) { return true; }
+			if ( ! get_userdata( $asker ) || ! class_exists( WP_Agent_Access::class ) || ! class_exists( WP_Agent_Access_Grant::class ) ) { return false; }
+			$turn = self::claimed_attributes( $agent, $conversation_id );
+			if ( null === $turn ) { return false; }
+			$scope = \AgentsAPI\AI\Connectors\agents_chat_access_scope( array_intersect_key( $turn, array( 'workspace_id' => true ) ) );
+			$principal = WP_Agent_Execution_Principal::user_session( $asker, WP_Agent_Resolution_Actor::WORDPRESS_USER_AGENT_ID, $scope['request_context'], array(), $scope['workspace_id'] ?? null );
+			return WP_Agent_Access::can_principal_access_agent( $principal, $agent, WP_Agent_Access_Grant::ROLE_OPERATOR, $scope );
 		}
 
 		/** Attributes of the chat turn an agent's runtime holds in this conversation. */

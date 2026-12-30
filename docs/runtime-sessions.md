@@ -168,7 +168,7 @@ While a runtime holds a chat turn's event, the plugin also gives Agents API that
 
 A `wp` command inside a turn can't approve or decline a request; a person does that. This keeps an agent from answering its own request, but it isn't a sandbox: an agent with a shell on the site can change the site without asking.
 
-The exception is a person who chose to have an agent's changes approved for them (`agents/set-approval-mode`). `wp coding-agents tools run` then makes a held change right away and prints its result. The command always runs as one account, so this counts only while the agent answers a message that account wrote itself. A turn that someone else, another agent or an automation started still waits for a person, and so does one that someone else added a message to. Needs Agents API 0.94.0.
+With Agents API 0.99.0 or newer, `wp coding-agents tools run` raises a held change for the person whose message started the turn and, if they still have access to the agent and their effective mode is `approve`, applies it as them only if they have permission to make the change. Requests marked `always_ask`, turns another agent or automation started, background turns, turns someone else added to, and commands outside a turn still wait for a person.
 
 ## An agent's own tools
 
