@@ -159,7 +159,8 @@ final class AgentTurnTools {
 				'This turn cannot use site tools because it is not answering a message from one identifiable person.'
 			);
 		}
-		if ($asker === get_current_user_id() || user_can($asker, 'manage_options')) {
+		// Not because it is the command's own account: that one can be anybody's.
+		if (user_can($asker, 'manage_options')) {
 			return 0;
 		}
 		return self::supports_person() ? $asker : new \WP_Error('person_tools_unavailable', 'This site cannot run tools as the person who asked.');
