@@ -480,18 +480,27 @@ final class WordPressComConversations {
 		$connector = self::CONNECTOR;
 		$limit     = self::daily_limit();
 		$now       = gmdate('Y-m-d H:i') . ' UTC, ' . wp_date('Y-m-d H:i T') . ' on this site';
+		// With the tool, repeating work is proposed to the person first. It can't set up a single run.
+		$proposes = class_exists('\DataMachine\Engine\AI\Tools\Global\CreateAutomation');
+		$repeated = $proposes
+			? "**Something repeated:** use the `create_automation` tool, which you find with `tool_search`. It shows the user what you want to set up, and nothing is added until they approve it there. Don't create it with commands. Its schedule is in the site's time zone.\n\n**A single later run,** such as a reminder: create it with these commands."
+			: 'Create a Data Machine flow that sends you a message at that time.';
+		$when = $proposes ? '--scheduled-at=<UTC time, such as 2026-03-20T15:00:00Z>' : '--scheduling="<interval or cron expression>"';
+		$once = $proposes ? "- It is now {$now}." : "- For one run, replace `--scheduling` with `--scheduled-at=<UTC time, such as 2026-03-20T15:00:00Z>`. Cron expressions are in UTC too. It is now {$now}.";
 		return <<<MD
 ## Scheduled work
-When the user asks for something later or on a schedule, don't wait in your shell: this computer pauses when you stop. Create a Data Machine flow that sends you a message at that time. You then wake up and do the work, and your reply appears in the conversation.
+When the user asks for something later or on a schedule, don't wait in your shell: this computer pauses when you stop. Set it up on the site. You then wake up and do the work, and your reply appears in the conversation.
+
+{$repeated}
 
 1. `wp datamachine pipelines create --name="<job>" --steps='[{"step_type":"message"}]' --agent=<your agent slug>`
-2. `wp datamachine flows create --pipeline_id=<id> --name="<job>" --agent=<your agent slug> --scheduling="<interval or cron expression>" --step_configs='{"message":{"handler_config":{"connector":"{$connector}","recipient":"{$user->user_login}","session_id":"<conversation>","message":"<what to do, with every detail you need>"}}}'`
+2. `wp datamachine flows create --pipeline_id=<id> --name="<job>" --agent=<your agent slug> {$when} --step_configs='{"message":{"handler_config":{"connector":"{$connector}","recipient":"{$user->user_login}","session_id":"<conversation>","message":"<what to do, with every detail you need>"}}}'`
 
-- For one run, replace `--scheduling` with `--scheduled-at=<UTC time, such as 2026-03-20T15:00:00Z>`. Cron expressions are in UTC too. It is now {$now}.
+{$once}
 - To answer in this conversation, set `session_id` to the output of `basename "\$PI_SESSION_FILE" .jsonl`. In a conversation shared by several people and agents, use the conversation ID you were given with the message. Leave `session_id` out to start a new conversation each run.
 - Afterwards, tell the user when it runs next, in their time. A job can start a few minutes late.
 - The site can send you {$limit} messages a day. For a frequent check, schedule a flow that runs without you and message yourself only when something needs attention.
-- See and change jobs with `wp datamachine flows list`, `update`, `pause` and `delete`.
+- See jobs with `wp datamachine flows list`. Change, pause or delete one with `update`, `pause` and `delete` only when the user asked for that.
 MD;
 	}
 }
