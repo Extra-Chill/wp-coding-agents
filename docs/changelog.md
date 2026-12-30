@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.15.33] - 2026-12-30
+
+### Changed
+- Update @extrachill/roadie to 0.113.4
+  - keep posting messages in long turns
+
 ## [5.15.32] - 2026-12-30
 
 ### Changed
