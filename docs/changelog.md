@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.15.30] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.20
+  - keep the setup cache of one component between gates
+  - record a cancel during agent work as cancelled, not failed
+
 ## [5.15.29] - 2026-12-30
 
 ### Changed
