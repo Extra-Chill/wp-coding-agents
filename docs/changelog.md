@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.15.42] - 2026-12-30
+
+### Changed
+- Update @extrachill/roadie to 0.114.1
+  - admit linked peer bots and reuse starter threads
+
 ## [5.15.41] - 2026-12-30
 
 ### Changed
