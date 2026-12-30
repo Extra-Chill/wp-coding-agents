@@ -168,6 +168,8 @@ While a runtime holds a chat turn's event, the plugin also gives Agents API that
 
 A `wp` command inside a turn can't approve or decline a request; a person does that. This keeps an agent from answering its own request, but it isn't a sandbox: an agent with a shell on the site can change the site without asking.
 
+The exception is a person who chose to have an agent's changes approved for them (`agents/set-approval-mode`). `wp coding-agents tools run` then makes a held change right away and prints its result. The command always runs as one account, so this counts only while the agent answers a message that account wrote itself. A turn that someone else, another agent or an automation started still waits for a person, and so does one that someone else added a message to. Needs Agents API 0.94.0.
+
 ## An agent's own tools
 
 An agent can be limited to some tools: its `tool_policy` in Data Machine. Data Machine applies it to the turns it runs itself. Pi runs tools with its own access to the site, so the integration plugin applies the policy to those turns through Agents API: `tools` in the answer of `wp agents chat-context --agent=<slug>` and `chat_tools` in `agents/can-access-agent`. It counts for everyone, administrators included. A caller passes the list on as the turn's [`tools`](turn-contract.md), and doesn't run the turn when it can't get one.

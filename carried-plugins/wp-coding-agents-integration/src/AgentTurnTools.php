@@ -24,6 +24,8 @@ final class AgentTurnTools {
 	/** Pi's own tools, as a policy names them. */
 	const RUNTIME_TOOLS = array('read', 'grep', 'find', 'ls', 'bash', 'edit', 'write');
 
+	private static bool $settling = false;
+
 	public static function register(): void {
 		add_filter('agents_chat_tools', array(self::class, 'limit'), 20, 2);
 		if (defined('WP_CLI') && WP_CLI) {
@@ -85,7 +87,47 @@ final class AgentTurnTools {
 		if (is_wp_error($result)) {
 			\WP_CLI::error($result->get_error_message());
 		}
+		$result = self::settle($result, $assoc['agent'], $session_id);
+		if (is_wp_error($result)) {
+			\WP_CLI::error($result->get_error_message());
+		}
 		\WP_CLI::line((string) wp_json_encode($result));
+	}
+
+	/** Whether a held change is being approved now for the person who asked, as they chose beforehand. */
+	public static function settles_for_asker(): bool {
+		return self::$settling;
+	}
+
+	/**
+	 * Approve a change the tool held, when the person asking has that done for them.
+	 *
+	 * The command runs as one account whoever is asking, so it counts only when that account wrote
+	 * the message this turn answers.
+	 *
+	 * @param mixed $result
+	 * @return mixed
+	 */
+	private static function settle($result, string $agent, string $session_id) {
+		$approve = 'AgentsAPI\\AI\\Approvals\\agents_maybe_approve_result';
+		if ('' === $session_id || !is_array($result) || !function_exists($approve)) {
+			return $result;
+		}
+		$asker = \WpCodingAgents_Inbound_Events::turn_asker($agent, $session_id);
+		if ($asker <= 0 || get_current_user_id() !== $asker) {
+			return $result;
+		}
+		self::$settling = true;
+		try {
+			// A tool that holds its own change returns the request inside its result.
+			if ('approval_required' === ($result['result']['type'] ?? null)) {
+				$settled = $approve($result['result']);
+				return is_wp_error($settled) ? $settled : array_replace($result, array('result' => $settled));
+			}
+			return $approve($result);
+		} finally {
+			self::$settling = false;
+		}
 	}
 
 	/** @return array<string, mixed>|null The agent's saved tool policy, or null when it may use everything. */
