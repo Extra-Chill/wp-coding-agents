@@ -35,6 +35,7 @@ setTimeout(() => {
 const root = path.resolve(import.meta.dirname, '..')
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'roadie-wp-platform-'))
 const configPath = path.join(temp, 'wordpress-context.json')
+process.env.ROADIE_DATA_DIR = temp
 const wp = path.join(temp, 'wp.mjs')
 const state = path.join(temp, 'state.json')
 const calls = path.join(temp, 'calls.jsonl')
@@ -433,9 +434,11 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assert.deepEqual(readState().statusLog.slice(-2), [{ run_id: 'run_upload', status: 'completed' }, { run_id: 'run_action_reply', status: 'running' }])
   const { result: uploaded } = await askUpload()
   const beforeFileTurn = rt.incoming.length
-  const fileTurn = await post(turnEvent('run_upload_reply', 'tok_upload_reply', { message: '', attachments: [{ url: 'https://example.com/debug.log' }] }))
+  const fileTurn = await post(turnEvent('run_upload_reply', 'tok_upload_reply', { message: '', attachments: [{ name: '../debug.log', uri: 'data:text/plain;base64,bG9ncw==' }] }))
   assert.equal(fileTurn.body.answered, true)
-  assert.deepEqual(await uploaded, ['https://example.com/debug.log'])
+  const [uploadedPath, ...otherUploads] = await uploaded
+  assert.deepEqual([path.dirname(uploadedPath), otherUploads], [path.join(temp, 'attachments'), []])
+  assert.equal(fs.readFileSync(uploadedPath, 'utf8'), 'logs')
   assert.equal(rt.incoming.length, beforeFileTurn)
   assert.deepEqual(readState().statusLog.slice(-2), [{ run_id: 'run_action_reply', status: 'completed' }, { run_id: 'run_upload_reply', status: 'running' }])
   await actions.session_idle({ threadId })
@@ -657,7 +660,7 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assert.equal(attachmentTurn.status, 200)
   const media = stub.runtimes.get('wordpress:site:media').incoming.at(-1)
   assert.deepEqual(media.images, [{ type: 'file', filename: 'image.png', mime: 'image/png', url: 'data:image/png;base64,aW1hZ2UgYnl0ZXM=' }])
-  assert.match(media.prompt, /^Look at this/)
+  assert(media.prompt.startsWith(`Look at this\n\nWordPress attachment 1: ${siteUrl}/image.png`))
   assert.match(media.prompt, /attachment 2 .*HTTP 404/)
   assert.match(media.prompt, /attachment 3 .*not on the originating WordPress site/)
   assert.match(media.prompt, /attachment 4 .*too large/)

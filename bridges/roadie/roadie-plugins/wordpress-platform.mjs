@@ -29,6 +29,7 @@
 // user id from the event, so wordpress-context.mjs resolves the person through
 // `datamachine/resolve-chat-person` exactly like Discord speakers.
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import https from 'node:https'
@@ -188,7 +189,27 @@ async function readAttachment(attachment, siteUrl) {
     chunks.push(chunk)
   }
   const mimetype = mimeType(mime || response.headers.get('content-type'))
-  return { name: name || path.basename(url.pathname) || 'attachment', mimetype, bytes: Buffer.concat(chunks, size) }
+  return { name: name || path.basename(url.pathname) || 'attachment', mimetype, bytes: Buffer.concat(chunks, size), url: url.href }
+}
+
+/** Save the files that answer an upload request: the agent is promised local paths. */
+async function saveUploads(attachments, siteUrl) {
+  const directory = path.join(process.env.ROADIE_DATA_DIR || path.join(os.homedir(), '.roadie'), 'attachments')
+  const paths = []
+  let failure = null
+  for (const attachment of attachments) {
+    try {
+      const file = await readAttachment(attachment, siteUrl)
+      await fs.promises.mkdir(directory, { recursive: true })
+      const filePath = path.join(directory, `${crypto.randomUUID()}-${path.basename(String(file.name))}`)
+      await fs.promises.writeFile(filePath, file.bytes)
+      paths.push(filePath)
+    } catch (error) {
+      failure = asError(error)
+    }
+  }
+  if (failure && !paths.length) throw new Error(`The file could not be delivered: ${failure.message}`)
+  return paths
 }
 
 async function prepareAttachments(runtime, attachments, siteUrl, textOnly = false) {
@@ -197,7 +218,9 @@ async function prepareAttachments(runtime, attachments, siteUrl, textOnly = fals
   for (const [index, attachment] of attachments.entries()) {
     try {
       if (typeof runtime.prepareChatAttachments !== 'function') throw new Error('Roadie attachment intake is unavailable')
-      const file = await readAttachment(attachment, siteUrl)
+      const { url, ...file } = await readAttachment(attachment, siteUrl)
+      // Lets the agent find the Media Library item behind the file.
+      if (url) context.push(`WordPress attachment ${index + 1}: ${url}`)
       // Question replies take text only; give the agent a local path for images and PDFs.
       if (textOnly && (file.mimetype.startsWith('image/') || file.mimetype === 'application/pdf')) file.mimetype = 'application/octet-stream'
       const result = await runtime.prepareChatAttachments([{ ...file, name: String(file.name) }])
@@ -730,9 +753,10 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       return
     }
     if (pending.kind === 'upload') {
-      const files = attachments.map((attachment) => attachment?.url)
-        .filter((url) => typeof url === 'string' && url).slice(0, pending.maxFiles)
-      pending.resolveUpload(files)
+      const files = attachments.slice(0, pending.maxFiles)
+      const saved = saveUploads(files, run.writeUrl)
+      pending.resolveUpload(saved)
+      await saved.catch(() => {}) // Reported to the agent by the upload tool.
       if (!answer.content.trim() || (files.length && !takeover)) return
     }
     await enqueuePrompt(state, parsed, answer.content, undefined, pending.kind === 'upload' ? [] : attachments, run.writeUrl)
