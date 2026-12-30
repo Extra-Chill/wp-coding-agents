@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.15.32] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.22
+  - preserve component attribution on gate-fix attempts
+
 ## [5.15.31] - 2026-12-30
 
 ### Changed
