@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.15.31] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.21
+  - split dependency setup time in the gate receipt
+
 ## [5.15.30] - 2026-12-30
 
 ### Changed
