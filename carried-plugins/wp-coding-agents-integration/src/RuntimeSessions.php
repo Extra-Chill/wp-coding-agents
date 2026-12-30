@@ -65,7 +65,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Sessions', false ) ) {
 			if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				add_filter( 'agents_api_current_session_id', array( self::class, 'turn_session' ) );
 				// A turn can ask for approval; a person decides, outside the turn.
-				add_filter( 'agents_pending_action_can_resolve', static fn( $allowed ) => '' === self::turn_session_id() && true === $allowed, PHP_INT_MAX );
+				add_filter( 'agents_pending_action_can_resolve', static fn( $allowed ) => true === $allowed && ( '' === self::turn_session_id() || \WpCodingAgents\Integration\AgentTurnTools::settles_for_asker() ), PHP_INT_MAX );
 				$session_id = array( 'type' => 'positional', 'name' => 'session-id', 'description' => 'Agents API session ID.' );
 				WP_CLI::add_command( 'coding-agents session push', array( self::class, 'cli_push' ), array(
 					'shortdesc' => 'Store the runtime session file read from stdin.',

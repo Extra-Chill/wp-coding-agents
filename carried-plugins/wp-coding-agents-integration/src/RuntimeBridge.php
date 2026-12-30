@@ -577,8 +577,39 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		 * @return mixed `run_id`, `token` and `workspace`, or what it was given.
 		 */
 		public static function claimed_turn( $claim, string $agent, string $conversation_id ) {
-			global $wpdb;
 			if ( null !== $claim ) { return $claim; }
+			$turn = self::claimed_attributes( $agent, $conversation_id );
+			return null === $turn ? null : array(
+				'run_id'    => $turn['run_id'],
+				'token'     => $turn['claim_token'],
+				'workspace' => isset( $turn['workspace_type'], $turn['workspace_id'] ) ? WP_Agent_Workspace_Scope::from_parts( $turn['workspace_type'], $turn['workspace_id'] ) : null,
+			);
+		}
+
+		/**
+		 * The person whose own message an agent's runtime is answering in this conversation, or 0.
+		 *
+		 * It is 0 for a turn that an automation or another agent started, and once someone else has
+		 * added to the turn: what the agent does then isn't only what this person asked for.
+		 */
+		public static function turn_asker( string $agent, string $conversation_id ): int {
+			global $wpdb;
+			$turn = self::claimed_attributes( $agent, $conversation_id );
+			if ( null === $turn || '1' !== ( $turn['asked_by_person'] ?? null ) ) { return 0; }
+			$added = $wpdb->get_col( $wpdb->prepare(
+				"SELECT envelope FROM " . self::table() . " WHERE envelope LIKE %s AND envelope LIKE %s",
+				'%' . $wpdb->esc_like( '"type":"chat_input"' ) . '%',
+				'%' . $wpdb->esc_like( '"run_id":' . wp_json_encode( $turn['run_id'] ) ) . '%'
+			) );
+			foreach ( $added as $envelope ) {
+				if ( $turn['actor_user_id'] !== ( json_decode( $envelope, true )['attributes']['actor_user_id'] ?? null ) ) { return 0; }
+			}
+			return (int) $turn['actor_user_id'];
+		}
+
+		/** Attributes of the chat turn an agent's runtime holds in this conversation. */
+		private static function claimed_attributes( string $agent, string $conversation_id ): ?array {
+			global $wpdb;
 			$rows = $wpdb->get_col( $wpdb->prepare(
 				"SELECT envelope FROM " . self::table() . " WHERE status = 'leased' AND lease_expires_at >= %s AND envelope LIKE %s ORDER BY id DESC",
 				current_time( 'mysql', true ),
@@ -587,12 +618,7 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			foreach ( $rows as $row ) {
 				$event = json_decode( $row, true );
 				$turn  = $event['attributes'] ?? array();
-				if ( 'chat_message' !== ( $event['type'] ?? null ) || $conversation_id !== ( $event['conversation_id'] ?? null ) || $agent !== ( $turn['agent'] ?? null ) || ! isset( $turn['run_id'], $turn['claim_token'] ) ) { continue; }
-				return array(
-					'run_id'    => $turn['run_id'],
-					'token'     => $turn['claim_token'],
-					'workspace' => isset( $turn['workspace_type'], $turn['workspace_id'] ) ? WP_Agent_Workspace_Scope::from_parts( $turn['workspace_type'], $turn['workspace_id'] ) : null,
-				);
+				if ( 'chat_message' === ( $event['type'] ?? null ) && $conversation_id === ( $event['conversation_id'] ?? null ) && $agent === ( $turn['agent'] ?? null ) && isset( $turn['run_id'], $turn['claim_token'] ) ) { return $turn; }
 			}
 			return null;
 		}
@@ -801,6 +827,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			}
 			$message = $message ?? '';
 			$attributes = array( 'agent' => $agent, 'run_id' => $run_id, 'actor_user_id' => (string) $actor );
+			if ( self::is_asked_by_person( $input, $run_id ) ) { $attributes['asked_by_person'] = '1'; }
 			// agents-api#585: agents/chat reserves the run and injects the opaque
 			// claim token; the runtime presents it back to the claim-bound write
 			// abilities. It rides the durable event to the claiming runtime only.
@@ -1212,6 +1239,20 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				if ( ! $own_seen ) { $history[] = array( 'role' => $role, 'content' => $content, 'agent_slug' => $slug ); }
 			}
 			return array( 'message' => $message, 'attachments' => $attachments, 'history' => array_reverse( $history ), 'last_message_id' => self::text( end( $session['messages'] )['id'] ?? null ) );
+		}
+
+		/**
+		 * Whether a person wrote the message themselves. An automation's runs as its owner, but can hold
+		 * what strangers wrote. Work in the background is never a person writing.
+		 */
+		private static function is_asked_by_person( array $input, string $run_id ): bool {
+			return empty( $input['_agents_reply_to_agent'] )
+				&& ! isset( $input['_agents_send_callback_for'] )
+				&& $run_id === ( self::text( $input['_agents_send_chain'] ?? null ) ?? $run_id )
+				&& ! wp_doing_cron()
+				&& 0 === did_action( 'action_scheduler_begin_execute' )
+				// Data Machine names a flow's messages by their job.
+				&& ! str_starts_with( $run_id, 'datamachine-job-' );
 		}
 
 		private static function turn_attachments( array $input ): array {

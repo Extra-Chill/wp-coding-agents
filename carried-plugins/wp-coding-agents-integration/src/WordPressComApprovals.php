@@ -22,7 +22,7 @@ if (!defined('ABSPATH')) {
 
 final class WordPressComApprovals {
 	/** Only these: elsewhere in Agents API, a principal also picks which agent a request is for. */
-	const ROUTE = '#^/wp-abilities/v1/abilities/agents/(list-pending-actions|get-pending-action|resolve-pending-action)/run/?$#D';
+	const ROUTE = '#^/wp-abilities/v1/abilities/agents/(list-pending-actions|get-pending-action|resolve-pending-action|get-approval-mode|set-approval-mode)/run/?$#D';
 
 	/** @var array{\WP_REST_Request, \Closure}|null The request being answered, and its filter. */
 	private static ?array $current = null;

@@ -751,4 +751,83 @@ wp --user=agent eval-file "$TMP/register-senders.php"
 wp --user=agent eval-file "$TMP/send-work.php"
 step 'an agent sends work to another channel only from its own claimed turn, and is called back with the reply'
 
+# A person who has changes approved for them gets the result of what they ask for, and only they do.
+cat > "$SITE/wp-content/mu-plugins/held-tool.php" <<'PHP'
+<?php
+use AgentsAPI\AI\Approvals\WP_Agent_Approval_Decision;
+use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action;
+use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Handler;
+use function AgentsAPI\AI\Approvals\agents_get_pending_action_store;
+
+add_filter( 'wp_agent_pending_action_handlers', static fn( array $handlers ) => $handlers + array( 'test/rename' => new class() implements WP_Agent_Pending_Action_Handler {
+    // As Data Machine does, only someone who can see the conversation may decide.
+    public function can_resolve_pending_action( WP_Agent_Pending_Action $action, WP_Agent_Approval_Decision $decision, array $payload = array(), array $context = array() ): bool {
+        return ! is_wp_error( wp_get_ability( 'agents/get-conversation-session' )->execute( array( 'session_id' => (string) $action->get_session_id() ) ) );
+    }
+    public function handle_pending_action( WP_Agent_Pending_Action $action, WP_Agent_Approval_Decision $decision, array $payload = array(), array $context = array() ): mixed {
+        update_option( 'blogname', $action->get_apply_input()['name'] );
+        return array( 'renamed' => $action->get_apply_input()['name'] );
+    }
+} ) );
+add_action( 'wp_abilities_api_init', static fn() => wp_register_ability( 'datamachine/run-agent-tool', array(
+    'label' => 'Run', 'description' => 'Run', 'category' => 'agents-api', 'input_schema' => array( 'type' => 'object' ), 'permission_callback' => '__return_true',
+    'execute_callback' => static function ( array $input ): array {
+        $action = WP_Agent_Pending_Action::from_array( array( 'action_id' => 'act_' . wp_generate_uuid4(), 'kind' => 'test/rename', 'summary' => 'Rename the site', 'preview' => array(), 'apply_input' => $input['parameters'], 'session_id' => AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher::current_session_id(), 'created_at' => gmdate( 'c' ) ) );
+        agents_get_pending_action_store()->store( $action );
+        $held = $action->to_approval_envelope();
+        return 'nested' === $input['tool'] ? array( 'success' => true, 'result' => $held ) : $held;
+    },
+) ) );
+PHP
+cat > "$TMP/ask.php" <<'PHP'
+<?php
+// Usage: ask.php <who wrote it> <run id>. Prints the conversation, with the agent's runtime holding the turn.
+global $wpdb;
+list( $by, $run_id ) = $args;
+$agent = get_user_by( 'login', 'agent' );
+$run   = static function ( string $name, array $input ) {
+    $result = wp_get_ability( $name )->execute( $input );
+    if ( is_wp_error( $result ) ) { WP_CLI::error( $name . ': ' . $result->get_error_message() ); }
+    return $result;
+};
+// Finish what an earlier case left open.
+$wpdb->query( "UPDATE {$wpdb->prefix}wp_coding_agents_inbound_events SET status = 'acked' WHERE status IN ('queued', 'leased')" );
+remove_all_filters( 'wp_coding_agents_site_started_turn_refusal' );
+add_filter( 'wp_coding_agents_site_starts_runtime', '__return_true' );
+if ( 'cron' === $by ) { add_filter( 'wp_doing_cron', '__return_true' ); }
+if ( 'guest' === $by ) {
+    add_filter( 'agents_chat_permission', '__return_true' );
+    wp_set_current_user( get_user_by( 'login', 'other' )->ID );
+}
+$session = $run( 'agents/chat', array( 'agent' => 'lead', 'message' => 'Rename the site', 'run_id' => $run_id ) )['session_id'];
+wp_set_current_user( $agent->ID );
+$turn    = $run( 'wp-coding-agents/claim-runtime-turn', array( 'runtime_id' => 'user-' . $agent->ID . '-lead' ) )['claim'];
+if ( $session !== $turn['event']['conversation_id'] ) { WP_CLI::error( 'The runtime holds another turn.' ); }
+if ( 'joined' === $by ) {
+    WpCodingAgents_Inbound_Events::submit( array( 'source' => 'agents-api', 'external_id' => 'input-' . $run_id, 'type' => 'chat_input', 'conversation_id' => $session, 'runtime_id' => $turn['event']['runtime_id'], 'message' => 'input', 'attributes' => array( 'run_id' => $run_id, 'actor_user_id' => (string) get_user_by( 'login', 'other' )->ID ) ) );
+}
+WP_CLI::line( $session );
+PHP
+held() { # name, mode, who wrote it, run ID, tool, expected
+  local session got
+  wp --user=agent eval "AgentsAPI\\AI\\Approvals\\agents_set_approval_mode( get_current_user_id(), '$2' );"
+  wp option update blogname before --quiet
+  session="$(wp --user=agent eval-file "$TMP/ask.php" "$3" "$4")"
+  [ "$3" != elsewhere ] || session=not-a-turn
+  printf '%s' '{"name":"after"}' | WP_AGENT_SESSION_ID="$session" wp --user=agent coding-agents tools run "$5" --agent=lead > "$TMP/held.json"
+  got="$(wp option get blogname)"
+  [ "$got" = "$6" ] || { echo "FAIL: $1: the site is called $got, expected $6: $(cat "$TMP/held.json")"; exit 1; }
+  if [ "$6" = after ]; then grep -Fq '"renamed":"after"' "$TMP/held.json"; else grep -Fq approval_required "$TMP/held.json"; fi
+}
+held 'approved for them'           approve person    run-a             plain  after
+held 'approved inside a result'    approve person    run-b             nested after
+held 'asked by default'            ask     person    run-c             plain  before
+held 'someone else asked'         approve guest     run-g             plain  before
+held 'an automation wrote it'      approve person    datamachine-job-7 plain  before
+held 'started in the background'   approve cron      run-d             plain  before
+held 'someone else joined'         approve joined    run-e             plain  before
+held 'outside the turn'            approve elsewhere run-f             plain  before
+rm "$SITE/wp-content/mu-plugins/held-tool.php"
+step 'a held change is approved for the person who asked for it, when they chose that, and for nobody else'
+
 echo 'PASS: runtime sessions round-trip through the site-local runtime table'

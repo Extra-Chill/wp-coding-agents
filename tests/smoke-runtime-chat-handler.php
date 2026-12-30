@@ -194,6 +194,8 @@ function wp_remote_retrieve_body( array $response ): string { return $response['
 function get_option( string $key, mixed $default = false ): mixed { global $options; return $options[ $key ] ?? $default; }
 function update_option( string $key, mixed $value, mixed $autoload = null ): bool { global $options; $options[ $key ] = $value; return true; }
 function dbDelta( string $sql ): void {}
+function wp_doing_cron(): bool { return false; }
+function did_action( string $hook ): int { return 0; }
 function get_current_user_id(): int { global $current_user_id; return $current_user_id; }
 function wp_set_current_user( int $id ): void { $GLOBALS['current_user_id'] = $id; }
 function current_user_can( string $capability ): bool { global $current_user_id; return 'manage_options' === $capability && in_array( $current_user_id, array( 7, 8 ), true ); }

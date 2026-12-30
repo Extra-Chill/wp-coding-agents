@@ -68,6 +68,7 @@ namespace {
 
 	$cases = array(
 		'a person signed in through WordPress.com decides as themselves' => array('resolve-pending-action', true, 7, array(7, null)),
+		'and chooses whether they are asked'                             => array('set-approval-mode', true, 7, array(7, null)),
 		'other abilities keep choosing their own principal'              => array('chat', true, 7, array(null, null)),
 		'a request without the person\'s own signature proves nobody'    => array('resolve-pending-action', false, 7, array(null, null)),
 		'a request from nobody proves nobody'                            => array('resolve-pending-action', true, 0, array(null, null)),
