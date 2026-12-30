@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.15.38] - 2026-12-30
+
+### Fixed
+- route new site agents to the shared runtime
+
 ## [5.15.37] - 2026-12-30
 
 ### Changed
