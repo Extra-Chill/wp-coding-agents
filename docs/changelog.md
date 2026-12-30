@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.16.0] - 2026-12-30
+
+### Added
+- scope runtime site tools to the turn asker
+
 ## [5.15.50] - 2026-12-30
 
 ### Changed
