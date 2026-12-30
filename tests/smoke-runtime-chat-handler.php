@@ -198,7 +198,7 @@ class FakeDb {
 		return false;
 	}
 	public function esc_like( string $value ): string { return addcslashes( $value, '_%\\' ); }
-	public function delete( string $table, array $where ): int { unset( $this->agents[ $where['agent_slug'] ] ); return 1; }
+	public function delete( string $table, array $where ): int { if ( array_diff_assoc( $where, $this->agents[ $where['agent_slug'] ] ?? array() ) ) return 0; unset( $this->agents[ $where['agent_slug'] ] ); return 1; }
 	public function update( string $table, array $data, array $where ): int { $slug = $where['agent_slug']; if ( ! isset( $this->agents[ $slug ] ) || $this->agents[ $slug ]['user_id'] !== $where['user_id'] ) return 0; $this->agents[ $slug ] = array_merge( $this->agents[ $slug ], $data ); return 1; }
 	public function prepare( string $query, ...$args ): string { return json_encode( array( $query, $args ) ); }
 	public function query( string $prepared ): int|false {
@@ -632,6 +632,11 @@ $assert( 'removing the registration leaves both agents in place, without the run
 $current_user_id = 8;
 $assert( 'another user can then register a runtime for the agent', array( 'agent_slug' => 'plain-one', 'runtime_id' => 'user-8-host' ) === $ability( 'register-runtime-agent', array( 'agent_slug' => 'plain-one', 'label' => 'Host', 'runtime_id' => 'host' ) ) );
 $current_user_id = 7;
+$register_host = array( 'agent_slug' => 'plain-one', 'label' => 'Host', 'runtime_id' => 'host' );
+$assert( 'the agent belongs to the user who registered it', is_wp_error( $ability( 'register-runtime-agent', $register_host ) ) );
+do_action( 'wp_agent_deleted', 'plain-one' );
+$assert( 'deleting a site agent frees its slug for another user', array( 'agent_slug' => 'plain-one', 'runtime_id' => 'user-7-host' ) === $ability( 'register-runtime-agent', $register_host ) );
+do_action( 'wp_agent_deleted', 'plain-one' );
 
 // Exercise the runtime from the routed handler boundary. Agents API owns
 // mention selection and passes the selected agent, ingress and claim here.
