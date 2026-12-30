@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.17.1] - 2026-12-30
+
+### Changed
+- Update data-machine to 0.319.1
+
+## [5.17.0] - 2026-12-30
+
+### Added
+- keep an agent on the site instead of a runtime
+
+### Changed
+- Update data-machine to 0.319.0
+
 ## [5.16.2] - 2026-12-30
 
 ### Changed
