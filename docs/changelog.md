@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.16.1] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.28
+  - run the base repro alongside the first agent attempt
+
 ## [5.16.0] - 2026-12-30
 
 ### Added
