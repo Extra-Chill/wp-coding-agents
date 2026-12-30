@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.15.44] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.26
+  - give extension installs the adapter's shared download cache
+
 ## [5.15.43] - 2026-12-30
 
 ### Changed
