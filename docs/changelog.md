@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.15.28] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.18
+  - reap SSH workspaces in two connections
+  - time every part of the source copy before an agent attempt
+
 ## [5.15.27] - 2026-12-30
 
 ### Changed
