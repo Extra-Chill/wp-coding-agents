@@ -53,7 +53,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$prefix" ] || exit 0
-mkdir -p "$prefix/lib/node_modules/@extrachill/roadie" "$prefix/bin"
+mkdir -p "$prefix/lib/node_modules/@extrachill/roadie/dist/agent-backend/pi" "$prefix/bin"
+touch "$prefix/lib/node_modules/@extrachill/roadie/dist/agent-backend/pi/roadie-extension.js"
 printf '{"version":"%s"}\n' "$version" > "$prefix/lib/node_modules/@extrachill/roadie/package.json"
 printf '#!/bin/sh\nexit 0\n' > "$prefix/bin/roadie"
 chmod 0755 "$prefix/bin/roadie"
@@ -101,7 +102,7 @@ reset_logs; rm -f "$SYSTEMCTL_ACTIVE"
 pool setup --roadie-pool-listen "127.0.0.1:$PORT"; rc=$?
 [ "$rc" -eq 0 ] || cat "$TMP/out.log"
 check "$rc" "setup --roadie-pool-host exits 0"
-grep -qxF "install -g --prefix $PREFIX $(url_for "$PIN")" "$NPM_LOG"; check $? "pinned tarball installed into ~/.local/lib/roadie-pool"
+grep -F "install -g --prefix $PREFIX/.releases/$PIN." "$NPM_LOG" | grep -Fq " $(url_for "$PIN")"; check $? "pinned tarball staged in the user-owned prefix"
 grep -qxF "ExecStart=$PREFIX/bin/roadie credentials serve --host 127.0.0.1 --port $PORT" "$UNIT"; check $? "unit runs credentials serve on the listen address"
 grep -qxF "Environment=ROADIE_DATA_DIR=$DATA" "$UNIT"; check $? "unit sets ROADIE_DATA_DIR to ~/.local/share/roadie-pool"
 grep -q "^Environment=PATH=$PREFIX/bin:" "$UNIT"; check $? "unit PATH leads with the pool prefix"
@@ -134,10 +135,16 @@ reset_logs
 pool upgrade; rc=$?
 [ "$rc" -eq 0 ] || cat "$TMP/out.log"
 check "$rc" "upgrade --roadie-pool-host exits 0"
-grep -qxF "install -g --prefix $PREFIX $(url_for "$NEXT_PIN")" "$NPM_LOG"; check $? "new pin installed into the same prefix"
+grep -F "install -g --prefix $PREFIX/.releases/$NEXT_PIN." "$NPM_LOG" | grep -Fq " $(url_for "$NEXT_PIN")"; check $? "new pin installed into the same prefix"
 grep -qxF -- "--user restart roadie-pool.service" "$SYSTEMCTL_LOG"; check $? "service restarted onto the new pin"
 grep -qxF "ExecStart=$PREFIX/bin/roadie credentials serve --host 127.0.0.1 --port $PORT" "$UNIT"; check $? "listen address kept from the unit"
 pool verify; check $? "verify passes on the new pin"
+has_release() { compgen -G "$PREFIX/.releases/$1.*" >/dev/null; }
+has_release "$PIN" && has_release "$NEXT_PIN"; check $? "the previous release is kept as a rollback"
+THIRD_PIN="${PIN%.*}.$(( ${PIN##*.} + 2 ))"
+printf '%s\n' "$THIRD_PIN" > "$REPO/bridges/roadie/roadie-version"
+pool upgrade; check $? "a second pin bump upgrades"
+! has_release "$PIN" && has_release "$NEXT_PIN" && has_release "$THIRD_PIN"; check $? "older releases are pruned once the restarted pool is listening"
 
 echo "==> verify fails when the service is down"
 rm -f "$SYSTEMCTL_ACTIVE"
@@ -180,7 +187,7 @@ reset_logs; touch "$SYSTEMCTL_ACTIVE"
 pool upgrade; rc=$?
 [ "$rc" -eq 0 ] || cat "$TMP/out.log"
 check "$rc" "upgrade --roadie-pool-host adopts with no other flags"
-grep -qxF "install -g --prefix $PREFIX $(url_for "$PIN")" "$NPM_LOG"; check $? "0.84.15 re-provisioned to the pin in the existing prefix"
+grep -F "install -g --prefix $PREFIX/.releases/$PIN." "$NPM_LOG" | grep -Fq " $(url_for "$PIN")"; check $? "0.84.15 re-provisioned to the pin in the existing prefix"
 grep -qxF "ExecStart=$PREFIX/bin/roadie credentials serve --host 100.101.19.112 --port 47120" "$UNIT"; check $? "listen 100.101.19.112:47120 adopted"
 grep -qxF "Environment=ROADIE_DATA_DIR=$DATA" "$UNIT"; check $? "data dir adopted (%h expanded)"
 grep -qxF "Environment=NODE_OPTIONS=--max-old-space-size=512" "$UNIT"; check $? "operator environment carried over"

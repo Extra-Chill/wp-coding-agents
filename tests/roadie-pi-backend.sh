@@ -104,7 +104,8 @@ reset_selection() {
 echo "==> a verified Pi install renders the managed binary"
 reset_selection
 _roadie_select_pi
-grep -qxF "install -g --prefix $TMP/pi-prefix @earendil-works/pi-coding-agent@$PI_PIN" "$NPM_LOG"; check $? "npm installs the pinned Pi into its system prefix"
+PI_BIN="$(_roadie_pi_bin)"
+grep -qF "install -g --prefix $TMP/pi-prefix/.releases/$PI_PIN." "$NPM_LOG"; check $? "npm installs pinned Pi into an isolated prefix"
 [ "$(_roadie_pi_installed_version)" = "$PI_PIN" ]; check $? "installed Pi version is read from package.json ($PI_PIN)"
 [ "$(stat -c %a "$PI_BIN" 2>/dev/null || stat -f %Lp "$PI_BIN")" = 755 ]; check $? "Pi prefix is made world-readable for the service user"
 [ "$ROADIE_PI_BIN" = "$PI_BIN" ]; check $? "ROADIE_PI_BIN is the managed binary"
@@ -168,6 +169,17 @@ printf '#!/bin/sh\nexit 127\n' > "$PI_BIN"
 _roadie_select_pi
 [ -z "$ROADIE_PI_BIN" ]; check $? "ROADIE_PI_BIN is left out when pi --version fails"
 
+echo "==> Pi migration preserves the old binary; a failed verification does not publish"
+reset_selection
+rm -rf "$TMP/pi-prefix"
+FAKE_PI_VERSION=1.0.0 npm install -g --prefix "$TMP/pi-prefix" @earendil-works/pi-coding-agent@1.0.0
+legacy_pi="$TMP/pi-prefix/bin/pi"
+FAKE_PI_VERSION=0.73.1 _roadie_select_pi
+[ "$?" -ne 0 ] && [ "$(_roadie_pi_bin)" = "$legacy_pi" ]; check $? "unverified Pi does not replace legacy selection"
+reset_selection
+_roadie_select_pi
+[ "$ROADIE_PI_BIN" != "$legacy_pi" ] && [ "$("$legacy_pi" --version)" = 1.0.0 ]; check $? "activation pins a new binary without touching running units' legacy Pi"
+
 echo "==> a failed install is reported"
 reset_selection
 rm -rf "$TMP/pi-prefix"
@@ -185,6 +197,7 @@ printf '%s\n' "${PENDING_ITEMS[@]}" | grep -qxF "Pi $PI_PIN install (root)"; che
 echo "==> upgrade drops the retired Pi backend from an installed unit"
 reset_selection
 _roadie_select_pi
+PI_BIN="$(_roadie_pi_bin)"
 [ "$ROADIE_PI_BIN" = "$PI_BIN" ]; check $? "Pi reinstalled for the upgrade cases"
 UNIT="$SYSTEMD_UNIT_DIR/roadie.service"
 cat > "$UNIT" <<UNIT_EOF

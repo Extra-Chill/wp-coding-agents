@@ -432,7 +432,10 @@ _roadie_pool_check_linger() {
 # service is down. Re-running at the pin with nothing changed is a no-op.
 roadie_pool_converge() {
   roadie_pool_resolve
-  local want before after rendered unit_changed=false restart=false
+  local want before after rendered candidates unit_changed=false restart=false
+  # shellcheck source=lib/roadie-releases.sh
+  source "$SCRIPT_DIR/lib/roadie-releases.sh"
+  candidates="$(_roadie_release_prune_candidates "$ROADIE_POOL_PREFIX" roadie)"
   want="$(roadie_pinned_version)"
   before="$(_roadie_installed_version)"
   log "Roadie credential pool host ($ROADIE_POOL_SCOPE scope)"
@@ -492,6 +495,18 @@ roadie_pool_converge() {
     if [ "$DRY_RUN" != true ]; then
       log "  Restarted $ROADIE_POOL_UNIT on Roadie $want"
       UPDATED_ITEMS+=("$ROADIE_POOL_UNIT restarted on Roadie $want")
+      if [ -n "$candidates" ]; then
+        local pruned=false
+        for _ in {1..10}; do
+          if roadie_pool_is_active && roadie_pool_is_listening; then
+            _roadie_prune_releases "$ROADIE_POOL_PREFIX" roadie "$candidates"
+            pruned=true
+            break
+          fi
+          sleep 2
+        done
+        [ "$pruned" = true ] || log "  Pool listener not confirmed healthy; keeping older releases"
+      fi
     fi
   else
     log "  $ROADIE_POOL_UNIT already running Roadie $want"
