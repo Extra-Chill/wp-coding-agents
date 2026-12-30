@@ -947,7 +947,11 @@ check_access_tools() {
   # shellcheck disable=SC2016 # PHP code, expanded by WordPress.
   wp --user="$1" eval '
   add_filter( "datamachine_trusted_runtime_context", "__return_false" );
-  echo wp_json_encode( wp_get_ability( "agents/can-access-agent" )->execute( array( "agent" => getenv( "TEST_AGENT" ) ?: "lead" ) ) );
+  $turn = array( "agent" => getenv( "TEST_AGENT" ) ?: "lead" );
+  echo wp_json_encode( array(
+      "can_chat"   => AgentsAPI\AI\Connectors\agents_chat_permission( $turn ),
+      "chat_tools" => AgentsAPI\AI\Connectors\agents_chat_tools( $turn + array( "session_id" => (string) getenv( "TEST_SESSION" ) ) ),
+  ) );
   ' > "$TMP/access.json"
   python3 - "$TMP/access.json" "$2" "$3" <<'PY'
 import json, sys
@@ -958,12 +962,17 @@ actual = result['chat_tools']
 assert actual == expected or (isinstance(actual, list) and isinstance(expected, list) and sorted(actual) == sorted(expected)), result
 PY
 }
-check_access_tools editor true '["record-editor","record-admin","record-confirm"]'
 TEST_AGENT=helper check_access_tools admin true null
 check_access_tools other false '[]'
-step 'can-access-agent never offers Pi tools to an editor, even when a site tool is called bash'
+check_access_tools editor true '[]'
+session="$(wp --user=agent eval-file "$TMP/ask.php" admin run-admin-tools)"
+TEST_SESSION="$session" check_access_tools editor true '[]'
+step 'an editor gets no tools without a turn of their own, which a tool would need to know who asks'
 
 session="$(wp --user=agent eval-file "$TMP/ask.php" editor run-editor-tools)"
+TEST_SESSION="$session" check_access_tools editor true '["record-editor","record-admin","record-confirm"]'
+step 'an editor is never offered Pi tools, even when a site tool is called bash'
+
 turn_tools() { WP_AGENT_SESSION_ID="$session" wp --user=agent coding-agents tools "$@" --agent=lead; }
 run_tool() { printf '%s' '{}' | turn_tools run "$1"; }
 turn_tools list > "$TMP/site-tools.json"
@@ -1027,7 +1036,7 @@ grep -Fq 'not answering a message from one identifiable person' "$TMP/tool-resul
 step 'an automated turn for an editor has no tools'
 
 session="$(wp --user=agent eval-file "$TMP/ask.php" editor run-editor-old-data-machine)"
-TEST_OLD_DATA_MACHINE=1 check_access_tools editor true '[]'
+TEST_SESSION="$session" TEST_OLD_DATA_MACHINE=1 check_access_tools editor true '[]'
 [ "$(TEST_OLD_DATA_MACHINE=1 turn_tools list)" = '[]' ]
 TEST_OLD_DATA_MACHINE=1 run_tool record-editor > "$TMP/tool-result.json"
 grep -Fq 'cannot run tools as the person who asked' "$TMP/tool-result.json"

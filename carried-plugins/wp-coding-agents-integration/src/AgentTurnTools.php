@@ -50,14 +50,18 @@ final class AgentTurnTools {
 	 * Keep administrator policy limits, and offer other chatters only mediated site tools.
 	 *
 	 * @param mixed                $tools Tools the person asking may use through the agent; null for no limit.
-	 * @param array<string, mixed> $input The turn: `agent` is its slug.
+	 * @param array<string, mixed> $input The turn: `agent` is its slug and `session_id` its conversation.
 	 * @return mixed
 	 */
 	public static function limit($tools, $input) {
 		$slug   = is_array($input) && is_string($input['agent'] ?? null) ? $input['agent'] : '';
 		// Agents API checks the current WordPress user, not a person named in the input.
 		if (!current_user_can('manage_options')) {
-			if ('' === $slug || !get_current_user_id() || !self::supports_person()
+			// A tool finds who is asking from the turn the site keeps for the conversation. Without one it
+			// would run as the agent's owner, so nothing is offered unless this person's own turn is there.
+			$session = is_array($input) && is_string($input['session_id'] ?? null) ? $input['session_id'] : '';
+			if ('' === $slug || '' === $session || !get_current_user_id() || get_current_user_id() !== \WpCodingAgents_Inbound_Events::turn_asker($slug, $session)
+				|| !self::supports_person()
 				|| !is_callable(array(PermissionHelper::class, 'run_as_system'))
 				|| !\WpCodingAgents_Runtime_Chat::has_runtime($slug)
 				|| !agents_chat_permission(array_intersect_key($input, array('agent' => true, 'workspace_id' => true, 'client_id' => true)))) {
