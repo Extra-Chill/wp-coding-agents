@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.15.37] - 2026-12-30
+
+### Changed
+- Update @extrachill/roadie to 0.113.7
+  - keep the Claude Code version current
+
 ## [5.15.36] - 2026-12-30
 
 ### Changed
