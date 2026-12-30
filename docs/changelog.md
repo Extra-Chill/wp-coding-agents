@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.15.45] - 2026-12-30
+
+### Fixed
+- run automatic approvals as the turn asker
+
 ## [5.15.44] - 2026-12-30
 
 ### Changed
