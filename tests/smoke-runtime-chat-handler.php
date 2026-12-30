@@ -102,6 +102,11 @@ namespace AgentsAPI\AI {
 		}
 		public static function queue_message( array $input, mixed $workspace = null, mixed $owner = null, mixed $store = null ): mixed {
 			self::$queue_calls[] = array( 'input' => $input, 'owner' => $owner );
+			// Agents API announces queued input itself, with the run's own agent.
+			if ( is_array( self::$queue_result ) ) {
+				$agent_slug = self::$runs[ self::$queue_result['run_id'] ]['metadata']['agent'];
+				\do_action( 'agents_chat_run_input_queued', array_intersect_key( self::$queue_result, array( 'run_id' => true, 'session_id' => true, 'queued_message_id' => true ) ) + compact( 'agent_slug' ) );
+			}
 			return self::$queue_result;
 		}
 	}
@@ -364,6 +369,15 @@ $assert( 'the canonical queue result returns to the client', is_array( $queued_a
 $assert( 'a chat_input event wakes the claiming runtime for the same run', 4 === count( $wpdb->rows ) && is_array( $input_envelope ) && 'chat_input' === $input_envelope['type'] && 'input-queued_abc' === $input_envelope['external_id'] && $session_id === $input_envelope['conversation_id'] && 'runtime-chat-1' === $input_envelope['runtime_id'] && 'run_0001' === $input_envelope['attributes']['run_id'] && '7' === $input_envelope['attributes']['actor_user_id'] && 'queued_abc' === $input_envelope['attributes']['queued_message_id'] );
 $assert( 'the answer is saved after the turns it follows', array( array( 'user', 'deploy the fix', '7' ), array( 'user', 'and run the tests', '7' ), array( 'user', 'blue', '7' ) ) === $saved() );
 $assert( 'the runtime wake was scheduled for the queued answer', false !== wp_next_scheduled( 'wp_coding_agents_runtime_wake', array( 'runtime-chat-1', 'inbound_event' ) ) );
+
+// agents-api queues the answer to a question itself, so no queue handler runs.
+$before = count( $wpdb->rows );
+do_action( 'agents_chat_run_input_queued', array( 'run_id' => 'run_0001', 'session_id' => $session_id, 'agent_slug' => 'site-agent', 'queued_message_id' => 'queued_question' ) );
+do_action( 'agents_chat_run_input_queued', array( 'run_id' => 'run_0009', 'session_id' => 'session-with-no-mapping', 'agent_slug' => 'site-agent', 'queued_message_id' => 'queued_elsewhere' ) );
+$question_wakes = array_slice( $wpdb->rows, $before );
+$question_envelope = json_decode( $question_wakes[0]['envelope'] ?? '', true );
+$assert( 'an answered question wakes the runtime that asked it, and only that one', 1 === count( $question_wakes ) && 'chat_input' === $question_envelope['type'] && 'run_0001' === $question_envelope['attributes']['run_id'] && '7' === $question_envelope['attributes']['actor_user_id'] );
+array_splice( $wpdb->rows, $before );
 
 $current_user_id = 0;
 $anonymous_answer = call_user_func( $queue_handler, array( 'session_id' => $session_id, 'message' => 'blue' ) );
