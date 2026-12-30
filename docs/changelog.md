@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.15.24] - 2026-12-30
+
+### Changed
+- Update data-machine to 0.304.0
+- Update homeboy to 0.575.14
+  - time the startup step before cook.execution
+
 ## [5.15.23] - 2026-12-30
 
 ### Changed
