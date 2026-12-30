@@ -660,9 +660,12 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
  * of the inbound adapter config map agent slugs to the IDs that claim their
  * queued events, for example
  * `array( 'runtime-chat' => array( 'agents' => array( '<agent-slug>' => '<runtime-id>' ) ) )`.
- * Unconfigured agents are untouched. An agent the site already had goes to its
- * registered runtime only for turns whose `client_context.runtime_id` names it. Each accepted turn validates permission as the authenticated WP
- * user and is durably queued as one inbound event with conversation_id = the
+ * A WordPress agent without a registration, installer mapping, or configured
+ * provider inherits the runtime only if all active site agents use the same one.
+ * Both registered and inheriting site agents use their runtime when the turn
+ * asks for it or when no runtime is requested and the site can start it.
+ * Each accepted turn validates permission as the authenticated WP user and
+ * is durably queued as one inbound event with conversation_id = the
  * WP session_id; the runtime claims it with the existing claim/ack contract.
  * A session-less turn creates an owned session in the agents-api store and
  * durably binds it to a runtime ID. A runtime joining an owned session
@@ -768,7 +771,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 		/** @return array<string,mixed>|WP_Error */
 		public static function handle( array $input ) {
 			$agent = self::text( $input['agent'] ?? null );
-			$runtime_id = null === $agent ? null : self::turn_runtime( $agent, $input );
+			$runs_on_request = false;
+			$runtime_id = null === $agent ? null : self::turn_runtime( $agent, $input, $runs_on_request );
 			if ( null === $runtime_id ) { return new WP_Error( 'wp_coding_agents_runtime_chat_not_configured', 'Agent is not configured for a managed runtime.', array( 'status' => 404 ) ); }
 			$actor = self::authenticated_actor( $input );
 			if ( is_wp_error( $actor ) ) { return $actor; }
@@ -810,7 +814,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			// The sender's own ID for its message rides along to every turn the message leads to, so the sender can claim just those.
 			$request_id = self::text( $input['client_context']['request_id'] ?? null );
 			if ( null !== $request_id && strlen( $request_id ) <= 191 ) { $attributes['request_id'] = $request_id; }
-			if ( self::runs_on_request( $agent ) && null === self::text( $input['client_context']['runtime_id'] ?? null ) ) {
+			if ( $runs_on_request && null === self::text( $input['client_context']['runtime_id'] ?? null ) ) {
 				// Nobody else will ask for this turn, so the site does, by the turn's own run.
 				// What an earlier turn leads to, such as work sent to another channel and its answer, has
 				// Agents API's own limits. The daily one is for what the site starts by itself.
@@ -822,7 +826,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				}
 				$attributes['request_id'] = $run_id;
 				$attributes['site_started'] = '1';
-			} elseif ( isset( $attributes['request_id'] ) && self::runs_on_request( $agent ) && self::site_starts( $runtime_id )
+			} elseif ( isset( $attributes['request_id'] ) && $runs_on_request && self::site_starts( $runtime_id )
 				&& WpCodingAgents_Inbound_Events::has_open_turn( $runtime_id, $session_id, $attributes['request_id'], ! empty( $input['_agents_reply_to_agent'] ) ) ) {
 				// The sender runs one turn at a time, so the site asks for this one to run alongside. After an
 				// agent's reply the sender is free again, and takes the first turn that leads to itself.
@@ -1112,9 +1116,10 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				if ( $session_id !== ( $run['session_id'] ?? null ) ) { return null; }
 				$agent = self::text( $run['metadata']['agent'] ?? null );
 			}
-			$runtime_id = null === $agent ? null : self::agent_runtime( $agent );
+			$runs_on_request = false;
+			$runtime_id = null === $agent ? null : self::agent_runtime( $agent, $runs_on_request );
 			// The site may have run this turn itself, in a conversation the runtime also joined.
-			if ( null !== $runtime_id && null !== $run_id && self::runs_on_request( $agent ) && ! WpCodingAgents_Inbound_Events::queued_for( self::SOURCE, 'turn-' . $run_id, $runtime_id ) ) { return null; }
+			if ( null !== $runtime_id && null !== $run_id && $runs_on_request && ! WpCodingAgents_Inbound_Events::queued_for( self::SOURCE, 'turn-' . $run_id, $runtime_id ) ) { return null; }
 			return null !== $runtime_id && in_array( $runtime_id, self::configured_runtime_ids(), true ) ? self::conversation_mapping( $session_id, $runtime_id ) : null;
 		}
 
@@ -1248,28 +1253,55 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			return $user_id;
 		}
 
-		private static function agent_runtime( string $agent ): ?string {
-			return ( self::configured_agents() + WpCodingAgents_Runtime_Pull::agents() )[ $agent ] ?? null;
+		private static function agent_runtime( string $agent, bool &$runs_on_request = false ): ?string {
+			$runs_on_request = false;
+			$configured = self::configured_agents();
+			if ( isset( $configured[ $agent ] ) ) { return $configured[ $agent ]; }
+			$registered = WpCodingAgents_Runtime_Pull::agents();
+			if ( isset( $registered[ $agent ] ) ) {
+				$runs_on_request = WpCodingAgents_Runtime_Pull::is_site_agent( $agent );
+				return $registered[ $agent ];
+			}
+			$runtime_id = self::inherited_runtime( $agent );
+			$runs_on_request = null !== $runtime_id;
+			return $runtime_id;
+		}
+
+		private static function inherited_runtime( string $slug ): ?string {
+			$agent = function_exists( 'wp_get_agent' ) ? wp_get_agent( $slug ) : null;
+			if ( null === $agent || WpCodingAgents_Runtime_Pull::registration( $slug ) ) { return null; }
+			$runtime_id = WpCodingAgents_Runtime_Pull::shared_site_runtime();
+			return null !== $runtime_id && ! self::has_provider( $agent, $slug ) ? $runtime_id : null;
+		}
+
+		private static function has_provider( \WP_Agent $agent, string $slug ): bool {
+			// Use the default chat handler's config and profile, without caller overrides.
+			$config = apply_filters( 'agents_api_runtime_agent_config', $agent->get_default_config(), $agent, array( 'agent' => $slug ) );
+			if ( ! is_array( $config ) ) { return true; }
+			$profile = function_exists( 'wp_resolve_agent_runtime_profile' )
+				? wp_resolve_agent_runtime_profile( $agent, array( 'mode' => 'chat', 'agent_config' => $config ) ) : null;
+			// Data Machine projects its saved agent mode into the agent's default config.
+			foreach ( array( $profile?->provider_id(), $config['provider'] ?? null, $config['provider_id'] ?? null, $config['mode_models']['agent']['provider'] ?? null ) as $provider ) {
+				if ( is_string( $provider ) && '' !== trim( $provider ) ) { return true; }
+			}
+			$settings = \DataMachine\Core\PluginSettings::class;
+			return is_callable( array( $settings, 'getModelForMode' ) ) && null !== self::text( $settings::getModelForMode( 'agent' )['provider'] ?? null );
 		}
 
 		/**
 		 * The runtime for one turn. An agent the site already had uses its runtime when the sender asked
 		 * for it, or when the site can start that runtime itself.
 		 */
-		private static function turn_runtime( string $agent, array $input ): ?string {
-			$runtime_id = self::agent_runtime( $agent );
+		private static function turn_runtime( string $agent, array $input, bool &$runs_on_request = false ): ?string {
+			$runtime_id = self::agent_runtime( $agent, $runs_on_request );
 			$asked = self::text( $input['client_context']['runtime_id'] ?? null );
-			if ( null === $runtime_id || ! self::runs_on_request( $agent ) || $runtime_id === $asked ) { return $runtime_id; }
+			if ( null === $runtime_id || ! $runs_on_request || $runtime_id === $asked ) { return $runtime_id; }
 			return null === $asked && self::site_starts( $runtime_id ) ? $runtime_id : null;
 		}
 
 		/** Whether the site can have this runtime answer the current user's turn that no client waits to run. */
 		private static function site_starts( string $runtime_id ): bool {
 			return (bool) apply_filters( 'wp_coding_agents_site_starts_runtime', false, $runtime_id );
-		}
-
-		private static function runs_on_request( string $agent ): bool {
-			return ! isset( self::configured_agents()[ $agent ] ) && WpCodingAgents_Runtime_Pull::is_site_agent( $agent );
 		}
 
 		/** Installer-written config only: agent slug to runtime ID. @return array<string,string> */
@@ -1287,7 +1319,11 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 
 		/** @return string[] */
 		public static function configured_runtime_ids(): array {
-			return array_values( array_unique( array_values( self::configured_agents() + WpCodingAgents_Runtime_Pull::agents() ) ) );
+			$ids = array_values( self::configured_agents() + WpCodingAgents_Runtime_Pull::agents() );
+			// The shared runtime remains routable even if installer config shadows its registered slugs.
+			$shared = WpCodingAgents_Runtime_Pull::shared_site_runtime();
+			if ( null !== $shared ) { $ids[] = $shared; }
+			return array_values( array_unique( $ids ) );
 		}
 
 		/** @param mixed $value */
@@ -1373,6 +1409,19 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 			return (bool) ( array_column( self::registrations(), 'site_agent', 'agent_slug' )[ $slug ] ?? false );
 		}
 
+		public static function shared_site_runtime(): ?string {
+			$site_agents = array_filter( self::registrations(), static fn( array $row ): bool => 1 === (int) $row['site_agent'] );
+			$runtimes = array_unique( array_column( $site_agents, 'runtime_id' ) );
+			return 1 === count( $runtimes ) ? reset( $runtimes ) : null;
+		}
+
+		/** A registration reserves its slug even while inactive. */
+		public static function registration( string $slug ): ?array {
+			global $wpdb;
+			$table = WpCodingAgents_Inbound_Events::registrations_table();
+			return $wpdb->get_row( $wpdb->prepare( "SELECT runtime_id, user_id, site_agent FROM {$table} WHERE agent_slug = %s", $slug ), ARRAY_A );
+		}
+
 		private static function registrations(): array {
 			global $wpdb;
 			return (array) $wpdb->get_results( 'SELECT agent_slug, runtime_id, label, site_agent FROM ' . WpCodingAgents_Inbound_Events::registrations_table() . ' WHERE active = 1', ARRAY_A );
@@ -1390,7 +1439,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 			$user_id = get_current_user_id();
 			$slug = $input['agent_slug'];
 			$table = WpCodingAgents_Inbound_Events::registrations_table();
-			$existing = $wpdb->get_row( $wpdb->prepare( "SELECT runtime_id, user_id, site_agent FROM {$table} WHERE agent_slug = %s", $slug ), ARRAY_A );
+			$existing = self::registration( $slug );
 			if ( $existing && (int) $existing['user_id'] !== $user_id ) { return self::forbidden(); }
 			if ( 'remove' === ( $input['operation'] ?? '' ) ) {
 				if ( ! $existing ) { return self::forbidden(); }
