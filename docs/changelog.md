@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.15.15] - 2026-12-30
+
+### Changed
+- Update data-machine to 0.301.0
+- Update @extrachill/roadie to 0.113.2
+  - show buttons and file requests on plugin chat platforms
+
 ## [5.15.14] - 2026-12-30
 
 ### Fixed
