@@ -698,6 +698,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			add_filter( 'wp_agent_chat_handler', array( self::class, 'route' ), 10, 2 );
 			add_filter( 'wp_agent_chat_run_cancel_handler', array( self::class, 'route_cancel' ), 10, 2 );
 			add_filter( 'wp_agent_chat_message_queue_handler', array( self::class, 'route_queue' ), 10, 2 );
+			add_action( 'agents_chat_run_input_queued', array( self::class, 'wake_for_input' ) );
 			add_action( 'wp_abilities_api_init', array( self::class, 'register_start_ability' ) );
 		}
 
@@ -1016,13 +1017,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 		}
 
 		/**
-		 * Store an answer to a waiting run and wake the claiming runtime (#778).
-		 *
-		 * The answer rides the canonical agents-api queued-input contract that
-		 * `agents/claim-chat-run-input` drains; the `chat_input` event carries no
-		 * message content — it is only the durable wake, addressed to the same
-		 * run the answer targets, so the original run resumes instead of being
-		 * stranded while a second run carries the answer.
+		 * Queue a message for a running run through the canonical agents-api
+		 * contract and save it; wake_for_input() then wakes the runtime (#778).
 		 *
 		 * @return array<string,mixed>|WP_Error
 		 */
@@ -1043,27 +1039,36 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			$run_id = self::text( $queued['run_id'] ?? null );
 			$queued_id = self::text( $queued['queued_message_id'] ?? null );
 			if ( null === $run_id || strlen( $run_id ) > 180 || null === $queued_id || strlen( $queued_id ) > 180 ) { return new WP_Error( 'wp_coding_agents_runtime_chat_queue_failed', 'The canonical queue returned no addressable run for the answer.' ); }
-			// A session-only request can target a different agent's active run.
-			// The canonical queue's resolved run, not the request agent, owns the wake.
-			$mapping = self::control_mapping( array( 'run_id' => $run_id ) + $input );
-			if ( null === $mapping ) { return $queued; }
 			$answer = self::text( $input['message'] ?? null );
 			// The answer is already queued, so a failed save must not stop it reaching the runtime.
 			if ( null !== $answer ) { self::save_person_message( $input, $session_id, 'wca-input-' . $queued_id, $answer, $actor, $run_id ); }
-			$event = WpCodingAgents_Inbound_Events::submit( array(
+			return $queued;
+		}
+
+		/**
+		 * Wake the runtime that claimed a run when input is queued for it: a message,
+		 * or the answer to its question, which agents-api queues without a handler.
+		 *
+		 * The `chat_input` event carries no message content. The runtime reads it with
+		 * `agents/claim-chat-run-input`, so the original run resumes.
+		 */
+		public static function wake_for_input( array $input ): void {
+			$agent = self::text( $input['agent_slug'] ?? null );
+			$session_id = self::text( $input['session_id'] ?? null );
+			$run_id = self::text( $input['run_id'] ?? null );
+			$queued_id = self::text( $input['queued_message_id'] ?? null );
+			$actor = get_current_user_id();
+			$runtime_id = null === $agent ? null : self::agent_runtime( $agent );
+			if ( null === $session_id || null === $run_id || null === $queued_id || $actor <= 0 || null === $runtime_id || ! in_array( $runtime_id, self::configured_runtime_ids(), true ) || null === self::conversation_mapping( $session_id, $runtime_id ) ) { return; }
+			WpCodingAgents_Inbound_Events::submit( array(
 				'source' => self::SOURCE,
 				'external_id' => 'input-' . $queued_id,
 				'type' => 'chat_input',
 				'conversation_id' => $session_id,
-				'runtime_id' => $mapping['runtime_id'],
+				'runtime_id' => $runtime_id,
 				'message' => 'input',
 				'attributes' => array( 'run_id' => $run_id, 'actor_user_id' => (string) $actor, 'queued_message_id' => $queued_id ),
 			) );
-			// The answer is already durably queued canonical-side; a failed wake
-			// event is surfaced so operators see it, but the runtime drains the
-			// queue on its next claim for this run either way.
-			if ( is_wp_error( $event ) ) { return $event; }
-			return $queued;
 		}
 
 		/** @return array<string,mixed>|WP_Error */
