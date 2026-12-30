@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.17.2] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.29
+  - keep runner exec jobs from starving Cooks and gates
+
+### Fixed
+- propose single runs with create_automation too
+
 ## [5.17.1] - 2026-12-30
 
 ### Changed
