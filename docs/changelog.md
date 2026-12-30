@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.15.27] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.17
+  - merge again when the base moved during the merge
+- Update intelligence to 2.1.0
+  - Return a wiki article's modification time in UTC
+
 ## [5.15.26] - 2026-12-30
 
 ### Changed
