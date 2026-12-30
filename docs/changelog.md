@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.15.40] - 2026-12-30
+
+### Changed
+- Update data-machine to 0.310.0
+
+### Fixed
+- honor automatic approval when a runtime runs a live bot's tools
+
 ## [5.15.39] - 2026-12-30
 
 ### Changed
