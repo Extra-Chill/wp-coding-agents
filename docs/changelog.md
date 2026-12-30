@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.15.18] - 2026-12-30
+
+### Changed
+- Update data-machine to 0.302.0
+
 ## [5.15.17] - 2026-12-30
 
 ### Changed
