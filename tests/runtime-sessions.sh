@@ -797,7 +797,7 @@ if ( 'before' === $args[0] ) {
 } elseif ( 'marked' === $args[0] ) {
     $result = wp_get_ability( 'wp-coding-agents/register-runtime-agent' )->execute( $offer( $local ) );
     $check( is_wp_error( $result ) && 'wp_coding_agents_runtime_registration_conflict' === $result->get_error_code(), 'The former runtime owner could register again.' );
-    $check( null === WpCodingAgents_Runtime_Pull::registration( $local ) && ! WpCodingAgents_Runtime_Chat::has_runtime( $local ), 'The marked site agent still has a runtime.' );
+    $check( ! WpCodingAgents_Runtime_Chat::has_runtime( $local ), 'The marked site agent still has a runtime.' );
     $owner = get_current_user_id();
     $host = $runtime( $local );
     wp_set_current_user( get_user_by( 'login', 'other' )->ID );
@@ -824,13 +824,6 @@ if ( 'before' === $args[0] ) {
         $check( true === $ack['acknowledged'], 'The original runtime could not acknowledge its turn.' );
     };
     $leased = json_decode( file_get_contents( $args[1] ), true );
-    WpCodingAgents_Runtime_Chat::wake_for_input( array(
-        'agent_slug' => $local, 'session_id' => $leased['event']['conversation_id'],
-        'run_id' => 'placement-leased', 'queued_message_id' => 'placement-follow-up',
-    ) );
-    $input = $run( 'wp-coding-agents/claim-runtime-turn', array( 'runtime_id' => $host, 'session_id' => $leased['event']['conversation_id'] ) )['claim'] ?? null;
-    $check( 'input-placement-follow-up' === ( $input['event']['external_id'] ?? null ), 'An input wake for a draining turn did not reach the old runtime.' );
-    $run( 'wp-coding-agents/ack-runtime-turn', array( 'claim_id' => $input['id'], 'lease_token' => $input['lease_token'] ) );
     $finish( $leased );
     $queued = $claim( $local );
     $check( 'placement-queued' === ( $queued['event']['attributes']['run_id'] ?? null ), 'The previously queued turn was lost.' );
@@ -860,7 +853,7 @@ wp --user=agent eval 'do_action( "wp_agent_deleted", "placement-local" );'
 # Leave the original shared runtime setup intact for the rest of the suite.
 wp --user=agent eval 'wp_get_ability( "wp-coding-agents/register-runtime-agent" )->execute( array( "agent_slug" => "placement-remote", "operation" => "remove" ) );'
 rm "$SITE/wp-content/mu-plugins/test-placement.php"
-step 'site placement drains old turns, keeps new turns local, advertises the mark, and can be cleared'
+step 'an agent marked to stay on the site is answered there, and its old runtime only finishes what it had'
 
 # A person who has changes approved for them gets the result of what they ask for, and only they do.
 cat > "$SITE/wp-content/mu-plugins/held-tool.php" <<'PHP'
