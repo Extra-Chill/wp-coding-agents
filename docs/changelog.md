@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.15.47] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.27
+  - keep shared gate caches out of the failed-run budget
+
+### Fixed
+- have an agent propose a repeating automation instead of creating it
+
 ## [5.15.46] - 2026-12-30
 
 ### Changed
