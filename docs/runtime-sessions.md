@@ -154,7 +154,8 @@ Agents API and the integration plugin, and checks the load order, the removal of
 a leftover mu-plugin, the round trip and the listing with a Pi session fixture (`tests/fixtures/runtime-sessions/pi-session.jsonl`,
 written by Pi's `SessionManager`). It downloads WP-CLI, Agents API and the
 SQLite integration unless `WP_CLI_PHAR`, `AGENTS_API_DIR` and
-`SQLITE_INTEGRATION_DIR` point at local copies.
+`SQLITE_INTEGRATION_DIR` point at local copies. The tool tests also use a Data
+Machine release that supports `person_id`, or a local copy at `DATA_MACHINE_DIR`.
 
 `tests/external-wordpress-runtime.sh` checks external sites: the warning when
 the plugin is missing, the removal through the mount, and a run without a mount
@@ -168,7 +169,7 @@ While a runtime holds a chat turn's event, the plugin also gives Agents API that
 
 A `wp` command inside a turn can't approve or decline a request; a person does that. This keeps an agent from answering its own request, but it isn't a sandbox: an agent with a shell on the site can change the site without asking.
 
-With Agents API 0.99.0 or newer, `wp coding-agents tools run` raises a held change for the person whose message started the turn and, if they still have access to the agent and their effective mode is `approve`, applies it as them only if they have permission to make the change. Requests marked `always_ask`, turns another agent or automation started, background turns, turns someone else added to, and commands outside a turn still wait for a person.
+With Agents API 0.99.0 or newer, `wp coding-agents tools run` raises a held change for the person whose message started the turn and, if they still have access to the agent and their effective mode is `approve`, applies it as them only if they have permission to make the change. Requests marked `always_ask` still wait for the asker to confirm. Commands outside a turn and unscoped administrator turns without a single asker do not auto-approve.
 
 ## An agent's own tools
 
@@ -178,6 +179,8 @@ The list names two kinds of tools:
 
 - **Pi's own:** `read`, `grep`, `find`, `ls`, `bash`, `edit` and `write`. `bash` can do whatever the others do, so an agent that has it isn't really limited.
 - **The site's:** the tools `datamachine/list-agent-tools` gives the agent, such as `agent_memory`. A caller registers these with Pi. An agent without `bash` has no other way to use its memory.
+
+Non-administrators who can chat with a runtime-backed agent get only its policy-allowed site tools, never Pi's tools, even when a site tool shares a name with one. This requires Data Machine's tool abilities to accept `person_id`. Inside a claimed turn, the CLI takes that person from the site's record, not from the tool arguments. Tools run with only the permissions shared by the asker and the agent owner; permission refusals leave nothing pending. A turn for a non-administrator with no single identifiable asker cannot list or run site tools.
 
 | Command | What it does |
 |---|---|

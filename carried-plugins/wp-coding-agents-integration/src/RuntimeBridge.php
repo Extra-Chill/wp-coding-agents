@@ -609,6 +609,11 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			return (int) $turn['actor_user_id'];
 		}
 
+		/** The account a claimed turn started for, even when nobody asked in their own words. */
+		public static function turn_actor( string $agent, string $conversation_id ): int {
+			return (int) ( self::claimed_attributes( $agent, $conversation_id )['actor_user_id'] ?? 0 );
+		}
+
 		/** Apply the agents/chat administrator or operator access check without changing the current user. */
 		public static function asker_can_chat( int $asker, string $agent, string $conversation_id ): bool {
 			if ( \AgentsAPI\AI\Connectors\agents_chat_is_reserved_agent_id( strtolower( $agent ) ) ) { return false; }
@@ -1306,6 +1311,11 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				}
 			}
 			return $user_id;
+		}
+
+		/** Whether the agent is routed to a runtime by this site, without trusting client hints. */
+		public static function has_runtime( string $agent ): bool {
+			return null !== self::agent_runtime( $agent );
 		}
 
 		private static function agent_runtime( string $agent, bool &$runs_on_request = false ): ?string {
