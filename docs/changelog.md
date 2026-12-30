@@ -1,5 +1,29 @@
 # Changelog
 
+## [5.15.17] - 2026-12-30
+
+### Changed
+- Update @extrachill/roadie to 0.113.3
+  - name an unsaved session after its conversation
+
+## [5.15.16] - 2026-12-30
+
+### Changed
+- Update homeboy to 0.575.10
+  - keep the shared gate setup when an extension updates mid-Cook
+
+## [5.15.15] - 2026-12-30
+
+### Changed
+- Update data-machine to 0.301.0
+- Update @extrachill/roadie to 0.113.2
+  - show buttons and file requests on plugin chat platforms
+
+## [5.15.14] - 2026-12-30
+
+### Fixed
+- release a deleted agent's runtime registration
+
 ## [5.15.13] - 2026-12-29
 
 ### Changed

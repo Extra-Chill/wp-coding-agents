@@ -1304,6 +1304,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 	class WpCodingAgents_Runtime_Pull {
 		public static function register(): void {
 			add_action( 'wp_agents_api_init', array( self::class, 'register_agents' ), 100 );
+			add_action( 'wp_agent_deleted', array( self::class, 'forget_deleted_agent' ) );
 			add_action( 'wp_abilities_api_categories_init', array( self::class, 'register_category' ) );
 			add_action( 'wp_abilities_api_init', array( self::class, 'register_abilities' ) );
 		}
@@ -1375,6 +1376,12 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 		private static function registrations(): array {
 			global $wpdb;
 			return (array) $wpdb->get_results( 'SELECT agent_slug, runtime_id, label, site_agent FROM ' . WpCodingAgents_Inbound_Events::registrations_table() . ' WHERE active = 1', ARRAY_A );
+		}
+
+		/** Release a deleted site agent, so a later one with its slug neither answers from the old runtime nor belongs to its user. */
+		public static function forget_deleted_agent( string $slug ): void {
+			global $wpdb;
+			$wpdb->delete( WpCodingAgents_Inbound_Events::registrations_table(), array( 'agent_slug' => $slug, 'site_agent' => 1 ) );
 		}
 
 		/** @return array<string,mixed>|WP_Error */
