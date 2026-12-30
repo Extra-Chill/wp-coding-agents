@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.15.48] - 2026-12-30
+
+### Changed
+- Update @extrachill/roadie to 0.115.0
+  - bundle dependencies into the release
+
 ## [5.15.47] - 2026-12-30
 
 ### Changed
