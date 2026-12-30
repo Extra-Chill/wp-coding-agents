@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.15.25] - 2026-12-30
+
+### Changed
+- Update data-machine to 0.305.0
+- Update homeboy to 0.575.15
+  - resolve launch destination and transfer cost once
+
 ## [5.15.24] - 2026-12-30
 
 ### Changed
