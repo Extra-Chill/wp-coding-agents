@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.15.36] - 2026-12-30
+
+### Changed
+- Update data-machine to 0.308.0
+- Update @extrachill/roadie to 0.113.6
+  - use an effort the model accepts when thinking is off
+
 ## [5.15.35] - 2026-12-30
 
 ### Changed
