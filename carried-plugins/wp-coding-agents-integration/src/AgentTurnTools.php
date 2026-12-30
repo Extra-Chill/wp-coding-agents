@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace WpCodingAgents\Integration;
 
 use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
+use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action;
 
 if (!defined('ABSPATH')) {
 	exit;
@@ -80,14 +81,27 @@ final class AgentTurnTools {
 		}
 		// The tool runs as the agent's owner, who may not be in the conversation the turn belongs to.
 		$session_id = (string) getenv('WP_AGENT_SESSION_ID');
-		if (is_callable(array(WP_Agent_Ability_Dispatcher::class, 'host_chat_claim')) && null !== WP_Agent_Ability_Dispatcher::host_chat_claim($assoc['agent'], $session_id)) {
+		$agent      = $assoc['agent'];
+		$person     = static function (int $user_id, WP_Agent_Pending_Action $action) use ($agent, $session_id): int {
+			if (null !== $action->get_session_id() && $session_id !== $action->get_session_id()) {
+				return $user_id;
+			}
+			return \WpCodingAgents_Inbound_Events::turn_asker($agent, $session_id) ?: $user_id;
+		};
+		if (is_callable(array(WP_Agent_Ability_Dispatcher::class, 'host_chat_claim')) && null !== WP_Agent_Ability_Dispatcher::host_chat_claim($agent, $session_id)) {
 			add_filter('agents_api_current_session_id', static fn(): string => $session_id, 11);
+			// The CLI knows which agent is running, even if the tool hasn't named it on the proposal.
+			add_filter('agents_pending_action_person', $person, 10, 2);
 		}
-		$result = self::ability('datamachine/run-agent-tool', array('agent_slug' => $assoc['agent'], 'tool' => $args[0], 'parameters' => $parameters));
+		try {
+			$result = self::ability('datamachine/run-agent-tool', array('agent_slug' => $agent, 'tool' => $args[0], 'parameters' => $parameters));
+		} finally {
+			remove_filter('agents_pending_action_person', $person);
+		}
 		if (is_wp_error($result)) {
 			\WP_CLI::error($result->get_error_message());
 		}
-		$result = self::settle($result, $assoc['agent'], $session_id);
+		$result = self::settle($result, $agent, $session_id);
 		if (is_wp_error($result)) {
 			\WP_CLI::error($result->get_error_message());
 		}
@@ -102,8 +116,7 @@ final class AgentTurnTools {
 	/**
 	 * Approve a change the tool held, when the person asking has that done for them.
 	 *
-	 * The command runs as one account whoever is asking, so it counts only when that account wrote
-	 * the message this turn answers.
+	 * The tool still runs as the command's account. Only the decision and application run as the asker.
 	 *
 	 * @param mixed $result
 	 * @return mixed
@@ -113,20 +126,39 @@ final class AgentTurnTools {
 		if ('' === $session_id || !is_array($result) || !function_exists($approve)) {
 			return $result;
 		}
-		$asker = \WpCodingAgents_Inbound_Events::turn_asker($agent, $session_id);
-		if ($asker <= 0 || get_current_user_id() !== $asker) {
+		$nested = 'approval_required' === ($result['result']['type'] ?? null);
+		if (!$nested && 'approval_required' !== ($result['type'] ?? null)) {
 			return $result;
 		}
-		self::$settling = true;
+		$asker = \WpCodingAgents_Inbound_Events::turn_asker($agent, $session_id);
+		if ($asker <= 0) {
+			return $result;
+		}
+		$account = get_current_user_id();
+		$switch = $account !== $asker;
+		if ($switch && (
+			!defined('AGENTS_API_VERSION')
+			|| version_compare(AGENTS_API_VERSION, '0.99.0', '<')
+			|| !\WpCodingAgents_Inbound_Events::asker_can_chat($asker, $agent, $session_id)
+		)) {
+			return $result;
+		}
 		try {
+			if ($switch) {
+				wp_set_current_user($asker);
+			}
+			self::$settling = true;
 			// A tool that holds its own change returns the request inside its result.
-			if ('approval_required' === ($result['result']['type'] ?? null)) {
+			if ($nested) {
 				$settled = $approve($result['result']);
 				return is_wp_error($settled) ? $settled : array_replace($result, array('result' => $settled));
 			}
 			return $approve($result);
 		} finally {
 			self::$settling = false;
+			if ($switch) {
+				wp_set_current_user($account);
+			}
 		}
 	}
 
