@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.15.35] - 2026-12-30
+
+### Changed
+- Update intelligence to 2.2.0
+  - Read a network's wiki from the site that holds it
+- Update @extrachill/roadie to 0.113.5
+  - take model limits from the provider
+
 ## [5.15.34] - 2026-12-30
 
 ### Changed
