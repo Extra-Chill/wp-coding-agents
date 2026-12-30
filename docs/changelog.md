@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.15.49] - 2026-12-30
+
+### Changed
+- Update data-machine to 0.314.0
+
 ## [5.15.48] - 2026-12-30
 
 ### Changed
