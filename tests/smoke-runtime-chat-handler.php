@@ -112,6 +112,13 @@ namespace AgentsAPI\AI {
 	}
 }
 
+namespace DataMachine\Core {
+	class PluginSettings {
+		public static string $default_provider = '';
+		public static function getModelForMode( string $mode ): array { return array( 'provider' => self::$default_provider ); }
+	}
+}
+
 namespace {
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\Core\Database\Chat\FakeConversationStore;
@@ -135,9 +142,14 @@ class FakeChatAbility {
 $abilities = array(); $registered_agents = array();
 function wp_register_ability_category( string $slug, array $args ): void {}
 function wp_register_ability( string $name, array $args ): void { global $abilities; $abilities[ $name ] = $args; }
-class FakeAgent { public function __construct( private array $meta ) {} public function get_meta(): array { return $this->meta; } }
-function wp_register_agent( string $slug, array $args = array() ): FakeAgent { global $registered_agents; return $registered_agents[ $slug ] = new FakeAgent( $args['meta'] ?? array() ); }
+class WP_Agent {
+	public function __construct( private array $meta, private array $default_config ) {}
+	public function get_meta(): array { return $this->meta; }
+	public function get_default_config(): array { return $this->default_config; }
+}
+function wp_register_agent( string $slug, array $args = array() ): WP_Agent { global $registered_agents; return $registered_agents[ $slug ] = new WP_Agent( $args['meta'] ?? array(), $args['default_config'] ?? array() ); }
 function wp_get_agents(): array { global $registered_agents; return $registered_agents; }
+function wp_get_agent( string $slug ): ?WP_Agent { return wp_get_agents()[ $slug ] ?? null; }
 function wp_has_agent( string $slug ): bool { global $registered_agents; return isset( $registered_agents[ $slug ] ); }
 function sanitize_title( string $title ): string { return strtolower( (string) preg_replace( '/[^A-Za-z0-9_-]+/', '-', trim( $title ) ) ); }
 function sanitize_text_field( string $text ): string { return trim( strip_tags( $text ) ); }
@@ -590,7 +602,7 @@ $assert( 'one runtime registers for two existing agents, which keep their settin
 $store->sessions['ctx-room'] = array( 'messages' => $stored_history ) + $store->sessions['ctx-studio'];
 $room_turn = static function( string $slug, string $run_id, array $extra = array() ) use ( $turn ): mixed {
 	$input = $extra + array( 'agent' => $slug, 'session_id' => 'ctx-room', 'run_id' => $run_id, '_agents_routed_turn' => true ) + $turn;
-	WP_Agent_Chat_Run_Control::$runs[ $run_id ] = array( 'run_id' => $run_id, 'session_id' => 'ctx-room', 'metadata' => array( 'agent' => $slug ) );
+	WP_Agent_Chat_Run_Control::$runs[ $run_id ] = array( 'run_id' => $run_id, 'session_id' => $input['session_id'], 'metadata' => array( 'agent' => $slug ) );
 	$handler = apply_filters( 'wp_agent_chat_handler', null, $input );
 	return is_callable( $handler ) ? $handler( $input ) : $handler;
 };
@@ -618,6 +630,48 @@ $assert( 'a turn that does not ask for the runtime, or asks for another one, is 
 // A site that can start the runtime itself sends it the turns no client waits to run, such as a scheduled job's.
 $can_start = true;
 add_filter( 'wp_coding_agents_site_starts_runtime', static function( bool $starts, string $runtime_id ) use ( &$can_start ): bool { return $can_start && 'user-7-host' === $runtime_id; }, 10, 2 );
+// A site agent created after runtime registration can take its first turn without a registration of its own.
+wp_register_agent( 'new-site-agent' );
+wp_register_agent( 'local-site-agent', array( 'default_config' => array( 'mode_models' => array( 'agent' => array( 'provider' => 'local' ) ) ) ) );
+$store->sessions['ctx-inherited'] = $store->sessions['ctx-room'];
+$inherited_session = array( 'session_id' => 'ctx-inherited' );
+$inherited = $room_turn( 'new-site-agent', 'run_inherited', $inherited_session );
+$claimed = $claim_room( 'ctx-inherited', 'run_inherited' );
+$assert( 'a new site agent inherits the runtime, without a row, and its first turn is claimed and acknowledged',
+	'pending' === ( $inherited['status'] ?? null ) && 'user-7-host' === ( $inherited['metadata']['wp_coding_agents']['runtime_id'] ?? null )
+	&& ! isset( $wpdb->agents['new-site-agent'] ) && 'new-site-agent' === ( $claimed['claim']['event']['attributes']['agent'] ?? null )
+	&& '1' === ( $claimed['claim']['event']['attributes']['site_started'] ?? null )
+	&& array( 'acknowledged' => true ) === $ability( 'ack-runtime-turn', array( 'claim_id' => $claimed['claim']['id'] ?? 0, 'lease_token' => $claimed['claim']['lease_token'] ?? '' ) ) );
+$assert( 'an agent with a provider keeps its own handler', null === $room_turn( 'local-site-agent', 'run_local_provider' ) );
+\DataMachine\Core\PluginSettings::$default_provider = 'site-default';
+$assert( 'a site-wide default provider also keeps the regular handler', null === $room_turn( 'new-site-agent', 'run_default_provider' ) );
+\DataMachine\Core\PluginSettings::$default_provider = '';
+$other_host = array( 'agent_slug' => 'local-site-agent', 'label' => 'Other Host', 'runtime_id' => 'other-host' );
+$ability( 'register-runtime-agent', $other_host );
+$assert( 'a new agent inherits nothing when site agents use two runtimes', null === $room_turn( 'new-site-agent', 'run_ambiguous', $asked ) );
+$ability( 'register-runtime-agent', array( 'agent_slug' => 'local-site-agent', 'operation' => 'remove' ) );
+$ability( 'register-runtime-agent', array( 'agent_slug' => 'retired-site-slug', 'label' => 'Retired' ) );
+$ability( 'register-runtime-agent', array( 'agent_slug' => 'retired-site-slug', 'operation' => 'remove' ) );
+wp_register_agent( 'retired-site-slug' );
+$assert( 'an inactive registration still prevents inheritance', null === $room_turn( 'retired-site-slug', 'run_inactive' ) );
+$chat_permission = false;
+$denied = $room_turn( 'new-site-agent', 'run_inherited_denied' );
+$chat_permission = true;
+$assert( 'inheriting a runtime does not grant access to the agent', is_wp_error( $denied ) && 'wp_coding_agents_runtime_chat_forbidden' === $denied->get_error_code() );
+$inherited_control = array( 'run_id' => 'run_inherited' ) + $inherited_session;
+$cancel = apply_filters( 'wp_agent_chat_run_cancel_handler', null, $inherited_control );
+$assert( 'cancellation reaches an inherited turn', is_callable( $cancel ) && 'cancelling' === $cancel( $inherited_control )['status'] );
+do_action( 'agents_chat_run_input_queued', $inherited_control + array( 'agent_slug' => 'new-site-agent', 'queued_message_id' => 'inherited-answer' ) );
+$assert( 'an answer wakes the runtime of an inherited turn', WpCodingAgents_Inbound_Events::queued_for( 'agents-chat', 'input-inherited-answer', 'user-7-host' ) );
+$can_start = false;
+$assert( 'the inherited runtime is not started when the site cannot start it', null === $room_turn( 'new-site-agent', 'run_inherited_no_start' ) );
+$can_start = true;
+$explicit = $ability( 'register-runtime-agent', array( 'agent_slug' => 'new-site-agent', 'label' => 'Host', 'runtime_id' => 'host' ) );
+$replayed = $room_turn( 'new-site-agent', 'run_inherited', $inherited_session );
+$assert( 'explicit registration keeps the inherited turn and its runtime', array( 'agent_slug' => 'new-site-agent', 'runtime_id' => 'user-7-host' ) === $explicit
+	&& true === ( $replayed['metadata']['wp_coding_agents']['duplicate'] ?? null )
+	&& $inherited['metadata']['wp_coding_agents']['event_id'] === $replayed['metadata']['wp_coding_agents']['event_id'] );
+$ability( 'register-runtime-agent', array( 'agent_slug' => 'new-site-agent', 'operation' => 'remove' ) );
 $started = $room_turn( 'plain-one', 'run_room_job' );
 $elsewhere = $room_turn( 'plain-one', 'run_room_job_2', array( 'client_context' => array( 'runtime_id' => 'user-8-host' ) ) );
 // A message to two agents: its sender takes one turn at a time, so the site asks for the second.
