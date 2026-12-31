@@ -1139,6 +1139,12 @@ run_tool record-editor > "$TMP/tool-result.json"
 grep -Fq 'not answering a message from one identifiable person' "$TMP/tool-result.json"
 step 'an automated turn for an editor has no tools'
 
+session=private-chat-its-host-runs
+[ "$(turn_tools list)" != '[]' ]
+run_tool record-editor > "$TMP/tool-result.json"
+grep -Fq '"success":true' "$TMP/tool-result.json"
+step 'a private chat its host runs, with no turn on the site, has the tools of the runtime account'
+
 session="$(wp --user=agent eval-file "$TMP/ask.php" editor run-editor-old-data-machine)"
 TEST_SESSION="$session" TEST_OLD_DATA_MACHINE=1 check_access_tools editor true '[]'
 [ "$(TEST_OLD_DATA_MACHINE=1 turn_tools list)" = '[]' ]

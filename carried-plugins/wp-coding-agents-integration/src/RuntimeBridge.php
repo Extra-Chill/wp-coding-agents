@@ -614,6 +614,16 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			return (int) ( self::claimed_attributes( $agent, $conversation_id )['actor_user_id'] ?? 0 );
 		}
 
+		/** Whether the site hands out this conversation's turns. A host that runs a private chat itself has none here. */
+		public static function keeps_turns( string $conversation_id ): bool {
+			global $wpdb;
+			return null !== $wpdb->get_var( $wpdb->prepare(
+				'SELECT id FROM ' . self::table() . ' WHERE envelope LIKE %s AND envelope LIKE %s LIMIT 1',
+				'%' . $wpdb->esc_like( '"type":"chat_message"' ) . '%',
+				'%' . $wpdb->esc_like( '"conversation_id":' . wp_json_encode( $conversation_id ) ) . '%'
+			) );
+		}
+
 		/** Apply the agents/chat administrator or operator access check without changing the current user. */
 		public static function asker_can_chat( int $asker, string $agent, string $conversation_id ): bool {
 			if ( \AgentsAPI\AI\Connectors\agents_chat_is_reserved_agent_id( strtolower( $agent ) ) ) { return false; }
