@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.3] - 2026-12-31
+
+### Changed
+- Update @extrachill/roadie to 0.115.3
+  - give other chat platforms a neutral system prompt
+
 ## [5.18.2] - 2026-12-31
 
 ### Fixed
