@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.17.3] - 2026-12-31
+
+### Changed
+- Update homeboy to 0.575.30
+  - keep Git provenance out of the product identity crate
+
 ## [5.17.2] - 2026-12-30
 
 ### Changed
