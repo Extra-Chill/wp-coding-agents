@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.17.11] - 2026-12-31
+
+### Changed
+- Update @extrachill/roadie to 0.115.2
+  - preserve split peer replies and batch queued turns
+
 ## [5.17.10] - 2026-12-31
 
 ### Fixed
