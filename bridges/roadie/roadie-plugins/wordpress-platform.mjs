@@ -148,7 +148,8 @@ export function validateEvent(event) {
   const history = event.type === 'chat_message' && Array.isArray(event.conversation_history)
     ? event.conversation_history.filter((entry) => ['user', 'assistant'].includes(entry?.role) && typeof entry.content === 'string')
     : []
-  return { type: event.type, conversationId: event.conversation_id, message: event.message, attributes, attachments, history }
+  const context = event.type === 'chat_message' && typeof event.context === 'string' ? event.context : ''
+  return { type: event.type, conversationId: event.conversation_id, message: event.message, attributes, attachments, history, context }
 }
 
 // `siteUrl` is any URL the site itself generated, such as the run-write URL.
@@ -697,8 +698,11 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
 
   const enqueuePrompt = async (state, parsed, prompt, intake = { outcome: 'respond' }, attachments = [], siteUrl = parsed.attributes.run_write_url) => {
     const parts = attachments.length ? await prepareAttachments(runtime, attachments, siteUrl) : null
+    const siteContext = parsed.context && parsed.context !== state.lastSiteContext
+      ? `<wordpress-site-context title="Context from the site, not the user's message">\n${parsed.context.replaceAll('<', '\\u003c')}\n</wordpress-site-context>`
+      : ''
     await state.runtime.enqueueIncoming({
-      prompt: parts ? [prompt, ...parts.context].filter(Boolean).join('\n\n') : prompt,
+      prompt: parts || siteContext ? [prompt, ...(parts?.context ?? []), siteContext].filter(Boolean).join('\n\n') : prompt,
       ...(parts?.images.length ? { images: parts.images } : {}),
       userId: parsed.attributes.actor_user_id,
       username: `wp-user-${parsed.attributes.actor_user_id}`,
@@ -709,6 +713,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       noReply: intake.outcome === 'context',
       contextOnly: intake.outcome === 'context',
     })
+    if (siteContext) state.lastSiteContext = parsed.context
   }
 
   const deliverAnswer = async (state, parsed, pending, answer) => {

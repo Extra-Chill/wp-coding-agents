@@ -31,7 +31,7 @@ class ManagedBridgePromptTest(unittest.TestCase):
         self.assertIn("mentions", config["disable"])
         managed = next(section for section in config["append"] if section["id"] == "managed-bridge")
         rule = (
-            "**Mentions:** Reserve mentions for people who need to act. Use `<@USER_ID>` to ping them in Discord. "
+            "**Discord mentions:** Reserve mentions for people who need to act. Use `<@USER_ID>` to ping them in Discord. "
             "Take IDs from the `user-id` attribute in `<discord-user ... />` metadata or from raw mentions."
         )
         self.assertIn(rule, managed["content"])

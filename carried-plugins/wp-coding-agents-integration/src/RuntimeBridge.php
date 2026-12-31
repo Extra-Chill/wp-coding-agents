@@ -8,7 +8,7 @@
  * adapter receives a WP_REST_Request and must authenticate it before returning
  * either a WP_Error, an immediate `response`, or a normalized event array:
  * source, external_id, type, conversation_id, runtime_id, message, attributes,
- * and optional attachments. Runtime chat turns may also carry conversation_history.
+ * and optional attachments. Runtime chat turns may also carry context and conversation_history.
  * Authentication material
  * remains in the request and is never passed to the queue or diagnostics.
  *
@@ -271,11 +271,20 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			}
 			$json = wp_json_encode( $normalized );
 			if ( false === $json || strlen( $json ) > ( $is_chat ? self::MAX_CHAT_ENVELOPE_BYTES : self::MAX_ENVELOPE_BYTES ) ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event is too large.', array( 'status' => 400 ) ); }
-			// Chat transcript context is separate from the prompt and uses only
-			// the remaining envelope budget. Keep the newest entries that fit.
+			// Site context takes priority over earlier messages in the optional context budget.
+			$context = $event['context'] ?? null;
+			$budget = self::MAX_ENVELOPE_BYTES - strlen( $json );
+			if ( $is_chat && is_string( $context ) && '' !== trim( $context ) && strlen( $context ) <= $budget ) {
+				$encoded = wp_json_encode( $context );
+				if ( false !== $encoded && strlen( $encoded ) + strlen( ',"context":' ) <= $budget ) {
+					$normalized['context'] = $context;
+					$budget -= strlen( $encoded ) + strlen( ',"context":' );
+				}
+			}
+			// Keep the newest transcript entries that fit in the remaining budget.
 			$history = $event['conversation_history'] ?? null;
 			if ( $is_chat && is_array( $history ) ) {
-				$budget = self::MAX_ENVELOPE_BYTES - strlen( $json ) - strlen( ',"conversation_history":[]' );
+				$budget -= strlen( ',"conversation_history":[]' );
 				$recent = array();
 				foreach ( array_reverse( $history ) as $entry ) {
 					$role = $entry['role'] ?? null;
@@ -906,6 +915,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				'conversation_id' => $session_id,
 				'runtime_id' => $runtime_id,
 				'message' => $message,
+				'context' => $input['context_sections'] ?? null,
 				'attachments' => $attachments,
 				'attributes' => $attributes,
 				// The agent decides whether this message is for it, by what its team wrote.
@@ -1647,7 +1657,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
  *
  * A runtime listed in the `runtime-http` entry of the inbound adapter config
  * (option, constant, or filter) is driven by the site: each wake claims that runtime's
- * queued events, POSTs `{"message": …}` (with optional `conversation_history`)
+ * queued events, POSTs `{"message": …}` (with optional `context`, `conversation_history` and `judge`)
  * to its `turn_url` with a bearer token,
  * and posts the reply (`reply.text`, or a string `reply`) back to the event's
  * source. For example:
@@ -1707,7 +1717,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Http', false ) ) {
 		private static function send( array $runtime, array $event ): ?array {
 			$message = trim( (string) preg_replace( '/^\s*(<@[A-Z0-9]+>\s*)+/', '', (string) ( $event['message'] ?? '' ) ) );
 			if ( '' === $message ) { return null; }
-			$body = array( 'message' => $message ) + array_intersect_key( $event, array_flip( array( 'conversation_history', 'judge' ) ) );
+			$body = array( 'message' => $message ) + array_intersect_key( $event, array_flip( array( 'context', 'conversation_history', 'judge' ) ) );
 			$response = wp_remote_post( $runtime['turn_url'], array(
 				'timeout' => $runtime['timeout'],
 				'headers' => array( 'Authorization' => 'Bearer ' . $runtime['bearer_token'], 'Content-Type' => 'application/json' ),
