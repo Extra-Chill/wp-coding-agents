@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.17.7] - 2026-12-31
+
+### Changed
+- Update homeboy to 0.575.34
+  - keep the version out of the crate everything depends on
+  - say what happened when a repro passes on base
+
 ## [5.17.6] - 2026-12-31
 
 ### Changed
