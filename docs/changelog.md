@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.17.9] - 2026-12-31
+
+### Changed
+- Update homeboy to 0.575.36
+  - reuse the PHPUnit file list instead of booting WordPress for it
+
 ## [5.17.8] - 2026-12-31
 
 ### Changed
