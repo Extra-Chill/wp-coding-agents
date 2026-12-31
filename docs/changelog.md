@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.1] - 2026-12-31
+
+### Changed
+- Update homeboy to 0.575.37
+  - give review test the host paths its extension declares
+
 ## [5.18.0] - 2026-12-31
 
 ### Added
