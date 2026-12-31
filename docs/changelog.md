@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.9] - 2026-12-31
+
+### Changed
+- Update homeboy to 0.579.1
+  - check gate tools on the Lab without copying the project
+
 ## [5.18.8] - 2026-12-31
 
 ### Changed
