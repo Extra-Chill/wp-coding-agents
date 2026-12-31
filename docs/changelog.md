@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.8] - 2026-12-31
+
+### Changed
+- Update homeboy to 0.579.0
+  - deliver run outcomes to the session that started them
+
 ## [5.18.7] - 2026-12-31
 
 ### Changed
