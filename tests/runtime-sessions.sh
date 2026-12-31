@@ -11,7 +11,7 @@
 set -eu
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+trap 'if [ -n "${rest_pid:-}" ]; then kill "$rest_pid" 2>/dev/null || :; wait "$rest_pid" 2>/dev/null || :; fi; rm -rf "$TMP"' EXIT
 FIXTURE="$SCRIPT_DIR/tests/fixtures/runtime-sessions/pi-session.jsonl"
 SITE="$TMP/site"
 mkdir -p "$SITE"
@@ -1006,7 +1006,7 @@ add_action( 'wp_abilities_api_init', static function () {
                 $action = WP_Agent_Pending_Action::from_array( array(
                     'action_id' => 'act_' . wp_generate_uuid4(), 'kind' => 'test/rename', 'summary' => 'Rename the site',
                     'preview' => array(), 'apply_input' => array( 'name' => 'confirmed' ), 'agent' => 'lead',
-                    'metadata' => array( 'always_ask' => true, 'test_capability' => $cap ),
+                    'metadata' => array( 'always_ask' => 'record-confirm' === $name, 'test_capability' => $cap ),
                     'session_id' => AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher::current_session_id(), 'created_at' => gmdate( 'c' ),
                 ) );
                 agents_get_pending_action_store()->store( $action );
@@ -1145,6 +1145,121 @@ run_tool record-editor > "$TMP/tool-result.json"
 grep -Fq '"success":true' "$TMP/tool-result.json"
 step 'a private chat its host runs, with no turn on the site, has the tools of the runtime account'
 
+# Use the actual Abilities REST route and WordPress application password authentication.
+wp config set WP_ENVIRONMENT_TYPE local --quiet
+port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+php -S "127.0.0.1:$port" -t "$SITE" > "$TMP/rest.log" 2>&1 &
+rest_pid=$!
+rest="http://127.0.0.1:$port/index.php?rest_route="
+for attempt in {1..50}; do
+  if curl -fsS --max-time 1 "$rest/" > /dev/null 2>&1; then break; fi
+  sleep 0.1
+done
+admin_auth="admin:$(wp user application-password create admin private-turn --porcelain)"
+agent_auth="agent:$(wp user application-password create agent private-turn --porcelain)"
+editor_auth="editor:$(wp user application-password create editor private-turn --porcelain)"
+private_turn() {
+  local status
+  status="$(curl -sS --max-time 10 -u "$1" -H 'Content-Type: application/json' -o "$TMP/private-turn.json" -w '%{http_code}' \
+    --data "{\"input\":{\"agent\":\"lead\",\"session_id\":\"$session\",\"state\":\"$2\"}}" "$rest/wp-abilities/v1/abilities/wp-coding-agents/private-turn/run")"
+  [ "$status" = "${3:-200}" ] || { printf 'FAIL: private turn %s (%s): ' "$2" "$status"; head -c 1000 "$TMP/private-turn.json"; exit 1; }
+}
+# shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+private_asker() { TEST_SESSION="$session" wp eval 'echo WpCodingAgents_Inbound_Events::turn_asker( "lead", getenv( "TEST_SESSION" ) );'; }
+
+# The runtime account is not the administrator who chose the approval mode.
+wp --user=agent eval 'AgentsAPI\AI\Approvals\agents_set_approval_mode( get_current_user_id(), "ask", "lead" );'
+for mode in approve ask; do
+  session="private-admin-$mode"
+  wp --user=admin coding-agents session push "$session" --agent=lead --porcelain < "$FIXTURE" > /dev/null
+  wp --user=admin eval "AgentsAPI\\AI\\Approvals\\agents_set_approval_mode( get_current_user_id(), '$mode', 'lead' );"
+  private_turn "$admin_auth" started
+  wp option update blogname before --quiet
+  run_tool record-admin > "$TMP/tool-result.json"
+  if [ "$mode" = approve ]; then
+    [ "$(wp option get blogname)" = confirmed ]
+    python3 - "$TMP/tool-result.json" "$(wp user get admin --field=ID)" <<'PY'
+import json, sys
+result = json.load(open(sys.argv[1]))
+assert result['success'] and result['result']['applied_by'] == int(sys.argv[2]), result
+PY
+  else
+    [ "$(wp option get blogname)" = before ]
+    grep -Fq approval_required "$TMP/tool-result.json"
+    private_turn "$agent_auth" started 403
+    private_turn "$agent_auth" ended 403
+    [ "$(private_asker)" = "$(wp user get admin --field=ID)" ]
+    step 'another administrator cannot start or end a private turn they do not own'
+  fi
+  step "a private turn respects the administrator's effective $mode mode"
+  private_turn "$admin_auth" ended
+  [ "$(private_asker)" = 0 ]
+done
+step 'ending a private turn clears the asker'
+
+session=private-editor
+private_turn "$editor_auth" started
+private_turn "$agent_auth" started 403
+TEST_SESSION="$session" check_access_tools editor true '["record-editor","record-admin","record-confirm"]'
+turn_tools list > "$TMP/site-tools.json"
+python3 - "$TMP/site-tools.json" <<'PY'
+import json, sys
+assert sorted(tool['name'] for tool in json.load(open(sys.argv[1]))) == ['record-admin', 'record-confirm', 'record-editor']
+PY
+run_tool record-editor > "$TMP/tool-result.json"
+python3 - "$TMP/tool-result.json" "$(wp user get editor --field=ID)" <<'PY'
+import json, sys
+result = json.load(open(sys.argv[1]))
+assert result['success'] and result['result']['ran_as'] == int(sys.argv[2]), result
+PY
+step 'a private turn lists the mediated tools and runs them as the editor'
+
+# Expire the record without sleeping: check its original deadline first.
+# shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+TEST_SESSION="$session" wp eval '
+$key = hash( "sha256", getenv( "TEST_SESSION" ) );
+$name = "wp_coding_agents_private_turns";
+$turns = json_decode( get_option( $name ), true );
+if ( $turns[$key]["expires"] <= time() || $turns[$key]["expires"] > time() + 15 * MINUTE_IN_SECONDS || isset( wp_load_alloptions()[$name] ) ) {
+    WP_CLI::error( "Expected a private, non-autoloaded record with a deadline of at most 15 minutes." );
+}
+$turns[$key]["expires"] = time();
+update_option( $name, wp_json_encode( $turns ), false );
+'
+[ "$(private_asker)" = 0 ]
+step 'an expired private turn has no asker'
+
+for number in {1..20}; do
+  session="private-quota-$number"
+  private_turn "$admin_auth" started
+done
+# Refreshing a turn replaces it and moves it to the newest end of the quota.
+session=private-quota-1
+private_turn "$admin_auth" started
+session=private-quota-21
+private_turn "$admin_auth" started
+session=private-quota-2
+[ "$(private_asker)" = 0 ]
+session=private-quota-1
+[ "$(private_asker)" = "$(wp user get admin --field=ID)" ]
+step 'a private turn replaces its earlier record and the oldest of more than 20 is dropped'
+
+session=channel-session
+private_turn "$agent_auth" started 403
+session="$(wp --user=agent eval-file "$TMP/ask.php" admin run-private-site-owned)"
+private_turn "$admin_auth" started 403
+step 'neither channels nor site-managed conversations can start a private turn'
+
+# Even a CLI invocation with a user and REST-like globals cannot record a turn.
+# shellcheck disable=SC2016 # PHP code, expanded by WordPress.
+wp --user=admin eval '
+define( "REST_REQUEST", true );
+$GLOBALS["wp_rest_auth_cookie"] = true;
+$result = wp_get_ability( "wp-coding-agents/private-turn" )->execute( array( "agent" => "lead", "session_id" => "private-cli", "state" => "started" ) );
+if ( ! is_wp_error( $result ) || WpCodingAgents_Inbound_Events::turn_asker( "lead", "private-cli" ) ) { WP_CLI::error( "WP-CLI started a private turn." ); }
+'
+step 'WP-CLI cannot record a private turn'
+
 session="$(wp --user=agent eval-file "$TMP/ask.php" editor run-editor-old-data-machine)"
 TEST_SESSION="$session" TEST_OLD_DATA_MACHINE=1 check_access_tools editor true '[]'
 [ "$(TEST_OLD_DATA_MACHINE=1 turn_tools list)" = '[]' ]
@@ -1152,11 +1267,22 @@ TEST_OLD_DATA_MACHINE=1 run_tool record-editor > "$TMP/tool-result.json"
 grep -Fq 'cannot run tools as the person who asked' "$TMP/tool-result.json"
 step 'an older Data Machine without person_id leaves an editor with no tools'
 
+claimed_session="$session"
+session=private-editor-revoked
+private_turn "$editor_auth" started
 # shellcheck disable=SC2016 # PHP code, expanded by WordPress.
 wp --user=agent eval '
 $result = wp_get_ability( "agents/revoke-agent-access" )->execute( array( "agent" => "lead", "user_id" => get_user_by( "login", "editor" )->ID ) );
 if ( is_wp_error( $result ) ) { WP_CLI::error( $result->get_error_message() ); }
 '
+[ "$(private_asker)" = 0 ]
+[ "$(turn_tools list)" = '[]' ]
+run_tool record-editor > "$TMP/tool-result.json"
+grep -Fq 'not answering a message from one identifiable person' "$TMP/tool-result.json"
+private_turn "$editor_auth" ended
+step 'revoking chat access clears private turn attribution without lending the runtime account access'
+
+session="$claimed_session"
 [ "$(turn_tools list)" = '[]' ]
 if run_tool record-confirm > "$TMP/tool-result.json" 2>&1; then
   echo 'FAIL: an editor who lost chat access ran a site tool'; exit 1
