@@ -543,6 +543,7 @@ $current_user_id = 7;
 
 $store->sessions['ctx-studio'] = array( 'workspace' => WP_Agent_Workspace_Scope::from_parts( 'site', '42' ), 'owner' => array( 'type' => 'user', 'key' => '7' ), 'agent_slug' => 'site-agent', 'messages' => $stored_history );
 $studio_turn = array_merge( $turn, array( 'agent' => 'studio-test', 'session_id' => 'ctx-studio', 'run_id' => 'run_studio_1', '_agents_run_claim_token' => 'claim-token-studio', '_agents_routed_turn' => true ) );
+$studio_turn['context_sections'] = 'You are replying in Studio.';
 $studio_handler = apply_filters( 'wp_agent_chat_handler', null, $studio_turn );
 $pending = is_callable( $studio_handler ) ? $studio_handler( $studio_turn ) : null;
 $assert( 'a turn for the registered agent joins the existing session and queues for its runtime', 'pending' === ( $pending['status'] ?? null ) && 'user-7-studio-test' === $pending['metadata']['wp_coding_agents']['runtime_id'] && null !== WpCodingAgents_Runtime_Chat::conversation_mapping( 'ctx-studio', 'user-7-studio-test' ) );
@@ -554,6 +555,7 @@ $current_user_id = 7;
 $claimed = $ability( 'claim-runtime-turn', array( 'runtime_id' => 'user-7-studio-test', 'wait_seconds' => 25 ) );
 $studio_event = $claimed['claim']['event'] ?? array();
 $assert( 'the owner claims the turn with its message, run claim token and conversation history', 'claimed' === ( $claimed['status'] ?? null ) && $turn['message'] === $studio_event['message'] && 'run_studio_1' === $studio_event['attributes']['run_id'] && 'claim-token-studio' === $studio_event['attributes']['claim_token'] && $expected_history === $studio_event['conversation_history'] );
+$assert( 'the owner claims the turn with site context', $studio_turn['context_sections'] === ( $studio_event['context'] ?? null ) );
 $ack = array( 'claim_id' => $claimed['claim']['id'], 'lease_token' => $claimed['claim']['lease_token'] );
 $current_user_id = 8;
 $foreign_ack = $ability( 'ack-runtime-turn', $ack );
@@ -825,12 +827,12 @@ add_filter( 'wp_coding_agents_inbound_event_adapter_config', static function( ar
 $http_code = static fn( int $code ): array => array( 'response' => array( 'code' => $code ), 'body' => '{"reply":"Here I am"}' );
 $say = static function( string $session, string $id, string $text, string $slug = '' ) use ( $store ): void { $store->sessions[ $session ]['messages'][] = array( 'id' => $id, 'role' => '' === $slug ? 'user' : 'assistant', 'content' => $text, 'metadata' => '' === $slug ? array( '_agents_chat_ingress_id' => $id ) : array( 'agent_slug' => $slug ) ); };
 // Start a turn in its own session and return the key of its queued event.
-$ask = static function( string $agent, string $run_id, string $session = '' ) use ( $store, $say, $wpdb ): int {
+$ask = static function( string $agent, string $run_id, string $session = '', string $context = '' ) use ( $store, $say, $wpdb ): int {
 	$session = '' === $session ? 'ctx-' . $run_id : $session;
 	$store->sessions[ $session ] ??= array( 'messages' => array() ) + $store->sessions['ctx-with-history'];
 	$say( $session, 'ask-' . $run_id, 'Question ' . $run_id );
 	WP_Agent_Chat_Run_Control::$runs[ $run_id ] = array( 'run_id' => $run_id, 'session_id' => $session, 'status' => 'running', 'metadata' => array( 'agent' => $agent, '_claim_token' => 'claim-' . $run_id ) );
-	$input = array( 'agent' => $agent, 'session_id' => $session, 'run_id' => $run_id, '_agents_run_claim_token' => 'claim-' . $run_id, '_agents_routed_turn' => true );
+	$input = array( 'agent' => $agent, 'session_id' => $session, 'run_id' => $run_id, '_agents_run_claim_token' => 'claim-' . $run_id, '_agents_routed_turn' => true, 'context_sections' => $context );
 	apply_filters( 'wp_agent_chat_handler', null, $input )( $input );
 	return array_key_last( $wpdb->rows );
 };
@@ -854,7 +856,8 @@ foreach ( array(
 $assert( 'a turn waits after the first failed connection, and only then', array_fill_keys( array( 'refused', 'connect timeout', 'HTTP 502', 'HTTP 503', 'HTTP 504', 'HTTP 530' ), 'waiting_for_agent' ) + array_fill_keys( array( 'answer timeout', 'HTTP 500', 'HTTP 429' ), 'running' ) === $waits );
 
 $http_answer = $http_code( 530 );
-$key = $ask( 'laptop', 'run_away' );
+$site_context = 'You are replying in WordPress: Deploy help.';
+$key = $ask( 'laptop', 'run_away', '', $site_context );
 $delays = array();
 for ( $i = 0; $i < 8; ++$i ) {
 	$scheduled = array();
@@ -878,15 +881,16 @@ $http_answer = $http_code( 200 );
 $make_due( $key );
 WpCodingAgents_Runtime_Http::deliver( 'http-laptop' );
 $assert( 'when the runtime is back the agent answers its own message, knowing what others wrote since', 'acked' === $wpdb->rows[ $key ]['status'] && 'completed' === $run_status( 'run_away' ) && 'Here I am' === end( $store->sessions['ctx-run_away']['messages'] )['content']
-	&& array( 'message' => 'Question run_away', 'conversation_history' => array( $heard( 'Others went on', 'second-agent' ), $heard( 'Still there?' ) ) ) === end( $http_bodies ) );
+	&& array( 'message' => 'Question run_away', 'context' => $site_context, 'conversation_history' => array( $heard( 'Others went on', 'second-agent' ), $heard( 'Still there?' ) ) ) === end( $http_bodies ) );
 
 $http_answer = $http_code( 530 );
-$key = $ask( 'laptop', 'run_unreported' );
+$key = $ask( 'laptop', 'run_unreported', '', str_repeat( '"', 4500 ) );
 WP_Agent_Chat_Run_Control::$runs['run_unreported']['refuses_waiting'] = true;
 for ( $i = 0; $i < 5; ++$i ) {
 	$make_due( $key );
 	WpCodingAgents_Runtime_Http::deliver( 'http-laptop' );
 }
+$assert( 'oversized site context does not prevent delivery of the turn', array( 'message' => 'Question run_unreported' ) === end( $http_bodies ) );
 $assert( 'a turn whose waiting cannot be reported still ends after five attempts', 'acked' === $wpdb->rows[ $key ]['status'] && 'failed' === $run_status( 'run_unreported' ) );
 
 // A runtime that collects its own turns.

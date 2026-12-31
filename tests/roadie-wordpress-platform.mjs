@@ -269,7 +269,9 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   const history = [{ role: 'user', content: 'What changed?' }, { role: 'assistant', agent_slug: 'reviewer', content: 'The deploy script.' }]
   // The connector redelivers a turn it got no timely answer for: during the
   // first delivery, and after it. The turn still runs once.
-  const firstTurn = { ...turnEvent('run_1', 'tok_1'), conversation_history: history }
+  const siteContext = 'You are replying in WordPress: Deploy <help>.'
+  const siteContextBlock = (content) => `<wordpress-site-context title="Context from the site, not the user's message">\n${content}\n</wordpress-site-context>`
+  const firstTurn = { ...turnEvent('run_1', 'tok_1'), conversation_history: history, context: siteContext }
   const deliveries = await Promise.all([post(firstTurn), post(firstTurn)])
   deliveries.push(await post(firstTurn))
   assert.deepEqual(deliveries.map(({ status, body }) => [status, body.accepted]), Array(3).fill([200, true]))
@@ -284,7 +286,7 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assert.deepEqual(platformFilters.context_sections([], request), [], 'history seeds the runtime only once')
   assert.deepEqual(
     { prompt: rt.incoming[0].prompt, userId: rt.incoming[0].userId, actorPlatform: rt.incoming[0].actorPlatform, sourceThreadId: rt.incoming[0].sourceThreadId, mode: rt.incoming[0].mode },
-    { prompt: 'deploy the fix', userId: '7', actorPlatform: 'wordpress', sourceThreadId: threadId, mode: 'direct' },
+    { prompt: `deploy the fix\n\n${siteContextBlock('You are replying in WordPress: Deploy \\u003chelp>.')}`, userId: '7', actorPlatform: 'wordpress', sourceThreadId: threadId, mode: 'direct' },
   )
   const intake = stub.calls.find(([name]) => name === 'intake')[1]
   assert.deepEqual(intake.actor, { platform: 'wordpress', id: '7', name: 'wp-user-7' })
@@ -466,7 +468,7 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   fs.writeFileSync(control, '#!/usr/bin/env python3\nimport os,sys\nopen(os.environ["CONTROL_LOG"],"a").write(" ".join(sys.argv[1:])+"\\n")\nif "poll" in sys.argv: print(open(os.environ["CONTROL_STATE"]).read())\n')
   fs.chmodSync(control, 0o755)
   const inlineFile = { name: 'note.txt', url: 'data:text/plain;base64,bm90ZXM=' }
-  const queuedTurn = turnEvent('run_2', 'tok_2', { message: '', attachments: [inlineFile] })
+  const queuedTurn = { ...turnEvent('run_2', 'tok_2', { message: '', attachments: [inlineFile] }), context: siteContext }
   fs.writeFileSync(controlState, JSON.stringify({ status: 'claimed', claim: { id: 21, lease_token: 'lease-21', event: queuedTurn } }))
   // Async: the connector posts back into this process's ingress server, so
   // the event loop must stay free to answer while the connector waits.
@@ -486,7 +488,7 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
     }, (error) => (error ? reject(new Error(`python connector --once failed: ${error.message}`, { cause: error })) : resolve()))
   })
   assert(fs.readFileSync(controlLog, 'utf8').includes('ack 21 --lease-token=lease-21'), 'connector acked after the platform accepted the turn')
-  assert.equal(rt.incoming.at(-1).prompt, '<attachment>notes</attachment>', 'the connector delivers a file-only turn')
+  assert.equal(rt.incoming.at(-1).prompt, '<attachment>notes</attachment>', 'the connector delivers the file-only turn without repeating unchanged site context')
   assert(!readState().events.some((event) => event.type === 'run_superseded' && event.metadata.next_run_id === 'run_2'), 'an already-finalized run is not superseded again')
 
   // --- agents/cancel-chat-run aborts: the queued chat_cancel stops the
@@ -503,7 +505,9 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
 
   // --- Every status heartbeat doubles as cancellation observation: a
   // committed WP-side cancel aborts the session on the next status write.
-  await post(turnEvent('run_3', 'tok_3', { message: 'one more thing' }))
+  const changedContext = 'You are replying in WordPress: Release help.'
+  await post({ ...turnEvent('run_3', 'tok_3', { message: 'one more thing' }), context: changedContext })
+  assert.equal(rt.incoming.at(-1).prompt, `one more thing\n\n${siteContextBlock(changedContext)}`, 'the agent receives changed site context')
   setState({ cancelled: true })
   stage = 'cancellation heartbeat'
   await actions.session_idle({ threadId, sessionId: 'main-1' })
