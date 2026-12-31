@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.18.4] - 2026-12-31
+
+### Changed
+- Update data-machine to 0.319.2
+- Update homeboy to 0.576.0
+  - apply formatting fixes instead of failing the attempt
+  - settle a Cook's record when its recoverable candidate is published
+
 ## [5.18.3] - 2026-12-31
 
 ### Changed
