@@ -171,6 +171,12 @@ A `wp` command inside a turn can't approve or decline a request; a person does t
 
 With Agents API 0.99.0 or newer, `wp coding-agents tools run` raises a held change for the person whose message started the turn and, if they still have access to the agent and their effective mode is `approve`, applies it as them only if they have permission to make the change. Requests marked `always_ask` still wait for the asker to confirm. Commands outside a turn and unscoped administrator turns without a single asker do not auto-approve.
 
+### Private turns run by a chat host
+
+When the site does not hand out turns for a private chat, the host can call `wp-coding-agents/private-turn` over the Abilities REST API, authenticated as the person who wrote the message. Send `agent` (its slug), `session_id` and `state: started` before asking for tools or running the turn. The conversation must belong to the person or not be saved yet, and cannot be a channel or have other members. A claimed site turn always takes precedence.
+
+The host must send `state: ended` with the same agent and session, authenticated as the same person, when the turn finishes, including on failure or cancellation. A record expires after at most 15 minutes; a person can have up to 20 open records, with the oldest dropped first. Scheduled runs and other agents never send `started`. A valid record lets an administrator's effective `approve` mode apply a held change as them; `ask` and `always_ask` still wait.
+
 ## An agent's own tools
 
 An agent can be limited to some tools: its `tool_policy` in Data Machine. Data Machine applies it to the turns it runs itself. Pi runs tools with its own access to the site, so the integration plugin applies the policy to those turns through Agents API: `tools` in the answer of `wp agents chat-context --agent=<slug>` and `chat_tools` in `agents/can-access-agent`. It counts for everyone, administrators included. A caller passes the list on as the turn's [`tools`](turn-contract.md), and doesn't run the turn when it can't get one.
@@ -180,7 +186,9 @@ The list names two kinds of tools:
 - **Pi's own:** `read`, `grep`, `find`, `ls`, `bash`, `edit` and `write`. `bash` can do whatever the others do, so an agent that has it isn't really limited.
 - **The site's:** the tools `datamachine/list-agent-tools` gives the agent, such as `agent_memory`. A caller registers these with Pi. An agent without `bash` has no other way to use its memory.
 
-Non-administrators get an agent's policy-allowed site tools only in a turn the site keeps for their own message: whoever asks for the turn's tools names it with `session_id`, and runs each tool with it in `WP_AGENT_SESSION_ID`. Without that a tool couldn't tell who is asking, so there are none. They never get Pi's tools, even when a site tool shares a name with one. This requires Data Machine's tool abilities to accept `person_id`. Inside a claimed turn, the CLI takes that person from the site's record, not from the tool arguments. Tools run with only the permissions shared by the asker and the agent owner; permission refusals leave nothing pending. A turn for a non-administrator with no single identifiable asker cannot list or run site tools. A private chat a host runs by itself has no turns on the site: its tools run with the runtime account's access, so the host must ask for `chat_tools` first and leave the tools out for anyone it answers with an empty list.
+Non-administrators get an agent's policy-allowed site tools only in a turn identified as answering their own message, either from a site claim or a [private turn record](#private-turns-run-by-a-chat-host). The host asks for `chat_tools` with `session_id` and runs each tool with the same ID in `WP_AGENT_SESSION_ID`. Non-administrators never get Pi's tools, even when a site tool shares a name with one. This requires Data Machine's tool abilities to accept `person_id`. The CLI takes that person from the turn record, not the tool arguments. Tools run with only the permissions shared by the asker and the agent owner; permission refusals leave nothing pending.
+
+A site-managed turn for a non-administrator with no single identifiable asker cannot list or run site tools. Without a private turn record, a host-run private chat keeps the previous behavior: site tools run with the runtime account's access, so the host must ask for `chat_tools` first and leave the tools out for anyone it answers with an empty list.
 
 | Command | What it does |
 |---|---|

@@ -57,8 +57,7 @@ final class AgentTurnTools {
 		$slug   = is_array($input) && is_string($input['agent'] ?? null) ? $input['agent'] : '';
 		// Agents API checks the current WordPress user, not a person named in the input.
 		if (!current_user_can('manage_options')) {
-			// A tool finds who is asking from the turn the site keeps for the conversation. Without one it
-			// would run as the agent's owner, so nothing is offered unless this person's own turn is there.
+			// Nothing is offered unless the claimed turn or private turn names this person.
 			$session = is_array($input) && is_string($input['session_id'] ?? null) ? $input['session_id'] : '';
 			if ('' === $slug || '' === $session || !get_current_user_id() || get_current_user_id() !== \WpCodingAgents_Inbound_Events::turn_asker($slug, $session)
 				|| !self::supports_person()
@@ -110,24 +109,26 @@ final class AgentTurnTools {
 		}
 		$session_id = (string) getenv('WP_AGENT_SESSION_ID');
 		$agent      = $assoc['agent'];
-		$asker      = self::turn_person($agent, $session_id);
-		if (is_wp_error($asker) || ($asker > 0 && in_array($args[0], self::RUNTIME_TOOLS, true))) {
-			$error = is_wp_error($asker) ? $asker->get_error_message() : 'This turn cannot use runtime tools.';
+		$asker      = '' === $session_id ? 0 : \WpCodingAgents_Inbound_Events::turn_asker($agent, $session_id);
+		$person_id  = self::turn_person($agent, $session_id, $asker);
+		if (is_wp_error($person_id) || ($person_id > 0 && in_array($args[0], self::RUNTIME_TOOLS, true))) {
+			$error = is_wp_error($person_id) ? $person_id->get_error_message() : 'This turn cannot use runtime tools.';
 			\WP_CLI::line((string) wp_json_encode(array('success' => false, 'error' => $error)));
 			return;
 		}
 		$input = array('agent_slug' => $agent, 'tool' => $args[0], 'parameters' => $parameters);
-		if ($asker > 0) {
-			$input['person_id'] = $asker;
+		if ($person_id > 0) {
+			$input['person_id'] = $person_id;
 		}
-		$person = static function (int $user_id, WP_Agent_Pending_Action $action) use ($agent, $session_id): int {
+		$person = static function (int $user_id, WP_Agent_Pending_Action $action) use ($asker, $session_id): int {
 			if (null !== $action->get_session_id() && $session_id !== $action->get_session_id()) {
 				return $user_id;
 			}
-			return \WpCodingAgents_Inbound_Events::turn_asker($agent, $session_id) ?: $user_id;
+			return $asker ?: $user_id;
 		};
-		if (is_callable(array(WP_Agent_Ability_Dispatcher::class, 'host_chat_claim')) && null !== WP_Agent_Ability_Dispatcher::host_chat_claim($agent, $session_id)) {
-			add_filter('agents_api_current_session_id', static fn(): string => $session_id, 11);
+		$session = static fn(): string => $session_id;
+		if ($asker > 0 || (is_callable(array(WP_Agent_Ability_Dispatcher::class, 'host_chat_claim')) && null !== WP_Agent_Ability_Dispatcher::host_chat_claim($agent, $session_id))) {
+			add_filter('agents_api_current_session_id', $session, 11);
 			// The CLI knows which agent is running, even if the tool hasn't named it on the proposal.
 			add_filter('agents_pending_action_person', $person, 10, 2);
 		}
@@ -135,11 +136,12 @@ final class AgentTurnTools {
 			$result = self::ability(self::RUN_ABILITY, $input);
 		} finally {
 			remove_filter('agents_pending_action_person', $person);
+			remove_filter('agents_api_current_session_id', $session, 11);
 		}
 		if (is_wp_error($result)) {
 			\WP_CLI::error($result->get_error_message());
 		}
-		$result = self::settle($result, $agent, $session_id);
+		$result = self::settle($result, $agent, $session_id, $asker);
 		if (is_wp_error($result)) {
 			\WP_CLI::error($result->get_error_message());
 		}
@@ -147,18 +149,22 @@ final class AgentTurnTools {
 	}
 
 	/** Zero keeps the command's original behavior; a positive ID scopes it to the recorded person. */
-	private static function turn_person(string $agent, string $session_id): int|\WP_Error {
+	private static function turn_person(string $agent, string $session_id, ?int $asker = null): int|\WP_Error {
 		if ('' === $session_id) {
 			return 0;
 		}
-		$asker = \WpCodingAgents_Inbound_Events::turn_asker($agent, $session_id);
+		$asker ??= \WpCodingAgents_Inbound_Events::turn_asker($agent, $session_id);
 		if (0 === $asker) {
-			// A chat its host runs by itself, such as a private one on WordPress.com. The host decided who
-			// may use tools there before the turn, with `chat_tools`: nobody but an administrator.
+			// A host without a recorded turn must decide who can use tools with `chat_tools`.
 			if (!\WpCodingAgents_Inbound_Events::keeps_turns($session_id)) {
-				return 0;
+				if (!class_exists(PrivateTurn::class, false) || 0 === PrivateTurn::recorded_person($agent, $session_id)) {
+					return 0;
+				}
+				// A live but no longer authorized record must not lend the runtime's access.
+				$actor = 0;
+			} else {
+				$actor = \WpCodingAgents_Inbound_Events::turn_actor($agent, $session_id);
 			}
-			$actor = \WpCodingAgents_Inbound_Events::turn_actor($agent, $session_id);
 			return $actor > 0 && user_can($actor, 'manage_options') ? 0 : new \WP_Error(
 				'no_turn_asker',
 				'This turn cannot use site tools because it is not answering a message from one identifiable person.'
@@ -193,7 +199,7 @@ final class AgentTurnTools {
 	 * @param mixed $result
 	 * @return mixed
 	 */
-	private static function settle($result, string $agent, string $session_id) {
+	private static function settle($result, string $agent, string $session_id, int $asker) {
 		$approve = 'AgentsAPI\\AI\\Approvals\\agents_maybe_approve_result';
 		if ('' === $session_id || !is_array($result) || !function_exists($approve)) {
 			return $result;
@@ -202,8 +208,7 @@ final class AgentTurnTools {
 		if (!$nested && 'approval_required' !== ($result['type'] ?? null)) {
 			return $result;
 		}
-		$asker = \WpCodingAgents_Inbound_Events::turn_asker($agent, $session_id);
-		if ($asker <= 0) {
+		if ($asker <= 0 || $asker !== \WpCodingAgents_Inbound_Events::turn_asker($agent, $session_id)) {
 			return $result;
 		}
 		$account = get_current_user_id();

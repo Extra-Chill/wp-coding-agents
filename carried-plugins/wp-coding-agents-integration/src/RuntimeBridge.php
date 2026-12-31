@@ -597,7 +597,10 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		public static function turn_asker( string $agent, string $conversation_id ): int {
 			global $wpdb;
 			$turn = self::claimed_attributes( $agent, $conversation_id );
-			if ( null === $turn || '1' !== ( $turn['asked_by_person'] ?? null ) || empty( $turn['actor_user_id'] ) ) { return 0; }
+			if ( null === $turn ) {
+				return class_exists( \WpCodingAgents\Integration\PrivateTurn::class, false ) ? \WpCodingAgents\Integration\PrivateTurn::asker( $agent, $conversation_id ) : 0;
+			}
+			if ( '1' !== ( $turn['asked_by_person'] ?? null ) || empty( $turn['actor_user_id'] ) ) { return 0; }
 			$added = $wpdb->get_col( $wpdb->prepare(
 				"SELECT envelope FROM " . self::table() . " WHERE envelope LIKE %s AND envelope LIKE %s",
 				'%' . $wpdb->esc_like( '"type":"chat_input"' ) . '%',
@@ -617,20 +620,23 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		/** Whether the site hands out this conversation's turns. A host that runs a private chat itself has none here. */
 		public static function keeps_turns( string $conversation_id ): bool {
 			global $wpdb;
-			return null !== $wpdb->get_var( $wpdb->prepare(
+			$row = $wpdb->get_var( $wpdb->prepare(
 				'SELECT id FROM ' . self::table() . ' WHERE envelope LIKE %s AND envelope LIKE %s LIMIT 1',
 				'%' . $wpdb->esc_like( '"type":"chat_message"' ) . '%',
 				'%' . $wpdb->esc_like( '"conversation_id":' . wp_json_encode( $conversation_id ) ) . '%'
 			) );
+			return null !== $row || ! empty( $wpdb->last_error );
 		}
 
-		/** Apply the agents/chat administrator or operator access check without changing the current user. */
+		/** Apply the agents/chat access check to the stored asker. */
 		public static function asker_can_chat( int $asker, string $agent, string $conversation_id ): bool {
 			if ( \AgentsAPI\AI\Connectors\agents_chat_is_reserved_agent_id( strtolower( $agent ) ) ) { return false; }
-			if ( user_can( $asker, 'manage_options' ) ) { return true; }
-			if ( ! get_userdata( $asker ) || ! class_exists( WP_Agent_Access::class ) || ! class_exists( WP_Agent_Access_Grant::class ) ) { return false; }
 			$turn = self::claimed_attributes( $agent, $conversation_id );
-			if ( null === $turn ) { return false; }
+			if ( null === $turn && class_exists( \WpCodingAgents\Integration\PrivateTurn::class, false ) ) {
+				return \WpCodingAgents\Integration\PrivateTurn::can_chat( $asker, $agent, $conversation_id );
+			}
+			if ( user_can( $asker, 'manage_options' ) ) { return true; }
+			if ( null === $turn || ! get_userdata( $asker ) || ! class_exists( WP_Agent_Access::class ) || ! class_exists( WP_Agent_Access_Grant::class ) ) { return false; }
 			$scope = \AgentsAPI\AI\Connectors\agents_chat_access_scope( array_intersect_key( $turn, array( 'workspace_id' => true ) ) );
 			$principal = WP_Agent_Execution_Principal::user_session( $asker, WP_Agent_Resolution_Actor::WORDPRESS_USER_AGENT_ID, $scope['request_context'], array(), $scope['workspace_id'] ?? null );
 			return WP_Agent_Access::can_principal_access_agent( $principal, $agent, WP_Agent_Access_Grant::ROLE_OPERATOR, $scope );

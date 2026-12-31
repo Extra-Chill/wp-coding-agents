@@ -33,7 +33,9 @@ require_once __DIR__ . '/src/WordPressComApprovals.php';
 
 // A leftover mu-plugin copy of the runtime bridge loads first; skip ours entirely so old and new code never mix.
 if (!\class_exists('WpCodingAgents_Inbound_Events', false)) {
+	require_once __DIR__ . '/src/PrivateTurn.php';
 	require_once __DIR__ . '/src/RuntimeBridge.php';
+	PrivateTurn::register();
 }
 
 // Likewise for a leftover mu-plugin copy of runtime sessions, which registered itself.
