@@ -751,6 +751,60 @@ wp --user=agent eval-file "$TMP/register-senders.php"
 wp --user=agent eval-file "$TMP/send-work.php"
 step 'an agent sends work to another channel only from its own claimed turn, and is called back with the reply'
 
+cat > "$TMP/wake-channel-thread.php" <<'PHP'
+<?php
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
+
+$run = static function ( string $name, array $input ) {
+    $result = wp_get_ability( $name )->execute( $input );
+    if ( is_wp_error( $result ) ) { WP_CLI::error( $name . ': ' . $result->get_error_code() . ': ' . $result->get_error_message() ); }
+    return $result;
+};
+$operator = get_current_user_id();
+$person = get_user_by( 'login', 'other' )->ID;
+$channel = $run( 'agents/create-channel', array( 'name' => 'Wake test', 'agent' => 'lead', 'members' => array( 'user:' . $operator, 'user:' . $person ) ) )['channel']['id'];
+$scope = array( 'type' => 'channel', 'id' => (string) $channel );
+$owner = array( 'type' => 'channel', 'key' => (string) $channel );
+$run( 'agents/update-member', array( 'scope' => $scope, 'member' => 'agent:lead', 'operation' => 'set', 'policy' => array( 'respond' => 'mention' ) ) );
+$run( 'agents/update-member', array( 'scope' => $scope, 'member' => 'agent:helper', 'operation' => 'set' ) );
+$run( 'agents/grant-agent-access', array( 'agent' => 'helper', 'user_id' => $person, 'role' => 'operator' ) );
+$main = $run( 'agents/create-conversation-session', array( 'main' => true, 'session_owner' => $owner ) )['session']['session_id'];
+$thread = $run( 'agents/create-conversation-session', array( 'parent_session_id' => $main, 'session_owner' => $owner, 'agent' => 'lead' ) )['session']['session_id'];
+$runtime = 'user-' . $operator . '-helper';
+wp_set_current_user( $person );
+$run( 'agents/chat', array( 'agent' => 'helper', 'session_id' => $thread, 'message' => 'Can you help?', 'mentions' => array( array( 'type' => 'agent', 'id' => 'helper' ) ), 'client_context' => array( 'runtime_id' => $runtime ) ) );
+wp_set_current_user( $operator );
+$claim = $run( 'wp-coding-agents/claim-runtime-turn', array( 'runtime_id' => $runtime ) )['claim'] ?? null;
+if ( $thread !== ( $claim['event']['conversation_id'] ?? null ) || ! WpCodingAgents_Runtime_Chat::write_reply( $claim['event'], 'Yes.', 'completed' ) ) {
+    WP_CLI::error( 'The runtime did not answer the person in the thread.' );
+}
+$run( 'wp-coding-agents/ack-runtime-turn', array( 'claim_id' => $claim['id'], 'lease_token' => $claim['lease_token'] ) );
+
+$input = array( 'agent' => 'helper', 'session_id' => $thread, 'runtime_id' => $runtime );
+$opened = $run( 'wp-coding-agents/start-runtime-chat-run', $input );
+$turn = array_intersect_key( $opened, array( 'run_id' => true, 'claim_token' => true ) );
+$run( 'agents/append-chat-run-messages', $turn + array( 'messages' => array( array( 'role' => 'assistant', 'content' => 'Follow-up from the idle runtime.' ) ) ) );
+$finished = $run( 'agents/set-chat-run-status', $turn + array( 'status' => 'completed' ) );
+$saved = WP_Agent_Conversation_Sessions::get_store()->get_session( $thread );
+$reply = end( $saved['messages'] );
+if ( 'completed' !== $finished['status'] || 'lead' !== $saved['agent_slug'] || 'helper' !== ( $reply['metadata']['agent_slug'] ?? null ) || 'Follow-up from the idle runtime.' !== $reply['content'] ) {
+    WP_CLI::error( 'The idle run did not finish with a reply attributed to helper in the thread.' );
+}
+
+$run( 'agents/update-member', array( 'scope' => $scope, 'member' => 'user:' . $person, 'operation' => 'remove' ) );
+$ability = wp_get_ability( 'wp-coding-agents/start-runtime-chat-run' );
+$refused = $ability->execute( $input );
+if ( ! is_wp_error( $refused ) || 'agents_a2a_context_unavailable' !== $refused->get_error_code() ) {
+    WP_CLI::error( 'Agents API did not refuse the run for a person who lost access to the channel.' );
+}
+$unmapped = $ability->execute( array( 'session_id' => $main ) + $input );
+if ( ! is_wp_error( $unmapped ) || 'wp_coding_agents_runtime_chat_unmapped' !== $unmapped->get_error_code() ) {
+    WP_CLI::error( 'The runtime was not refused an unmapped conversation.' );
+}
+PHP
+wp --user=agent eval-file "$TMP/wake-channel-thread.php"
+step 'an idle runtime replies as the thread agent only for a prior asker who still has access'
+
 # Move a registered site agent back to the site, even while an old runtime has work.
 cat > "$SITE/wp-content/mu-plugins/test-placement.php" <<'PHP'
 <?php
