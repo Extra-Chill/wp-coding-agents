@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.18.0] - 2026-12-31
+
+### Added
+- attribute host-run private turns to the signed-in asker
+
 ## [5.17.11] - 2026-12-31
 
 ### Changed
