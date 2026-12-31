@@ -153,6 +153,11 @@ final class AgentTurnTools {
 		}
 		$asker = \WpCodingAgents_Inbound_Events::turn_asker($agent, $session_id);
 		if (0 === $asker) {
+			// A chat its host runs by itself, such as a private one on WordPress.com. The host decided who
+			// may use tools there before the turn, with `chat_tools`: nobody but an administrator.
+			if (!\WpCodingAgents_Inbound_Events::keeps_turns($session_id)) {
+				return 0;
+			}
 			$actor = \WpCodingAgents_Inbound_Events::turn_actor($agent, $session_id);
 			return $actor > 0 && user_can($actor, 'manage_options') ? 0 : new \WP_Error(
 				'no_turn_asker',
