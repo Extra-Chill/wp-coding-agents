@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.18.2] - 2026-12-31
+
+### Fixed
+- pass the site's chat context to runtimes
+
 ## [5.18.1] - 2026-12-31
 
 ### Changed
