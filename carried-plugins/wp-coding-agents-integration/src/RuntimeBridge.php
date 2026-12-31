@@ -31,6 +31,7 @@ use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\AI\WP_Agent_Message;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Events;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Principal_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
@@ -412,6 +413,31 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		private static function attribute_like( string $name ): string {
 			global $wpdb;
 			return '%' . $wpdb->esc_like( '"' . $name . '":"1"' ) . '%';
+		}
+
+		/** The last person whose message was accepted for this agent by this runtime, even after acknowledgement. */
+		public static function last_chat_actor( string $runtime_id, string $session_id, string $agent ): int {
+			global $wpdb;
+			$rows = $wpdb->get_col( $wpdb->prepare(
+				'SELECT envelope FROM %i WHERE runtime_id = %s AND source = %s AND envelope LIKE %s AND envelope LIKE %s AND envelope LIKE %s ORDER BY id DESC',
+				self::table(),
+				$runtime_id,
+				'agents-chat',
+				'%' . $wpdb->esc_like( '"conversation_id":' . wp_json_encode( $session_id ) ) . '%',
+				'%' . $wpdb->esc_like( '"agent":' . wp_json_encode( $agent ) ) . '%',
+				self::attribute_like( 'asked_by_person' )
+			) );
+			// LIKE narrows the rows; only the decoded event establishes their identity.
+			foreach ( $rows as $envelope ) {
+				$event = json_decode( $envelope, true );
+				$attributes = $event['attributes'] ?? array();
+				if ( $runtime_id === ( $event['runtime_id'] ?? null ) && $session_id === ( $event['conversation_id'] ?? null )
+					&& 'agents-chat' === ( $event['source'] ?? null ) && 'chat_message' === ( $event['type'] ?? null )
+					&& $agent === ( $attributes['agent'] ?? null ) && '1' === ( $attributes['asked_by_person'] ?? null ) ) {
+					return (int) ( $attributes['actor_user_id'] ?? 0 );
+				}
+			}
+			return 0;
 		}
 
 		/** Whether this event was queued for this runtime. */
@@ -813,11 +839,28 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			if ( is_wp_error( $context ) ) { return $context; }
 			$store = $context['conversation_store'];
 			$session = $store instanceof WP_Agent_Conversation_Store ? $store->get_session( $session_id, false ) : null;
-			$owner = 'user' === ( $session['owner_type'] ?? null ) ? (int) ( $session['owner_key'] ?? 0 ) : 0;
-			if ( $owner <= 0 || $agent !== ( $session['agent_slug'] ?? null ) ) { return self::unmapped(); }
+			$owner_type = $session['owner_type'] ?? null;
+			if ( 'channel' === $owner_type ) {
+				if ( ! class_exists( WP_Agent_Conversation_Member_Store::class ) ) {
+					return new WP_Error( 'wp_coding_agents_runtime_chat_start_unavailable', 'The Agents API conversation member store is required.' );
+				}
+				$owner = array( 'type' => 'channel', 'key' => (string) $session['owner_key'] );
+				$members = new WP_Agent_Conversation_Member_Store();
+				$roster = $members->maybe_install_schema() ? $members->resolve( WP_Agent_Conversation_Member_Store::scopes( $owner, $session_id ), $session['agent_slug'] ?? '' ) : null;
+				if ( ! in_array( 'agent:' . $agent, array_column( $roster ?? array(), 'member' ), true ) ) {
+					return new WP_Error( 'wp_coding_agents_runtime_chat_agent_not_in_conversation', 'The agent is not in this conversation.', array( 'status' => 403 ) );
+				}
+				$actor = WpCodingAgents_Inbound_Events::last_chat_actor( $runtime_id, $session_id, $agent );
+				if ( $actor <= 0 || ! get_user_by( 'id', $actor ) ) {
+					return new WP_Error( 'wp_coding_agents_runtime_chat_no_actor', 'No person who asked this agent in this conversation is available to act for.', array( 'status' => 403 ) );
+				}
+			} else {
+				$actor = 'user' === $owner_type ? (int) ( $session['owner_key'] ?? 0 ) : 0;
+				if ( $actor <= 0 || $agent !== ( $session['agent_slug'] ?? null ) ) { return self::unmapped(); }
+			}
 
 			$previous_user = get_current_user_id();
-			wp_set_current_user( $owner );
+			wp_set_current_user( $actor );
 			try {
 				return $ability->execute( $start );
 			} finally {
