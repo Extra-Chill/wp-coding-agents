@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.10] - 2026-12-31
+
+### Changed
+- Update @extrachill/roadie to 0.115.4
+  - keep messages with incidental human mentions
+
 ## [5.18.9] - 2026-12-31
 
 ### Changed
