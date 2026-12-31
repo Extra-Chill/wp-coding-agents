@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.18.7] - 2026-12-31
+
+### Changed
+- Update data-machine to 0.321.0
+- Update homeboy to 0.578.0
+  - deliver run outcomes to the session that started them
+
 ## [5.18.6] - 2026-12-31
 
 ### Changed
