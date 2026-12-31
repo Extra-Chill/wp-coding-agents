@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.18.11] - 2026-12-31
+
+### Changed
+- Update data-machine to 0.322.0
+- Update homeboy to 0.579.2
+  - let a root gate say which packages it already tests
+
 ## [5.18.10] - 2026-12-31
 
 ### Changed
