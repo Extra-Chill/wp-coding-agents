@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.17.8] - 2026-12-31
+
+### Changed
+- Update homeboy to 0.575.35
+  - trim stale Cargo incremental state in pooled slots
+
 ## [5.17.7] - 2026-12-31
 
 ### Changed
