@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.17.6] - 2026-12-31
+
+### Changed
+- Update homeboy to 0.575.33
+  - keep the version out of the crate everything depends on
+
 ## [5.17.5] - 2026-12-31
 
 ### Changed
