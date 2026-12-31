@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.18.6] - 2026-12-31
+
+### Changed
+- Update data-machine to 0.320.1
+
+### Fixed
+- wake an agent in a channel thread
+
 ## [5.18.5] - 2026-12-31
 
 ### Changed
