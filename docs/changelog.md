@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.17.4] - 2026-12-31
+
+### Changed
+- Update homeboy to 0.575.31
+  - put dependency download stores under the shared cache limit
+
 ## [5.17.3] - 2026-12-31
 
 ### Changed
