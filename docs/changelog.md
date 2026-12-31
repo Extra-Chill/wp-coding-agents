@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.17.10] - 2026-12-31
+
+### Fixed
+- keep the site's tools in private chats their host runs
+
 ## [5.17.9] - 2026-12-31
 
 ### Changed
