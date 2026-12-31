@@ -173,7 +173,7 @@ With Agents API 0.99.0 or newer, `wp coding-agents tools run` raises a held chan
 
 ### Private turns run by a chat host
 
-When the site does not hand out turns for a private chat, the host can call `wp-coding-agents/private-turn` over the Abilities REST API, authenticated as the person who wrote the message. Send `agent` (the registered runtime agent's slug), `session_id` and `state: started` before asking for tools or running the turn. The conversation must belong to the person or not be saved yet, and cannot be a channel or have other members. A claimed site turn always takes precedence.
+When the site does not hand out turns for a private chat, the host can call `wp-coding-agents/private-turn` over the Abilities REST API, authenticated as the person who wrote the message. Send `agent` (its slug), `session_id` and `state: started` before asking for tools or running the turn. The conversation must belong to the person or not be saved yet, and cannot be a channel or have other members. A claimed site turn always takes precedence.
 
 The host must send `state: ended` with the same agent and session, authenticated as the same person, when the turn finishes, including on failure or cancellation. A record expires after at most 15 minutes; a person can have up to 20 open records, with the oldest dropped first. Scheduled runs and other agents never send `started`. A valid record lets an administrator's effective `approve` mode apply a held change as them; `ask` and `always_ask` still wait.
 

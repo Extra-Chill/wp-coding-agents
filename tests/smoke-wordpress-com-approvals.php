@@ -59,7 +59,7 @@ namespace {
 
 	// The person Agents API sees while the site answers a request, and afterwards.
 	$people = static function (string $ability): array {
-		$request = new WP_REST_Request("/wp-abilities/v1/abilities/agents/{$ability}/run/");
+		$request = new WP_REST_Request("/wp-abilities/v1/abilities/{$ability}/run/");
 		apply_filters('rest_request_before_callbacks', null, array(), $request);
 		$during = Principal::resolve();
 		apply_filters('rest_request_after_callbacks', null, array(), $request);
@@ -67,11 +67,12 @@ namespace {
 	};
 
 	$cases = array(
-		'a person signed in through WordPress.com decides as themselves' => array('resolve-pending-action', true, 7, array(7, null)),
-		'and chooses whether they are asked'                             => array('set-approval-mode', true, 7, array(7, null)),
-		'other abilities keep choosing their own principal'              => array('chat', true, 7, array(null, null)),
-		'a request without the person\'s own signature proves nobody'    => array('resolve-pending-action', false, 7, array(null, null)),
-		'a request from nobody proves nobody'                            => array('resolve-pending-action', true, 0, array(null, null)),
+		'a person signed in through WordPress.com decides as themselves' => array('agents/resolve-pending-action', true, 7, array(7, null)),
+		'and chooses whether they are asked'                             => array('agents/set-approval-mode', true, 7, array(7, null)),
+		'and says their own message starts a private turn'                 => array('wp-coding-agents/private-turn', true, 7, array(7, null)),
+		'other abilities keep choosing their own principal'              => array('agents/chat', true, 7, array(null, null)),
+		'a request without the person\'s own signature proves nobody'    => array('agents/resolve-pending-action', false, 7, array(null, null)),
+		'a request from nobody proves nobody'                            => array('agents/resolve-pending-action', true, 0, array(null, null)),
 	);
 	foreach ($cases as $name => list($ability, Rest_Authentication::$signed, $user_id, $expected)) {
 		if ($expected !== $people($ability)) {

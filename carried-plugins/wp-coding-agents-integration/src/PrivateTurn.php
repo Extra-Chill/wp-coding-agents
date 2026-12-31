@@ -158,7 +158,7 @@ final class PrivateTurn {
 	}
 
 	private static function is_private(int $person, string $agent, string $session): bool {
-		if ('' === trim($session) || !isset(\WpCodingAgents_Runtime_Pull::agents()[$agent]) || !\WpCodingAgents_Runtime_Chat::has_runtime($agent)
+		if ('' === trim($session) || !function_exists('wp_has_agent') || !wp_has_agent($agent)
 			|| \WpCodingAgents_Inbound_Events::keeps_turns($session) || !class_exists(WP_Agent_Conversation_Sessions::class)
 			|| !class_exists(WP_Agent_Conversation_Member_Store::class)) {
 			return false;
