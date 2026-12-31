@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.18.5] - 2026-12-31
+
+### Changed
+- Update homeboy to 0.577.0
+  - apply formatting fixes instead of failing the attempt
+  - settle a Cook's record when its recoverable candidate is published
+
 ## [5.18.4] - 2026-12-31
 
 ### Changed
