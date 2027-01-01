@@ -249,7 +249,7 @@ const turnEvent = (runId, claim, overrides = {}) => ({
   conversation_id: overrides.conversation ?? 'wpca-1',
   runtime_id: RUNTIME_ID,
   message: overrides.message ?? 'deploy the fix',
-  attributes: { agent: 'franklin', run_id: runId, actor_user_id: '7', ...(claim ? { claim_token: claim } : {}), ...(overrides.writeUrl ? { run_write_url: overrides.writeUrl } : {}) },
+  attributes: { agent: 'franklin', run_id: runId, actor_user_id: '7', ...(claim ? { claim_token: claim } : {}), ...(overrides.displayName ? { actor_display_name: overrides.displayName } : {}), ...(overrides.writeUrl ? { run_write_url: overrides.writeUrl } : {}) },
   ...(overrides.attachments ? { attachments: overrides.attachments } : {}),
 })
 const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-chat', external_id: `input-${n}`, type: 'chat_input', conversation_id: conversation, runtime_id: RUNTIME_ID, message: 'input', attributes: { run_id: runId, actor_user_id: '7' } })
@@ -271,7 +271,7 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   // first delivery, and after it. The turn still runs once.
   const siteContext = 'You are replying in WordPress: Deploy <help>.'
   const siteContextBlock = (content) => `<wordpress-site-context title="Context from the site, not the user's message">\n${content}\n</wordpress-site-context>`
-  const firstTurn = { ...turnEvent('run_1', 'tok_1'), conversation_history: history, context: siteContext }
+  const firstTurn = { ...turnEvent('run_1', 'tok_1', { displayName: 'Ada Lovelace' }), conversation_history: history, context: siteContext }
   const deliveries = await Promise.all([post(firstTurn), post(firstTurn)])
   deliveries.push(await post(firstTurn))
   assert.deepEqual(deliveries.map(({ status, body }) => [status, body.accepted]), Array(3).fill([200, true]))
@@ -289,7 +289,8 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
     { prompt: `deploy the fix\n\n${siteContextBlock('You are replying in WordPress: Deploy \\u003chelp>.')}`, userId: '7', actorPlatform: 'wordpress', sourceThreadId: threadId, mode: 'direct' },
   )
   const intake = stub.calls.find(([name]) => name === 'intake')[1]
-  assert.deepEqual(intake.actor, { platform: 'wordpress', id: '7', name: 'wp-user-7' })
+  assert.deepEqual(intake.actor, { platform: 'wordpress', id: '7', name: 'Ada Lovelace' })
+  assert.equal(rt.incoming[0].username, 'Ada Lovelace')
   const directory = stub.calls.find(([name]) => name === 'getOrCreateRuntime')[1]
   assert.deepEqual(directory, { threadId, channelId: 'wordpress:site', projectDirectory: '/site' })
 
@@ -489,6 +490,8 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   })
   assert(fs.readFileSync(controlLog, 'utf8').includes('ack 21 --lease-token=lease-21'), 'connector acked after the platform accepted the turn')
   assert.equal(rt.incoming.at(-1).prompt, '<attachment>notes</attachment>', 'the connector delivers the file-only turn without repeating unchanged site context')
+  assert.equal(rt.incoming.at(-1).username, 'wp-user-7', 'older events fall back to the actor ID')
+  assert.deepEqual(stub.calls.filter(([name]) => name === 'intake').at(-1)[1].actor, { platform: 'wordpress', id: '7', name: 'wp-user-7' })
   assert(!readState().events.some((event) => event.type === 'run_superseded' && event.metadata.next_run_id === 'run_2'), 'an already-finalized run is not superseded again')
 
   // --- agents/cancel-chat-run aborts: the queued chat_cancel stops the
