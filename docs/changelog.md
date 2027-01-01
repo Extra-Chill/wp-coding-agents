@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.25] - 2027-01-01
+
+### Changed
+- Update homeboy to 0.580.3
+  - reuse installed extensions when pinned content matches
+
 ## [5.18.24] - 2027-01-01
 
 ### Changed
