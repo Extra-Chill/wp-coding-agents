@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.16] - 2027-01-01
+
+### Changed
+- Update homeboy to 0.579.7
+  - notice the end of a short Lab job without a 5 s wait
+
 ## [5.18.15] - 2027-01-01
 
 ### Changed
