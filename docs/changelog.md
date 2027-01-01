@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.17] - 2027-01-01
+
+### Changed
+- Update @extrachill/roadie to 0.115.5
+  - recover plugin chat threads after Roadie restarts
+
 ## [5.18.16] - 2027-01-01
 
 ### Changed
