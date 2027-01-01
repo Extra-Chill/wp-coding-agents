@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.18.18] - 2027-01-01
+
+### Fixed
+- recover WordPress chat runs after restart
+
 ## [5.18.17] - 2027-01-01
 
 ### Changed
