@@ -78,14 +78,66 @@ homeboy_managed_prefix_safe() {
   fi
 }
 
+# Search a service PATH without changing the caller's PATH or interpreting
+# relative/empty entries against the upgrade's working directory.
+homeboy_path_bin() {
+  local path="$1" dir candidate
+  while [ -n "$path" ]; do
+    dir="${path%%:*}"
+    case "$path" in
+      *:*) path="${path#*:}" ;;
+      *) path="" ;;
+    esac
+    case "$dir" in
+      /*) candidate="${dir%/}/homeboy" ;;
+      *) continue ;;
+    esac
+    if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 0
+}
+
+# Read the installed LaunchAgent, not launchd or the upgrade job's environment.
+homeboy_launchd_bin() {
+  [ -n "${HOME:-}" ] || return 0
+  local plist="$HOME/Library/LaunchAgents/com.wp.roadie.plist" service_path
+  [ -f "$plist" ] && [ -r "$plist" ] || return 0
+  service_path="$(python3 - "$plist" 2>/dev/null <<'PY'
+import plistlib
+import sys
+
+with open(sys.argv[1], "rb") as file:
+    path = plistlib.load(file)["EnvironmentVariables"]["PATH"]
+if isinstance(path, str):
+    print(path)
+PY
+  )" || return 0
+  homeboy_path_bin "$service_path"
+}
+
 homeboy_system_bin() {
   local candidate
   candidate="${WP_CODING_AGENTS_HOMEBOY_SYSTEM_BIN:-}"
-  if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+  if [ -f "$candidate" ] && [ -x "$candidate" ]; then
     printf '%s\n' "$candidate"
     return 0
   fi
-  command -v homeboy 2>/dev/null || true
+  candidate="$(command -v homeboy 2>/dev/null || true)"
+  if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+    printf '%s\n' "$candidate"
+    return 0
+  fi
+  candidate="$(homeboy_launchd_bin)"
+  if [ -n "$candidate" ]; then
+    printf '%s\n' "$candidate"
+    return 0
+  fi
+  if [ -n "${HOME:-}" ]; then
+    homeboy_path_bin "$HOME/.cargo/bin"
+  fi
 }
 
 homeboy_service_bin_ready() {

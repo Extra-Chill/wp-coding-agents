@@ -3,7 +3,9 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TMP="$(mktemp -d)"
+# The compose identity must be able to traverse the fixture's ancestors,
+# even when the runner sets TMPDIR to a private directory.
+TMP="$(mktemp -d /tmp/homeboy-service-identity.XXXXXX)"
 TMP="$(cd "$TMP" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -111,8 +113,8 @@ log() { :; }
 error() { fail "$*"; }
 
 RESTRICTED_PREFIX="$TMP/restrict-parent/wp-coding-agents"
-mkdir -p "$RESTRICTED_PREFIX"
-chmod 0700 "$RESTRICTED_PREFIX"
+mkdir -m 0755 "$TMP/restrict-parent"
+mkdir -m 0700 "$RESTRICTED_PREFIX"
 RESTRICTED_MESSAGE="$( (WP_CODING_AGENTS_HOMEBOY_MANAGED_BIN="$RESTRICTED_PREFIX/bin/homeboy"; export WP_CODING_AGENTS_HOMEBOY_MANAGED_BIN; homeboy_provision_service_bin) 2>&1 || true)"
 case "$RESTRICTED_MESSAGE" in *"$RESTRICTED_PREFIX"*"inspect its contents"*"root:root 0755"*) ;; *) fail "restrictive existing prefix did not fail with exact remediation: $RESTRICTED_MESSAGE" ;; esac
 [ ! -e "$RESTRICTED_PREFIX/bin" ] || fail "restrictive existing prefix was mutated"
