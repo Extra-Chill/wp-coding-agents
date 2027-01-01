@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.12] - 2027-01-01
+
+### Changed
+- Update homeboy to 0.579.3
+  - build gates from the manifest at the Cook's base commit
+
 ## [5.18.11] - 2026-12-31
 
 ### Changed
