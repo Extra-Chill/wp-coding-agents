@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.24] - 2027-01-01
+
+### Changed
+- Update homeboy to 0.580.2
+  - run the other gates when only lint rejects a candidate
+
 ## [5.18.23] - 2027-01-01
 
 ### Changed
