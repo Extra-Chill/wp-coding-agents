@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.19] - 2027-01-01
+
+### Changed
+- Update @extrachill/roadie to 0.115.6
+  - run chat sessions without Discord dependencies
+
 ## [5.18.18] - 2027-01-01
 
 ### Fixed
