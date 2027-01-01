@@ -185,7 +185,7 @@ class FakeStartRunAbility {
 function wp_get_ability( string $name ): FakeChatAbility|FakeRunWriteAbility|FakeStartRunAbility|null {
 	if ( 'agents/start-chat-run' === $name ) { return new FakeStartRunAbility(); }
 	if ( 'agents/chat' === $name ) { return $GLOBALS['chat_ability_registered'] ? new FakeChatAbility() : null; }
-	return in_array( $name, RUN_WRITES, true ) ? new FakeRunWriteAbility( $name ) : null;
+	return in_array( $name, array_merge( RUN_WRITES, $GLOBALS['extra_run_writes'] ?? array() ), true ) ? new FakeRunWriteAbility( $name ) : null;
 }
 function wp_parse_url( string $url, int $component ): mixed { return parse_url( $url, $component ); }
 function wp_remote_post( string $url, array $args ): array|WP_Error { return apply_filters( 'pre_http_request', false, $args, $url ); }
@@ -400,6 +400,17 @@ do_action( 'agents_chat_run_input_queued', array( 'run_id' => 'run_0009', 'sessi
 $question_wakes = array_slice( $wpdb->rows, $before );
 $question_envelope = json_decode( $question_wakes[0]['envelope'] ?? '', true );
 $assert( 'an answered question wakes the runtime that asked it, and only that one', 1 === count( $question_wakes ) && 'chat_input' === $question_envelope['type'] && 'run_0001' === $question_envelope['attributes']['run_id'] && '7' === $question_envelope['attributes']['actor_user_id'] );
+
+$assert( 'an older site advertises none of the new chat features', ! array_intersect_key( $envelope['attributes'], array_flip( array( 'chat_wait', 'chat_steps', 'chat_activity' ) ) ) );
+// Do not look up the original run: a conversation wait can outlive it.
+$wait_hint = array( 'run_id' => 'forgotten-run', 'session_id' => $session_id, 'agent_slug' => 'site-agent', 'queued_message_id' => 'wait-control', 'wait_id' => 'wait-1', 'request_id' => 'request-1', 'action' => 'cancel' );
+$before_wait_hint = $wpdb->rows;
+do_action( 'agents_chat_run_input_queued', $wait_hint );
+do_action( 'agents_chat_run_input_queued', $wait_hint );
+$wait_rows = array_diff_key( $wpdb->rows, $before_wait_hint );
+$wait_envelope = json_decode( reset( $wait_rows )['envelope'] ?? '', true );
+$assert( 'a wait control wakes the mapped runtime exactly once without the original run or any credential', 1 === count( $wait_rows ) && 'chat_wait' === $wait_envelope['type'] && 'runtime-chat-1' === $wait_envelope['runtime_id'] && array_intersect_key( $wait_envelope['attributes'], array_flip( array( 'wait_id', 'request_id', 'action' ) ) ) === array( 'wait_id' => 'wait-1', 'request_id' => 'request-1', 'action' => 'cancel' ) && ! array_intersect_key( $wait_envelope['attributes'], array( 'wait_token' => true, 'claim_token' => true ) ) );
+$wpdb->rows = $before_wait_hint;
 array_splice( $wpdb->rows, $before );
 
 $current_user_id = 0;
@@ -821,7 +832,16 @@ $a2a_send_code = 200;
 WP_Agent_Chat_Run_Control::$runs['run_write'] = array( 'run_id' => 'run_write', 'session_id' => $context_id, 'status' => 'running', 'metadata' => array( 'agent' => 'site-agent', '_claim_token' => 'write-claim' ) );
 $run_write = static fn( string $ability, string $claim ): mixed => WpCodingAgents_Runtime_Chat::run_write( new WP_REST_Request( array( 'ability' => $ability, 'input' => array( 'run_id' => 'run_write', 'claim_token' => $claim, 'status' => 'completed' ) ) ) );
 $codes = array_map( static fn( string $ability ): string => $run_write( $ability, 'wrong' )->data['error']['code'], array( ...RUN_WRITES, 'agents/chat', 'agents/start-chat-run', 'wp-coding-agents/start-runtime-chat-run' ) );
-$assert( 'the run-write route runs only the five run-write abilities', array( ...array_fill( 0, 5, 'claim_forbidden' ), ...array_fill( 0, 3, 'wp_coding_agents_run_write_invalid' ) ) === $codes );
+$assert( 'the run-write route runs only the claim-bound write abilities', array( ...array_fill( 0, 5, 'claim_forbidden' ), ...array_fill( 0, 3, 'wp_coding_agents_run_write_invalid' ) ) === $codes );
+$new_run_writes = array( 'agents/set-chat-wait', 'agents/set-chat-run-activity' );
+foreach ( $new_run_writes as $name ) {
+	$assert( 'the route reports the new ability missing on an old site', 501 === $run_write( $name, 'wrong' )->status );
+}
+$extra_run_writes = $new_run_writes;
+foreach ( $new_run_writes as $name ) {
+	$assert( 'the route passes new writes to the ability claim check', 'claim_forbidden' === $run_write( $name, 'wrong' )->data['error']['code'] );
+}
+unset( $extra_run_writes );
 $refused = $run_write( 'agents/set-chat-run-status', 'wrong' );
 $assert( 'a run write with the wrong claim is refused with the ability error', 400 === $refused->status && array( 'error' => array( 'code' => 'claim_forbidden', 'message' => 'Wrong claim.' ) ) === $refused->data && 'running' === WP_Agent_Chat_Run_Control::$runs['run_write']['status'] );
 $written = $run_write( 'agents/set-chat-run-status', 'write-claim' );

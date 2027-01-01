@@ -34,6 +34,7 @@ use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Events;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Principal_Conversation_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Transcript_Visibility;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
 defined( 'ABSPATH' ) || exit;
@@ -793,6 +794,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			'agents/append-chat-run-events',
 			'agents/set-chat-run-status',
 			'agents/claim-chat-run-input',
+			'agents/set-chat-wait',
+			'agents/set-chat-run-activity',
 		);
 
 		public static function register(): void {
@@ -864,7 +867,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			$previous_user = get_current_user_id();
 			wp_set_current_user( $actor );
 			try {
-				return $ability->execute( $start );
+				$run = $ability->execute( $start );
+				return is_array( $run ) ? $run + self::chat_features() : $run;
 			} finally {
 				wp_set_current_user( $previous_user );
 			}
@@ -926,6 +930,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				// Without a URL that fits, the runtime writes through WP-CLI.
 				$write_url = rest_url( self::RUN_WRITE_NAMESPACE . self::RUN_WRITE_ROUTE );
 				if ( strlen( $write_url ) <= 191 ) { $attributes['run_write_url'] = $write_url; }
+				$attributes += self::chat_features();
 			}
 			// The sender's own ID for its message rides along to every turn the message leads to, so the sender can claim just those.
 			$request_id = self::text( $input['client_context']['request_id'] ?? null );
@@ -1012,6 +1017,17 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				return new WP_Error( 'wp_coding_agents_runtime_chat_message_not_saved', 'The conversation store did not save the message.' );
 			}
 			return true;
+		}
+
+		/** Advertise only features the installed Agents API can safely serve. */
+		private static function chat_features(): array {
+			$features = array();
+			if ( ! function_exists( 'wp_get_ability' ) ) { return $features; }
+			if ( wp_get_ability( 'agents/set-chat-wait' ) && wp_get_ability( 'agents/request-chat-wait' ) ) { $features['chat_wait'] = '1'; }
+			// Older releases accept tool envelopes but do not protect their details.
+			if ( class_exists( WP_Agent_Transcript_Visibility::class ) ) { $features['chat_steps'] = '1'; }
+			if ( wp_get_ability( 'agents/set-chat-run-activity' ) ) { $features['chat_activity'] = '1'; }
+			return $features;
 		}
 
 		/**
@@ -1178,17 +1194,28 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			$session_id = self::text( $input['session_id'] ?? null );
 			$run_id = self::text( $input['run_id'] ?? null );
 			$queued_id = self::text( $input['queued_message_id'] ?? null );
+			$is_wait = isset( $input['wait_id'] );
 			$actor = get_current_user_id();
 			$runtime_id = null === $agent ? null : self::agent_runtime( $agent );
-			if ( null === $session_id || null === $run_id || null === $queued_id || $actor <= 0 || null === $runtime_id || ! in_array( $runtime_id, self::configured_runtime_ids(), true ) || null === self::conversation_mapping( $session_id, $runtime_id ) ) { return; }
+			if ( null === $session_id || null === $run_id || null === $queued_id || ( ! $is_wait && $actor <= 0 ) || null === $runtime_id || ! in_array( $runtime_id, self::configured_runtime_ids(), true ) || null === self::conversation_mapping( $session_id, $runtime_id ) ) { return; }
+			$attributes = array( 'run_id' => $run_id, 'queued_message_id' => $queued_id );
+			if ( $actor > 0 ) { $attributes = self::with_actor_name( $attributes + array( 'actor_user_id' => (string) $actor ), $actor ); }
+			if ( $is_wait ) {
+				$wait_id = self::text( $input['wait_id'] );
+				$request_id = self::text( $input['request_id'] ?? null );
+				$action = $input['action'] ?? null;
+				if ( null === $wait_id || null === $request_id || ! in_array( $action, array( 'wake_now', 'cancel' ), true ) ) { return; }
+				$attributes += array( 'agent' => $agent, 'wait_id' => $wait_id, 'request_id' => $request_id, 'action' => $action );
+			}
+			// Wait controls are hints, even after the originating run has ended.
 			WpCodingAgents_Inbound_Events::submit( array(
 				'source' => self::SOURCE,
 				'external_id' => 'input-' . $queued_id,
-				'type' => 'chat_input',
+				'type' => $is_wait ? 'chat_wait' : 'chat_input',
 				'conversation_id' => $session_id,
 				'runtime_id' => $runtime_id,
-				'message' => 'input',
-				'attributes' => self::with_actor_name( array( 'run_id' => $run_id, 'actor_user_id' => (string) $actor, 'queued_message_id' => $queued_id ), $actor ),
+				'message' => $is_wait ? 'wait control' : 'input',
+				'attributes' => $attributes,
 			) );
 		}
 

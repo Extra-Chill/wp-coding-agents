@@ -121,7 +121,7 @@ def deliver_slack(claim):
     body = json.dumps({"type": "event_callback", "team_id": attributes["team_id"], "event_id": event["external_id"], "event": {"type": event["type"], "user": attributes["actor_id"], "channel": attributes["channel_id"], "ts": attributes["message_ts"], "thread_ts": attributes["thread_ts"], "text": event["message"]}}, separators=(",", ":")).encode()
     post_signed(endpoint, secret, body, "X-Slack-Request-Timestamp", "X-Slack-Signature")
 
-WORDPRESS_EVENT_TYPES = {"chat_message", "chat_input", "chat_cancel"}
+WORDPRESS_EVENT_TYPES = {"chat_message", "chat_input", "chat_cancel", "chat_wait"}
 
 def deliver_wordpress(claim):
     # Runtime-backed agents/chat events (#770/#771): the whole normalized event
@@ -129,7 +129,7 @@ def deliver_wordpress(claim):
     # loopback ingress with the same HMAC scheme Slack delivery uses.
     event = claim["event"]
     attributes = event["attributes"]
-    if event["source"] != "agents-chat" or event["type"] not in WORDPRESS_EVENT_TYPES or not attributes.get("run_id") or not attributes.get("actor_user_id"):
+    if event["source"] != "agents-chat" or event["type"] not in WORDPRESS_EVENT_TYPES or not attributes.get("run_id") or (event["type"] != "chat_wait" and not attributes.get("actor_user_id")):
         raise DeliveryError("unsupported or malformed WordPress chat event")
     endpoint, secret = local_delivery_config("WordPress", "WP_CODING_AGENTS_INBOUND_WORDPRESS_ENABLED", "WP_CODING_AGENTS_INBOUND_WORDPRESS_ENDPOINT", "http://127.0.0.1:3712/wordpress/events", "WP_CODING_AGENTS_INBOUND_WORDPRESS_SIGNING_SECRET_ENV")
     post_signed(endpoint, secret, json.dumps({"event": event}, separators=(",", ":")).encode(), "X-WpCodingAgents-Request-Timestamp", "X-WpCodingAgents-Signature")
