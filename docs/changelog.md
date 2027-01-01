@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.13] - 2027-01-01
+
+### Changed
+- Update homeboy to 0.579.4
+  - run a package's tests when its in-repo dependency changed
+
 ## [5.18.12] - 2027-01-01
 
 ### Changed
