@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.14] - 2027-01-01
+
+### Changed
+- Update homeboy to 0.579.5
+  - never replace an installed extension with an older one on upgrade
+
 ## [5.18.13] - 2027-01-01
 
 ### Changed
