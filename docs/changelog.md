@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.18.15] - 2027-01-01
+
+### Changed
+- Update data-machine to 0.322.1
+- Update homeboy to 0.579.6
+  - read shared assets through a gate's linked store
+
 ## [5.18.14] - 2027-01-01
 
 ### Changed
