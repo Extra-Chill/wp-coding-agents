@@ -45,7 +45,7 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		private const BINDINGS_SUFFIX = 'wp_coding_agents_runtime_' . 'conversations';
 		private const SCHEMA_VERSION = 7;
 		private const MAX_ENVELOPE_BYTES = 8192;
-		public const MAX_ATTRIBUTES = 8;
+		private const MAX_ATTRIBUTES = 16;
 		public const MAX_ATTRIBUTE_BYTES = 191;
 		/** A chat turn holds a person's whole message, up to 64 KB before JSON escapes it. */
 		private const MAX_CHAT_ENVELOPE_BYTES = 524288;
@@ -1385,8 +1385,6 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 		}
 
 		private static function with_actor_name( array $attributes, int $actor ): array {
-			// Display metadata must not displace attributes that control the turn.
-			if ( count( $attributes ) >= WpCodingAgents_Inbound_Events::MAX_ATTRIBUTES ) { return $attributes; }
 			$user = get_userdata( $actor );
 			$name = wp_strip_all_tags( html_entity_decode( $user->display_name ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
 			$name = preg_replace( '/[\p{Z}\p{Cc}]+/u', ' ', $name ) ?? '';

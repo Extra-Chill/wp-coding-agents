@@ -630,7 +630,7 @@ foreach ( array( 'plain-one', 'plain-two' ) as $slug ) {
 	$current_user_id = 7;
 	$claimed = $claim_room();
 	$attrs = $claimed['claim']['event']['attributes'] ?? array();
-	$assert( "a full turn for $slug keeps its existing attributes instead of adding a display name", 8 === count( $attrs ) && '1' === ( $attrs['workspace_id'] ?? null ) && ! isset( $attrs['actor_display_name'] ) );
+	$assert( "a turn for $slug with many attributes still says who wrote it", 9 === count( $attrs ) && '1' === ( $attrs['workspace_id'] ?? null ) && 'Ada Lovelace' === ( $attrs['actor_display_name'] ?? null ) );
 	$leases = array_column( $wpdb->rows, 'lease_expires_at', 'id' );
 	$assert( "the claim of $slug is held for as long as its owner asked", abs( strtotime( ( $leases[ $claimed['claim']['id'] ?? 0 ] ?? '' ) . ' UTC' ) - time() - 900 ) < 30 );
 	$ack = array( 'claim_id' => $claimed['claim']['id'] ?? 0, 'lease_token' => $claimed['claim']['lease_token'] ?? '' );
