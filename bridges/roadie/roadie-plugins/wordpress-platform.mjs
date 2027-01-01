@@ -69,6 +69,8 @@ const MAX_REMEMBERED_DELIVERIES = 1000
 const MAX_BODY_BYTES = 512 * 1024 + 32
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
 const RUN_RENEW_MS = 5 * 60 * 1000
+const RECOVERY_RETRY_MS = 1000
+const RESTART_MESSAGE = 'This reply was cut off when the agent restarted. Send a message to continue.'
 const SIGNATURE_TOLERANCE_SECONDS = 300
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]']
 
@@ -298,8 +300,22 @@ export function createRunWriter(binding) {
     }
     const input = { run_id: run.runId, claim_token: run.claimToken, ...extra }
     const url = usableWriteUrl(run.writeUrl)
-    const result = (url && await postAbility(url, ability, input, lookupTimeoutMs(binding))) ?? await runAbility(binding, ability, input)
-    if (result.error) throw new Error(`${ability} refused: ${result.error.code ?? 'unknown'}`)
+    const redact = (text) => String(text).replaceAll(run.claimToken, '[redacted]')
+    let result
+    try {
+      result = url && await postAbility(url, ability, input, lookupTimeoutMs(binding))
+    } catch (error) {
+      throw new Error(redact(asError(error).message))
+    }
+    if (!result) {
+      // Do not propagate CLI diagnostics: they can contain the encoded input.
+      try { result = await runAbility(binding, ability, input) } catch { throw new Error(WRITE_FAILED) }
+    }
+    if (result.error) {
+      const error = new Error(`${ability} refused: ${redact(result.error.code ?? 'unknown')}`)
+      error.code = redact(result.error.code ?? 'unknown')
+      throw error
+    }
     return result
   }
   return {
@@ -329,7 +345,7 @@ const asError = (error) => (error instanceof Error ? error : new Error(String(er
 // message *type*, never a run status: a run waiting on an answer stays
 // `running` until the same run completes (#778).
 const NOTICE_ID = 'notice-'
-const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled'])
+const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'budget_exceeded', 'stalled'])
 
 export function createWordPressChatThread({ contextKey, conversationId, writer }) {
   const history = [] // ChatHistoryMessage shape, oldest first
@@ -621,17 +637,94 @@ export async function loadRuntimeApi(env = process.env, argv = process.argv) {
 
 export function createWordPressPlatform({ configPath, runtimeApi, env = process.env } = {}) {
   const states = new Map() // thread ID -> state
+  const openRuns = new Map()
+  const savedRuns = new Map() // thread ID -> runs loaded at startup, newest last
+  const timers = new Set()
+  const runFile = path.join(env.ROADIE_DATA_DIR || path.join(os.homedir(), '.roadie'), 'wordpress-open-runs.json')
   let runtime = runtimeApi ?? null
+  let stopped = false
+  let recoveryReported = false
+
+  const runKey = (run) => JSON.stringify([run.contextKey, run.conversationId, run.runId])
+  const saveRuns = () => {
+    fs.mkdirSync(path.dirname(runFile), { recursive: true, mode: 0o700 })
+    const temp = `${runFile}.${crypto.randomUUID()}.tmp`
+    try {
+      fs.writeFileSync(temp, JSON.stringify([...openRuns.values()]), { mode: 0o600, flag: 'wx' })
+      fs.renameSync(temp, runFile)
+    } catch (error) {
+      fs.rmSync(temp, { force: true })
+      throw error
+    }
+  }
+  const rememberRun = (state, run) => {
+    Object.assign(run, { contextKey: state.contextKey, conversationId: state.conversationId })
+    openRuns.set(runKey(run), run)
+    saveRuns()
+  }
+  const later = (fn) => {
+    if (stopped) return
+    const timer = setTimeout(() => { timers.delete(timer); fn() }, RECOVERY_RETRY_MS)
+    timers.add(timer)
+    timer.unref()
+  }
+
+  const loadRuns = () => {
+    let runs
+    try {
+      runs = JSON.parse(fs.readFileSync(runFile, 'utf8'))
+    } catch (error) {
+      if (error.code === 'ENOENT') return
+      throw new Error('Could not read saved WordPress chat runs')
+    }
+    for (const run of runs) {
+      openRuns.set(runKey(run), run)
+      const threadId = threadIdFor(run.contextKey, run.conversationId)
+      if (!savedRuns.has(threadId)) savedRuns.set(threadId, [])
+      savedRuns.get(threadId).push(run)
+    }
+  }
 
   const stateFor = (conversationId, found) => {
     const threadId = threadIdFor(found.contextKey, conversationId)
     let state = states.get(threadId)
     if (state) return state
     const writer = createRunWriter(found.binding)
+    const writeStatus = writer.status
+    // A terminal write may have applied even if its response was lost. The
+    // site returns the existing terminal status if we retry it.
+    writer.status = async (run, status, { retry = true } = {}) => {
+      const key = runKey(run)
+      const terminal = TERMINAL_STATUSES.has(status)
+      try {
+        const result = await writeStatus(run, status)
+        if (TERMINAL_STATUSES.has(result?.status)) {
+          if (openRuns.get(key) === run) {
+            openRuns.delete(key)
+            try { saveRuns() } catch (error) { openRuns.set(key, run); throw error }
+          }
+          threadState.markFinalized(run.runId)
+        } else if (terminal) {
+          throw new Error('WordPress did not confirm a terminal run status')
+        }
+        return result
+      } catch (error) {
+        if (terminal && retry) later(() => {
+          if (openRuns.get(key) === run) void writer.status(run, status).catch(() => {})
+        })
+        throw error
+      }
+    }
     const threadState = createWordPressChatThread({ contextKey: found.contextKey, conversationId, writer })
     state = { conversationId, contextKey: found.contextKey, binding: found.binding, writer, threadState, runs: new Map(), runtime: null }
     threadState.onAbortRequested((runId) => abortState(state, runId))
     states.set(threadId, state)
+    const saved = savedRuns.get(threadId)?.findLast((run) => openRuns.get(runKey(run)) === run)
+    if (saved) {
+      state.runs.set(saved.runId, saved)
+      void threadState.adoptRun(saved) // No previous run to close.
+      if (saved.runtimeInitiated) keepRunOpen(state, saved)
+    }
     return state
   }
 
@@ -775,7 +868,9 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       return { status: 422, error: 'Turn event carried no claim_token; run writes cannot be authorized (agents-api#585)' }
     }
     const state = stateFor(parsed.conversationId, found)
-    const run = { runId: parsed.attributes.run_id, claimToken, writeUrl: parsed.attributes.run_write_url }
+    const run = { runId: parsed.attributes.run_id, claimToken, writeUrl: usableWriteUrl(parsed.attributes.run_write_url)?.href ?? null }
+    rememberRun(state, run)
+    savedRuns.delete(state.threadState.thread.id)
     state.runs.set(run.runId, run)
     const { threadState } = state
     const previous = threadState.currentRun()
@@ -927,7 +1022,8 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
             if (result?.error || typeof result?.run_id !== 'string' || !result.run_id || typeof result.claim_token !== 'string' || !result.claim_token) {
               throw new Error(`Could not open WordPress chat run: ${result?.error?.code ?? 'no run_id or claim_token returned'}`)
             }
-            opened = { runId: result.run_id, claimToken: result.claim_token, runtimeInitiated: true }
+            opened = { runId: result.run_id, claimToken: result.claim_token, writeUrl: null, runtimeInitiated: true }
+            rememberRun(state, opened)
             const adopted = state.threadState.currentRun()
             // A human turn can arrive while the site is opening this run.
             if (adopted && !state.threadState.isFinalized(adopted.runId)) {
@@ -1017,12 +1113,55 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     },
   }
 
+  const resolveRuntime = async (threadId) => {
+    if (!states.has(threadId) && !savedRuns.get(threadId)?.some((run) => openRuns.get(runKey(run)) === run)) return undefined
+    const state = deliveryState(threadId)
+    const intake = await ensureRuntime(state)
+    return intake instanceof Error ? intake : state.runtime
+  }
+
+  const onRecoveryComplete = ({ reattached, resumed }) => {
+    if (stopped || recoveryReported) return
+    recoveryReported = true
+    const recovered = new Set([...reattached, ...resumed])
+    for (const [threadId, runs] of savedRuns) {
+      if (recovered.has(threadId)) continue
+      for (const run of runs) interruptSavedRun(threadId, runs, run)
+    }
+  }
+
+  const interruptSavedRun = (threadId, runs, run) => {
+    let notified = false
+    const stillOrphaned = () => savedRuns.get(threadId) === runs && openRuns.get(runKey(run)) === run
+    const interrupt = async () => {
+      if (!stillOrphaned()) return
+      const { writer } = deliveryState(threadId)
+      if (!notified) {
+        try {
+          // Stable across retries (including a restart after a lost response).
+          await writer.append(run, [{ id: `wordpress-restart-${run.runId}`, role: 'assistant', content: RESTART_MESSAGE }])
+        } catch (error) {
+          if (error.code !== 'agents_chat_run_already_finished') throw error
+        }
+        notified = true
+      }
+      if (stillOrphaned()) await writer.status(run, 'interrupted', { retry: false })
+    }
+    const attempt = () => { void interrupt().catch(() => later(attempt)) }
+    attempt()
+  }
+
   const definition = {
     id: PLATFORM_ID,
-    async start() {
+    async start({ sessionRecovery } = {}) {
       const ingress = ingressConfig(env)
       if (ingress instanceof Error) return ingress
-      try { runtime = runtime ?? (await loadRuntimeApi(env)) } catch (error) { return asError(error) }
+      try {
+        stopped = false
+        recoveryReported = false
+        loadRuns()
+        runtime = runtime ?? (await loadRuntimeApi(env))
+      } catch (error) { return asError(error) }
       runtime.setChannelParentResolver?.(
         (threadId) => (threadId.startsWith(`${PLATFORM_ID}:`) ? threadId.split(':').slice(0, 2).join(':') : undefined),
         { key: PLATFORM_ID },
@@ -1044,7 +1183,9 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
           if (!verifySignature({ secret: ingress.secret, timestamp: String(timestamp ?? ''), signature, body })) { respond(401, { error: 'invalid signature' }); return }
           let payload
           try { payload = JSON.parse(body.toString('utf8')) } catch { respond(400, { error: 'invalid JSON' }); return }
-          handleEventOnce(payload?.event)
+          Promise.resolve(sessionRecovery).then(() => stopped
+            ? { status: 503, error: 'WordPress platform stopped' }
+            : handleEventOnce(payload?.event))
             .then(({ status, ...rest }) => respond(status, rest))
             .catch((error) => respond(500, { error: asError(error).message }))
         })
@@ -1054,10 +1195,19 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
         server.listen(Number(ingress.url.port), ingress.url.hostname, resolve)
       })
       runtime.markChatPlatformReady?.(PLATFORM_ID, true)
+      // Older Roadie does not supply the startup recovery barrier or callback.
+      if (!sessionRecovery && savedRuns.size) later(() => onRecoveryComplete({ reattached: [], resumed: [] }))
       return {
         address: server.address(),
         delivery,
+        resolveRuntime,
+        onRecoveryComplete,
         stop: async () => {
+          stopped = true
+          for (const timer of timers) clearTimeout(timer)
+          timers.clear()
+          savedRuns.clear()
+          openRuns.clear()
           runtime.markChatPlatformReady?.(PLATFORM_ID, false)
           for (const state of states.values()) {
             state.threadState.thread.interactions.dispose()
@@ -1065,7 +1215,10 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
           }
           states.clear()
           wakes.clear()
-          await new Promise((resolve) => server.close(resolve))
+          await new Promise((resolve) => {
+            server.close(resolve)
+            server.closeAllConnections()
+          })
         },
       }
     },

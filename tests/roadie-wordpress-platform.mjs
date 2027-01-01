@@ -143,7 +143,7 @@ export async function prepareChatAttachments([{ name, mimetype, bytes }]) {
     : { images: [], context: '<attachment>' + bytes.toString() + '</attachment>' }
 }
 export function getOrCreateRuntime(input) {
-  calls.push(['getOrCreateRuntime', { threadId: input.threadId, channelId: input.channelId, projectDirectory: input.projectDirectory }])
+  calls.push(['getOrCreateRuntime', { threadId: input.threadId, channelId: input.channelId, projectDirectory: input.projectDirectory, ...(input.sessionId ? { sessionId: input.sessionId } : {}) }])
   let rt = runtimes.get(input.threadId)
   if (!rt) {
     rt = { incoming: [], aborted: [] }
@@ -681,12 +681,75 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   const unlinked = await filters.person(null, { actor: { platform: 'wordpress', id: '99' }, context: { channelId: 'C1' } })
   assert.equal(unlinked.allowed, false)
 
-  // A fresh platform has no prior turns or state for this persisted thread.
+  stage = 'chat run recovery'
+  for (const id of ['orphan', 'legacy', 'takeover']) {
+    assert.equal((await post(turnEvent(id, `claim-${id}`, { conversation: id, writeUrl }))).status, 200)
+  }
+  const runFile = path.join(temp, 'wordpress-open-runs.json')
+  const saved = () => JSON.parse(fs.readFileSync(runFile, 'utf8'))
+  assert.equal(fs.statSync(runFile).mode & 0o777, 0o600)
+  assert(saved().some((run) => run.runId === 'run_media' && run.writeUrl === writeUrl))
+  const restart = async (sessionRecovery) => {
+    await handle.stop()
+    const platform = plugin.createWordPressPlatform({ configPath, runtimeApi: stub })
+    handle = await platform.definition.start({ sessionRecovery })
+    assert(!(handle instanceof Error), String(handle))
+    return platform
+  }
+  const recovery = Promise.withResolvers()
+  let restarted = await restart(recovery.promise)
+  const mediaThread = 'wordpress:site:media'
+  stub.threadSessions.set(mediaThread, 'surviving-session')
+  const surviving = await handle.resolveRuntime(mediaThread)
+  assert.equal(surviving, stub.runtimes.get(mediaThread))
+  assert.equal(stub.calls.at(-1)[1].sessionId, 'surviving-session')
+  assert.equal(await handle.resolveRuntime('wordpress:site:unknown'), undefined)
+  const afterRestart = posted.length
+  const writesFor = (id) => posted.slice(afterRestart).filter(({ body }) => body.input.run_id === id).map(({ body }) => body.input)
+  const waitFor = async (condition) => {
+    for (let n = 0; n < 200 && !condition(); n++) await new Promise((resolve) => setTimeout(resolve, 25))
+    assert(condition(), 'timed out waiting for recovery write')
+  }
+  const assertInterrupted = (id) => {
+    const writes = writesFor(id)
+    const messages = writes.flatMap((input) => input.messages ?? [])
+    assert.equal(messages.length, 1)
+    assert.equal(messages[0].schema, undefined)
+    assert.equal(messages[0].content, 'This reply was cut off when the agent restarted. Send a message to continue.')
+    assert.equal(writes.at(-1).status, 'interrupted')
+  }
+
+  // A failed status write retries in-process without repeating the message.
+  respond = (response, body) => body.input.run_id === 'orphan' && body.input.status === 'interrupted'
+    ? answer(500, {})(response) : accept(response, body)
+  handle.onRecoveryComplete({ reattached: [mediaThread], resumed: ['wordpress:site:legacy', 'wordpress:site:takeover'] })
+  recovery.resolve()
+  await waitFor(() => writesFor('orphan').some(({ status }) => status === 'interrupted'))
+  assert(saved().some((run) => run.runId === 'orphan'))
+  respond = accept
+  await surviving.chat.interactions.question({ ...interaction, requestId: 'recovered-question', input: { questions: [nameQuestion] } })
+  const [question] = writesFor('run_media')[0].messages
+  assert.equal(question.type, 'input_required')
+  const { threadState } = restarted.states.get(mediaThread)
+  assert(threadState.takeAnswer(threadState.currentRun(), question.id))
+  await surviving.chat.sendPart('Reply after restart')
+  await restarted.sessionStateChanged('completed', { threadId: mediaThread, sessionId: 'surviving-session' })
+  assert.deepEqual(writesFor('run_media').slice(-2).map((input) => [input.claim_token, input.messages?.[0].content ?? input.status]), [
+    ['tok_media', 'Reply after restart'], ['tok_media', 'completed'],
+  ])
+  assert(!saved().some((run) => run.runId === 'run_media'))
+  await waitFor(() => !saved().some((run) => run.runId === 'orphan'))
+  assertInterrupted('orphan')
+  assert.equal(writesFor('legacy').length, 0, 'a resumed run is left alone')
+
+  restarted = await restart()
+  assert.equal((await restarted.handleEvent(turnEvent('replacement', 'claim-replacement', { conversation: 'takeover', writeUrl }))).status, 200)
+  await waitFor(() => !saved().some((run) => run.runId === 'legacy'))
+  assertInterrupted('legacy')
+  assert.deepEqual(writesFor('takeover').map((input) => input.status ?? input.events?.[0].type), ['run_superseded', 'completed'])
+
+  // Runtime delivery can also open a site run on a thread with no saved run.
   stage = 'runtime delivery after restart'
-  await handle.stop()
-  const restarted = plugin.createWordPressPlatform({ configPath, runtimeApi: stub })
-  handle = await restarted.definition.start()
-  assert.equal(restarted.states.size, 0)
   const wakeThread = 'wordpress:site:persisted-wake'
   stub.threadSessions.set(wakeThread, 'sleep-session')
   const wake = { threadId: wakeThread, sleep: { session_id: 'sleep-session', delivery_id: 'sleep-1', wake_at: new Date(), reason: 'check CI' } }
