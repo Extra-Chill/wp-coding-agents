@@ -748,6 +748,19 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assertInterrupted('legacy')
   assert.deepEqual(writesFor('takeover').map((input) => input.status ?? input.events?.[0].type), ['run_superseded', 'completed'])
 
+  // A run the site no longer has is dropped after one refusal, and a damaged file doesn't stop the chat.
+  assert.equal((await restarted.handleEvent(turnEvent('deleted', 'claim-deleted', { conversation: 'deleted', writeUrl }))).status, 200)
+  respond = (response, body) => body.input.run_id === 'deleted'
+    ? answer(404, { error: { code: 'agents_chat_run_not_found' } })(response) : accept(response, body)
+  const beforeRefusal = posted.length
+  await restart()
+  await waitFor(() => !saved().some((run) => run.runId === 'deleted'))
+  await new Promise((resolve) => setTimeout(resolve, 1500))
+  assert.equal(posted.slice(beforeRefusal).filter(({ body }) => body.input.run_id === 'deleted').length, 1)
+  respond = accept
+  fs.writeFileSync(runFile, '{"cut')
+  restarted = await restart()
+
   // Runtime delivery can also open a site run on a thread with no saved run.
   stage = 'runtime delivery after restart'
   const wakeThread = 'wordpress:site:persisted-wake'

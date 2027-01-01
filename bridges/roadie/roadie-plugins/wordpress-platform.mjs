@@ -70,6 +70,9 @@ const MAX_BODY_BYTES = 512 * 1024 + 32
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
 const RUN_RENEW_MS = 5 * 60 * 1000
 const RECOVERY_RETRY_MS = 1000
+const MAX_RECOVERY_RETRY_MS = 5 * 60 * 1000
+// The site no longer has the run, or this claim can't write to it. Trying again can't change that.
+const LOST_RUN_CODES = new Set(['agents_chat_run_not_found', 'agents_chat_run_claim_forbidden'])
 const RESTART_MESSAGE = 'This reply was cut off when the agent restarted. Send a message to continue.'
 const SIGNATURE_TOLERANCE_SECONDS = 300
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]']
@@ -660,11 +663,17 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
   const rememberRun = (state, run) => {
     Object.assign(run, { contextKey: state.contextKey, conversationId: state.conversationId })
     openRuns.set(runKey(run), run)
-    saveRuns()
+    // The turn can go on without a copy on disk. It only can't be recovered after a restart.
+    try { saveRuns() } catch (error) { console.error(`Could not save open WordPress chat runs: ${error.code ?? 'unknown error'}`) }
   }
-  const later = (fn) => {
+  const forgetRun = (run) => {
+    if (openRuns.get(runKey(run)) !== run) return
+    openRuns.delete(runKey(run))
+    try { saveRuns() } catch (error) { openRuns.set(runKey(run), run); throw error }
+  }
+  const later = (fn, tries = 0) => {
     if (stopped) return
-    const timer = setTimeout(() => { timers.delete(timer); fn() }, RECOVERY_RETRY_MS)
+    const timer = setTimeout(() => { timers.delete(timer); fn() }, Math.min(RECOVERY_RETRY_MS * 2 ** tries, MAX_RECOVERY_RETRY_MS))
     timers.add(timer)
     timer.unref()
   }
@@ -675,8 +684,10 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       runs = JSON.parse(fs.readFileSync(runFile, 'utf8'))
     } catch (error) {
       if (error.code === 'ENOENT') return
-      throw new Error('Could not read saved WordPress chat runs')
+      console.error('Could not read saved WordPress chat runs; starting without them')
+      return
     }
+    if (!Array.isArray(runs)) return
     for (const run of runs) {
       openRuns.set(runKey(run), run)
       const threadId = threadIdFor(run.contextKey, run.conversationId)
@@ -693,25 +704,23 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     const writeStatus = writer.status
     // A terminal write may have applied even if its response was lost. The
     // site returns the existing terminal status if we retry it.
-    writer.status = async (run, status, { retry = true } = {}) => {
+    writer.status = async (run, status, { retry = true, tries = 0 } = {}) => {
       const key = runKey(run)
       const terminal = TERMINAL_STATUSES.has(status)
       try {
         const result = await writeStatus(run, status)
         if (TERMINAL_STATUSES.has(result?.status)) {
-          if (openRuns.get(key) === run) {
-            openRuns.delete(key)
-            try { saveRuns() } catch (error) { openRuns.set(key, run); throw error }
-          }
+          forgetRun(run)
           threadState.markFinalized(run.runId)
         } else if (terminal) {
           throw new Error('WordPress did not confirm a terminal run status')
         }
         return result
       } catch (error) {
-        if (terminal && retry) later(() => {
-          if (openRuns.get(key) === run) void writer.status(run, status).catch(() => {})
-        })
+        if (LOST_RUN_CODES.has(error.code)) forgetRun(run)
+        else if (terminal && retry) later(() => {
+          if (openRuns.get(key) === run) void writer.status(run, status, { tries: tries + 1 }).catch(() => {})
+        }, tries)
         throw error
       }
     }
@@ -1141,13 +1150,19 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
           // Stable across retries (including a restart after a lost response).
           await writer.append(run, [{ id: `wordpress-restart-${run.runId}`, role: 'assistant', content: RESTART_MESSAGE }])
         } catch (error) {
-          if (error.code !== 'agents_chat_run_already_finished') throw error
+          // A finished run or a deleted conversation takes no message, but the run can still be ended.
+          if (!['agents_chat_run_already_finished', 'agents_chat_run_session_not_found'].includes(error.code)) throw error
         }
         notified = true
       }
       if (stillOrphaned()) await writer.status(run, 'interrupted', { retry: false })
     }
-    const attempt = () => { void interrupt().catch(() => later(attempt)) }
+    const attempt = (tries = 0) => {
+      void interrupt().catch((error) => {
+        if (LOST_RUN_CODES.has(error.code)) forgetRun(run)
+        else later(() => attempt(tries + 1), tries)
+      }).catch(() => later(() => attempt(tries + 1), tries))
+    }
     attempt()
   }
 
