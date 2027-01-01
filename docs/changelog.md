@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.18.20] - 2027-01-01
+
+### Changed
+- Update homeboy to 0.580.0
+  - expose review, upgrade, and ship timings in run hotspots
+
+### Fixed
+- use WordPress display names for chat actors
+
 ## [5.18.19] - 2027-01-01
 
 ### Changed
