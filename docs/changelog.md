@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.18.22] - 2027-01-01
+
+### Fixed
+- keep homeboy on the service PATH when an unattended upgrade runs
+
 ## [5.18.21] - 2027-01-01
 
 ### Changed
