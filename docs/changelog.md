@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.23] - 2027-01-01
+
+### Changed
+- Update homeboy to 0.580.1
+  - suggest a regate where the Cook's gates ran
+
 ## [5.18.22] - 2027-01-01
 
 ### Fixed
