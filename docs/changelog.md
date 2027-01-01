@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.18.21] - 2027-01-01
+
+### Changed
+- Update data-machine to 0.322.2
+- Update @extrachill/roadie to 0.116.0
+  - expose waits, turn steps, and aborts to chat platforms
+
 ## [5.18.20] - 2027-01-01
 
 ### Changed
