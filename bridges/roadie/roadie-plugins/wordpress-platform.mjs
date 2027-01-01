@@ -154,7 +154,9 @@ export function validateEvent(event) {
     ? event.conversation_history.filter((entry) => ['user', 'assistant'].includes(entry?.role) && typeof entry.content === 'string')
     : []
   const context = event.type === 'chat_message' && typeof event.context === 'string' ? event.context : ''
-  return { type: event.type, conversationId: event.conversation_id, message: event.message, attributes, attachments, history, context }
+  const displayName = typeof attributes.actor_display_name === 'string' ? attributes.actor_display_name.trim() : ''
+  const actorName = displayName || `wp-user-${attributes.actor_user_id}`
+  return { type: event.type, conversationId: event.conversation_id, message: event.message, attributes, actorName, attachments, history, context }
 }
 
 // `siteUrl` is any URL the site itself generated, such as the run-write URL.
@@ -766,7 +768,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     const sessionId = await runtime.getThreadSession?.(thread.id)
     let intake = { outcome: 'respond' }
     if (parsed) {
-      const actor = { platform: PLATFORM_ID, id: parsed.attributes.actor_user_id, name: `wp-user-${parsed.attributes.actor_user_id}` }
+      const actor = { platform: PLATFORM_ID, id: parsed.attributes.actor_user_id, name: parsed.actorName }
       const scope = { platform: PLATFORM_ID, spaceId: state.contextKey, threadId: thread.id }
       const hasSession = Boolean(sessionId)
       const admission = await runtime.readConversationAdmission?.(scope)
@@ -807,7 +809,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       prompt: parts || siteContext ? [prompt, ...(parts?.context ?? []), siteContext].filter(Boolean).join('\n\n') : prompt,
       ...(parts?.images.length ? { images: parts.images } : {}),
       userId: parsed.attributes.actor_user_id,
-      username: `wp-user-${parsed.attributes.actor_user_id}`,
+      username: parsed.actorName,
       actorPlatform: PLATFORM_ID,
       sourceThreadId: state.threadState.thread.id,
       sourceChannelId: state.threadState.thread.parentId,

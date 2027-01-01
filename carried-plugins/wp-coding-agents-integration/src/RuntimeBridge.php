@@ -45,6 +45,8 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 		private const BINDINGS_SUFFIX = 'wp_coding_agents_runtime_' . 'conversations';
 		private const SCHEMA_VERSION = 7;
 		private const MAX_ENVELOPE_BYTES = 8192;
+		public const MAX_ATTRIBUTES = 8;
+		public const MAX_ATTRIBUTE_BYTES = 191;
 		/** A chat turn holds a person's whole message, up to 64 KB before JSON escapes it. */
 		private const MAX_CHAT_ENVELOPE_BYTES = 524288;
 		private const STALLED_SECONDS = 60;
@@ -239,10 +241,10 @@ if ( ! class_exists( 'WpCodingAgents_Inbound_Events', false ) ) {
 			}
 			if ( ! preg_match( '/^[a-z0-9][a-z0-9_-]{0,63}$/', $normalized['source'] ) || strlen( $normalized['external_id'] ) > 191 || strlen( $normalized['runtime_id'] ) > 191 ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event has invalid identifiers.', array( 'status' => 400 ) ); }
 			$attributes = $event['attributes'] ?? array();
-			if ( ! is_array( $attributes ) || count( $attributes ) > 8 ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event has invalid attributes.', array( 'status' => 400 ) ); }
+			if ( ! is_array( $attributes ) || count( $attributes ) > self::MAX_ATTRIBUTES ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event has invalid attributes.', array( 'status' => 400 ) ); }
 			$clean_attributes = array();
 			foreach ( $attributes as $key => $value ) {
-				if ( ! is_string( $key ) || ! preg_match( '/^[a-z][a-z0-9_]{0,63}$/', $key ) || ! is_string( $value ) || '' === $value || strlen( $value ) > 191 ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event has invalid attributes.', array( 'status' => 400 ) ); }
+				if ( ! is_string( $key ) || ! preg_match( '/^[a-z][a-z0-9_]{0,63}$/', $key ) || ! is_string( $value ) || '' === $value || strlen( $value ) > self::MAX_ATTRIBUTE_BYTES ) { return new WP_Error( 'wp_coding_agents_inbound_invalid_event', 'Verified event has invalid attributes.', array( 'status' => 400 ) ); }
 				if ( in_array( $key, array( 'authorization', 'signature', 'signing_secret', 'token', 'raw_body', 'raw_payload' ), true ) ) { continue; }
 				$clean_attributes[ $key ] = $value;
 			}
@@ -960,7 +962,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				'message' => $message,
 				'context' => $input['context_sections'] ?? null,
 				'attachments' => $attachments,
-				'attributes' => $attributes,
+				'attributes' => self::with_actor_name( $attributes, $actor ),
 				// The agent decides whether this message is for it, by what its team wrote.
 				'judge' => true === ( $input['judge'] ?? null ) ? array( 'criteria' => (string) self::text( $input['judge_criteria'] ?? null ) ) : null,
 			) );
@@ -1186,7 +1188,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				'conversation_id' => $session_id,
 				'runtime_id' => $runtime_id,
 				'message' => 'input',
-				'attributes' => array( 'run_id' => $run_id, 'actor_user_id' => (string) $actor, 'queued_message_id' => $queued_id ),
+				'attributes' => self::with_actor_name( array( 'run_id' => $run_id, 'actor_user_id' => (string) $actor, 'queued_message_id' => $queued_id ), $actor ),
 			) );
 		}
 
@@ -1206,7 +1208,7 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				'conversation_id' => $session_id,
 				'runtime_id' => $mapping['runtime_id'],
 				'message' => 'cancel',
-				'attributes' => array( 'run_id' => $run_id, 'actor_user_id' => (string) $actor ),
+				'attributes' => self::with_actor_name( array( 'run_id' => $run_id, 'actor_user_id' => (string) $actor ), $actor ),
 			) );
 			if ( is_wp_error( $queued ) ) { return $queued; }
 			return array( 'run_id' => $run_id, 'session_id' => $session_id, 'status' => 'cancelling' );
@@ -1380,6 +1382,20 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 				}
 			}
 			return $user_id;
+		}
+
+		private static function with_actor_name( array $attributes, int $actor ): array {
+			// Display metadata must not displace attributes that control the turn.
+			if ( count( $attributes ) >= WpCodingAgents_Inbound_Events::MAX_ATTRIBUTES ) { return $attributes; }
+			$user = get_userdata( $actor );
+			$name = wp_strip_all_tags( html_entity_decode( $user->display_name ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+			$name = preg_replace( '/[\p{Z}\p{Cc}]+/u', ' ', $name ) ?? '';
+			$name = substr( trim( $name ), 0, WpCodingAgents_Inbound_Events::MAX_ATTRIBUTE_BYTES );
+			// Remove a partial UTF-8 character if the byte cut split one.
+			while ( ! preg_match( '//u', $name ) ) { $name = substr( $name, 0, -1 ); }
+			$name = rtrim( $name );
+			if ( '' !== $name ) { $attributes['actor_display_name'] = $name; }
+			return $attributes;
 		}
 
 		/** Whether the agent is routed to a runtime by this site, without trusting client hints. */

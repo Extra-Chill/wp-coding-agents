@@ -197,6 +197,8 @@ function dbDelta( string $sql ): void {}
 function wp_doing_cron(): bool { return false; }
 function did_action( string $hook ): int { return 0; }
 function get_current_user_id(): int { global $current_user_id; return $current_user_id; }
+function get_userdata( int $id ): object|false { return isset( $GLOBALS['display_names'][ $id ] ) ? (object) array( 'display_name' => $GLOBALS['display_names'][ $id ] ) : false; }
+function wp_strip_all_tags( string $text ): string { return strip_tags( $text ); }
 function wp_set_current_user( int $id ): void { $GLOBALS['current_user_id'] = $id; }
 function current_user_can( string $capability ): bool { global $current_user_id; return 'manage_options' === $capability && in_array( $current_user_id, array( 7, 8 ), true ); }
 function get_current_blog_id(): int { return 42; }
@@ -262,7 +264,8 @@ add_filter( 'wp_coding_agents_inbound_event_adapter_config', static function( ar
 	return $config;
 }, 10, 2 );
 
-$turn = array( 'agent' => 'site-agent', 'message' => 'deploy the fix', 'run_id' => 'run_0001', 'session_id' => null, '_agents_run_claim_token' => 'claim-token-0001', 'attachments' => array( array( 'type' => 'image', 'url' => 'https://example.com/a.png' ) ) );
+$display_names = array( 7 => "<b>Ada</b>\r\nLovelace&#8232;" );
+$turn = array( 'actor_display_name' => 'Client name', 'agent' => 'site-agent', 'message' => 'deploy the fix', 'run_id' => 'run_0001', 'session_id' => null, '_agents_run_claim_token' => 'claim-token-0001', 'attachments' => array( array( 'type' => 'image', 'url' => 'https://example.com/a.png' ) ) );
 
 $assert( 'an unconfigured agent is untouched', null === apply_filters( 'wp_agent_chat_handler', null, array( 'agent' => 'other-agent', 'message' => 'hi' ) ) );
 $existing = static function (): void {};
@@ -288,6 +291,7 @@ $started = WP_Agent_Chat_Run_Control::start_run( $turn['run_id'], $session_id, a
 $assert( 'the session-less turn creates a canonical session owned by the caller so start_run succeeds', is_array( $started ) && 'running' === $started['status'] && 'site-agent' === $store->sessions[ $session_id ]['agent_slug'] );
 $envelope = json_decode( $wpdb->rows[0]['envelope'] ?? '', true );
 $assert( 'the event carries conversation_id = WP session_id, the message, the acting user, and the run_id', is_array( $envelope ) && 'agents-chat' === $envelope['source'] && 'chat_message' === $envelope['type'] && $session_id === $envelope['conversation_id'] && 'runtime-chat-1' === $envelope['runtime_id'] && 'deploy the fix' === $envelope['message'] && 'run_0001' === $envelope['attributes']['run_id'] && '7' === $envelope['attributes']['actor_user_id'] && 'site-agent' === $envelope['attributes']['agent'] );
+$assert( 'the turn uses the authenticated user’s display name, without markup or line breaks', 'Ada Lovelace' === ( $envelope['attributes']['actor_display_name'] ?? null ) );
 $assert( 'the event carries the attachments', is_array( $envelope ) && array( array( 'type' => 'image', 'url' => 'https://example.com/a.png' ) ) === $envelope['attachments'] );
 $assert( 'the event hands the run claim token to the claiming runtime (agents-api#585)', is_array( $envelope ) && 'claim-token-0001' === $envelope['attributes']['claim_token'] );
 $assert( 'the event carries the run-write URL next to the claim token (#1110)', 'https://site.example/wp-json/wp-coding-agents/v1/run-write' === ( $envelope['attributes']['run_write_url'] ?? null ) );
@@ -324,8 +328,11 @@ $assert( 'a replayed run_id stays a single durable event', is_array( $replay ) &
 $saved = static fn(): array => array_map( static fn( array $message ): array => array( $message['role'], $message['content'], $message['metadata']['author_id'] ), $store->sessions[ $session_id ]['messages'] );
 $assert( 'the message is saved once, as its author, even when the turn is replayed (#1091)', array( array( 'user', 'deploy the fix', '7' ) ) === $saved() );
 
+$display_names[7] = str_repeat( 'é', 100 );
 $second = call_user_func( $handler, array( 'agent' => 'site-agent', 'message' => 'and run the tests', 'run_id' => 'run_0002', 'session_id' => $session_id, '_agents_run_claim_token' => str_repeat( 'x', 192 ) ) );
 $second_envelope = json_decode( $wpdb->rows[1]['envelope'] ?? '', true );
+$assert( 'a long display name is truncated to fit without splitting a UTF-8 character', str_repeat( 'é', 95 ) === ( $second_envelope['attributes']['actor_display_name'] ?? null ) );
+$display_names[7] = 'Ada Lovelace';
 $assert( 'an oversized claim token is dropped rather than failing the durable turn', is_array( $second_envelope ) && ! isset( $second_envelope['attributes']['claim_token'] ) );
 $assert( 'a continuing turn reuses the persisted mapping', is_array( $second ) && 2 === count( $wpdb->rows ) && 1 === count( $wpdb->maps ) && $session_id === $second['session_id'] && is_array( $second_envelope ) && $session_id === $second_envelope['conversation_id'] && 'runtime-chat-1' === $second_envelope['runtime_id'] && ! isset( $second_envelope['attachments'] ) );
 
@@ -365,6 +372,7 @@ $cancel_handler = apply_filters( 'wp_agent_chat_run_cancel_handler', null, array
 $assert( 'cancellation of a mapped session gets the runtime cancel handler', is_callable( $cancel_handler ) );
 $cancelled = call_user_func( $cancel_handler, array( 'run_id' => 'run_0001', 'session_id' => $session_id ) );
 $cancel_envelope = json_decode( $wpdb->rows[2]['envelope'] ?? '', true );
+$assert( 'the cancellation carries the acting user’s display name', 'Ada Lovelace' === ( $cancel_envelope['attributes']['actor_display_name'] ?? null ) );
 $assert( 'cancellation enqueues a chat_cancel event on the same conversation and returns cancelling', is_array( $cancelled ) && 'cancelling' === $cancelled['status'] && 3 === count( $wpdb->rows ) && is_array( $cancel_envelope ) && 'chat_cancel' === $cancel_envelope['type'] && $session_id === $cancel_envelope['conversation_id'] && 'runtime-chat-1' === $cancel_envelope['runtime_id'] && 'run_0001' === $cancel_envelope['attributes']['run_id'] );
 
 // Answers to a waiting run (#778): agents/queue-chat-message routes to this
@@ -380,6 +388,7 @@ $queued_answer = call_user_func( $queue_handler, array( 'agent' => 'site-agent',
 $input_envelope = json_decode( $wpdb->rows[3]['envelope'] ?? '', true );
 $assert( 'the answer is stored through the canonical queue contract', 1 === count( \AgentsAPI\AI\WP_Agent_Chat_Run_Control::$queue_calls ) && 'blue' === \AgentsAPI\AI\WP_Agent_Chat_Run_Control::$queue_calls[0]['input']['message'] && array( 'type' => 'user', 'key' => '7' ) === \AgentsAPI\AI\WP_Agent_Chat_Run_Control::$queue_calls[0]['owner'] );
 $assert( 'the canonical queue result returns to the client', is_array( $queued_answer ) && 'queued_abc' === $queued_answer['queued_message_id'] && 'queued' === $queued_answer['status'] && 'run_0001' === $queued_answer['run_id'] );
+$assert( 'queued input carries the acting user’s display name', 'Ada Lovelace' === ( $input_envelope['attributes']['actor_display_name'] ?? null ) );
 $assert( 'a chat_input event wakes the claiming runtime for the same run', 4 === count( $wpdb->rows ) && is_array( $input_envelope ) && 'chat_input' === $input_envelope['type'] && 'input-queued_abc' === $input_envelope['external_id'] && $session_id === $input_envelope['conversation_id'] && 'runtime-chat-1' === $input_envelope['runtime_id'] && 'run_0001' === $input_envelope['attributes']['run_id'] && '7' === $input_envelope['attributes']['actor_user_id'] && 'queued_abc' === $input_envelope['attributes']['queued_message_id'] );
 $assert( 'the answer is saved after the turns it follows', array( array( 'user', 'deploy the fix', '7' ), array( 'user', 'and run the tests', '7' ), array( 'user', 'blue', '7' ) ) === $saved() );
 $assert( 'the runtime wake was scheduled for the queued answer', false !== wp_next_scheduled( 'wp_coding_agents_runtime_wake', array( 'runtime-chat-1', 'inbound_event' ) ) );
@@ -613,13 +622,15 @@ $room_turn = static function( string $slug, string $run_id, array $extra = array
 $asked = array( 'client_context' => array( 'runtime_id' => 'user-7-host', 'request_id' => 'message-1' ) );
 $claim_room = static fn( string $session_id = 'ctx-room', string $request_id = 'message-1' ): mixed => $ability( 'claim-runtime-turn', array( 'runtime_id' => 'user-7-host', 'session_id' => $session_id, 'request_id' => $request_id, 'lease_seconds' => 900 ) );
 foreach ( array( 'plain-one', 'plain-two' ) as $slug ) {
-	$pending = $room_turn( $slug, 'run_room_' . $slug, $asked );
+	$pending = $room_turn( $slug, 'run_room_' . $slug, $asked + array( 'workspace' => array( 'workspace_id' => '1' ) ) );
 	$other_room = $claim_room( 'another-room' );
 	$other_message = $claim_room( 'ctx-room', 'message-2' );
 	$current_user_id = 8;
 	$stolen = $claim_room();
 	$current_user_id = 7;
 	$claimed = $claim_room();
+	$attrs = $claimed['claim']['event']['attributes'] ?? array();
+	$assert( "a full turn for $slug keeps its existing attributes instead of adding a display name", 8 === count( $attrs ) && '1' === ( $attrs['workspace_id'] ?? null ) && ! isset( $attrs['actor_display_name'] ) );
 	$leases = array_column( $wpdb->rows, 'lease_expires_at', 'id' );
 	$assert( "the claim of $slug is held for as long as its owner asked", abs( strtotime( ( $leases[ $claimed['claim']['id'] ?? 0 ] ?? '' ) . ' UTC' ) - time() - 900 ) < 30 );
 	$ack = array( 'claim_id' => $claimed['claim']['id'] ?? 0, 'lease_token' => $claimed['claim']['lease_token'] ?? '' );
