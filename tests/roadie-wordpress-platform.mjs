@@ -521,6 +521,8 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assert.equal(chat.setWait, undefined, 'old sites keep the legacy sleep renderer')
   assert.equal(chat.updateTurnStep, undefined, 'old sites receive no private tool envelopes')
   await chat.sendNotice('-# Woke at <t:1760000000:R>')
+  await chat.sendPart('-# Done\n```diff\n-# old comment\n```\nUse `<@123>`.')
+  assert(JSON.stringify(readState().messages).includes(JSON.stringify('Done\n```diff\n-# old comment\n```\nUse `<@123>`.')), 'code in a reply stays as written')
   assert.equal(readState().events.at(-1).message, 'Woke at 2025-10-09T08:53:20.000Z')
   assert.deepEqual(stub.calls.filter(([name]) => name === 'intake').at(-1)[1].actor, { platform: 'wordpress', id: '7', name: 'wp-user-7' })
   assert(!readState().events.some((event) => event.type === 'run_superseded' && event.metadata.next_run_id === 'run_2'), 'an already-finalized run is not superseded again')
@@ -932,7 +934,7 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   const batches = presentationWrites.flatMap(({ input }) => input.messages ? [input.messages] : [])
   assert.deepEqual(batches.map((batch) => batch.length), [1, 1, 3])
   assert.equal(batches[0][0].id, batches[1][0].id)
-  assert.deepEqual(presentationWrites.filter(({ input }) => input.label).map(({ input }) => input.label), ['bash: Run a shell command', 'read: Read a file'])
+  assert.deepEqual(presentationWrites.filter(({ input }) => input.label).map(({ input }) => input.label), ['Running a command', 'Reading a file'])
   assert.deepEqual(readState().statusLog.at(-1), { run_id: 'native-3', status: 'completed' }, 'a failed final activity write does not fail the turn')
 
   for (const [target, send, error] of [[{ kind: 'channel' }, {}, /channel/], [payload, { filePaths: ['a'] }, /files/], [payload, { wait: true }, /wait/], [{ kind: 'thread', threadId: 'wordpress:site:unmapped' }, {}, /Could not open/]]) {

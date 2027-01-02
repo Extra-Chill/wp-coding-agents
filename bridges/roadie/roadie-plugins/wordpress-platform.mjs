@@ -364,10 +364,18 @@ const NOTICE_ID = 'notice-'
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'budget_exceeded', 'stalled'])
 
 // Strip native Discord tokens carried by older Roadie renderers, not Markdown.
-const plainChat = (text) => text.replace(/<t:(\d+)(?::[tTdDfFR])?>/g, (_, epoch) => {
+const withoutDiscordTokens = (text) => text.replace(/<t:(\d+)(?::[tTdDfFR])?>/g, (_, epoch) => {
   const date = new Date(Number(epoch) * 1000)
   return Number.isFinite(+date) ? date.toISOString() : ''
 }).replace(/<a?:([\w]+):\d+>/g, ':$1:').replace(/<[@#][!&]?\d+>/g, '').replace(/^-# /gm, '')
+// Code stays as written: a removed "# comment" in a diff starts with "-# " too.
+const plainChat = (text) => text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]+`)/).map((part, index) => index % 2 ? part : withoutDiscordTokens(part)).join('')
+
+// What a step does, for everyone in the conversation. Never add arguments or output.
+const STEP_LABELS = { bash: 'Running a command', read: 'Reading a file', write: 'Writing a file', edit: 'Editing a file', grep: 'Searching files', find: 'Searching files', ls: 'Listing files', task: 'Working with a helper' }
+// Steps are saved with the conversation, which the site reads in full.
+const MAX_STEP_INPUT_BYTES = 2 * 1024
+const MAX_STEP_OUTPUT_CHARS = 1000
 
 function chatFeatures(attributes) {
   return { wait: attributes.chat_wait === '1', steps: attributes.chat_steps === '1', activity: attributes.chat_activity === '1' }
@@ -442,20 +450,20 @@ function turnPresentation(writer, run) {
     update(step) {
       if (closing || disposed) return
       const tool = /^[\w.:-]{1,80}$/.test(step.tool) ? step.tool : 'tool'
-      const description = { bash: 'Run a shell command', read: 'Read a file', write: 'Write a file', edit: 'Edit a file' }
-      label = step.kind === 'tool' ? `${tool}: ${Object.hasOwn(description, tool) ? description[tool] : 'Use a tool'}` : 'Thinking'
+      label = step.kind === 'tool' ? (Object.hasOwn(STEP_LABELS, tool) ? STEP_LABELS[tool] : `Using ${tool}`) : 'Thinking'
       if (run.features.steps && step.kind === 'tool' && step.state !== 'pending' &&
           !(run.features.wait && /roadie_(?:cancel_)?sleep$/.test(tool))) {
         const id = 'step-' + crypto.createHash('sha256').update(JSON.stringify([run.runId, step.sessionId, step.id])).digest('hex')
         const payload = { tool_name: tool, tool_call_id: id, label }
         if (!confirmed.has(id)) {
           const input = step.input ?? {}
-          const parameters = Buffer.byteLength(JSON.stringify(input)) > 16 * 1024 ? { truncated: true } : input
+          const json = JSON.stringify(input)
+          const parameters = Buffer.byteLength(json) > MAX_STEP_INPUT_BYTES ? { truncated: true, preview: json.slice(0, MAX_STEP_OUTPUT_CHARS) } : input
           steps.set(id, { id, ...envelope('tool_call', '', { ...payload, parameters }) })
         }
         if (!confirmed.has(`${id}-result`) && (step.state === 'completed' || step.state === 'error')) {
           const output = step.result ?? ''
-          const content = output.length > 4000 ? `${output.slice(0, 4000)}… (truncated)` : output
+          const content = output.length > MAX_STEP_OUTPUT_CHARS ? `${output.slice(0, MAX_STEP_OUTPUT_CHARS)}… (truncated)` : output
           steps.set(`${id}-result`, { id: `${id}-result`, ...envelope('tool_result', content, { ...payload, success: step.state === 'completed' }), role: 'tool' })
         }
       }
@@ -695,7 +703,7 @@ export function createWordPressChatThread({ contextKey, conversationId, writer, 
       presentation?.dispose()
       currentRun = run
       // Roadie suppresses its legacy tool rendering when this hook exists.
-      presentation = run.features?.steps ? turnPresentation(writer, run) : undefined
+      presentation = run.features?.steps || run.features?.activity ? turnPresentation(writer, run) : undefined
       abortObserved = false
       actionIdle = false
       unconfirmed.clear()

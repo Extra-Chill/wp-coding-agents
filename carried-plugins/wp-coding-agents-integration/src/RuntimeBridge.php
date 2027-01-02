@@ -1027,7 +1027,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			// Older releases accept tool envelopes but do not protect their details.
 			if ( class_exists( WP_Agent_Transcript_Visibility::class ) ) { $features['chat_steps'] = '1'; }
 			if ( wp_get_ability( 'agents/set-chat-run-activity' ) ) { $features['chat_activity'] = '1'; }
-			return $features;
+			// A site can turn one off, for example `chat_steps` where saving every step costs too much.
+			return array_intersect_key( $features, array_filter( (array) apply_filters( 'wp_coding_agents_chat_features', $features ) ) );
 		}
 
 		/**
