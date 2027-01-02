@@ -751,6 +751,57 @@ wp --user=agent eval-file "$TMP/register-senders.php"
 wp --user=agent eval-file "$TMP/send-work.php"
 step 'an agent sends work to another channel only from its own claimed turn, and is called back with the reply'
 
+cat > "$TMP/batched-turn.php" <<'PHP'
+<?php
+$run = static function ( string $name, array $input ) {
+    $result = wp_get_ability( $name )->execute( $input );
+    if ( is_wp_error( $result ) ) { WP_CLI::error( $name . ': ' . $result->get_error_message() ); }
+    return $result;
+};
+$person = (string) get_current_user_id();
+$runtime = 'user-' . $person . '-lead';
+$channel = $run( 'agents/create-channel', array( 'name' => 'Batch test', 'agent' => 'lead', 'members' => array( 'user:' . $person ) ) )['channel']['id'];
+$session = $run( 'agents/create-conversation-session', array( 'main' => true, 'session_owner' => array( 'type' => 'channel', 'key' => (string) $channel ) ) )['session']['session_id'];
+$send = static fn( string $id, string $message, array $extra = array() ) => $run( 'agents/chat', $extra + array(
+    'run_id' => $id, 'agent' => 'lead', 'session_id' => $session, 'message' => $message,
+    'mentions' => array( array( 'type' => 'agent', 'id' => 'lead' ) ), 'client_context' => array( 'runtime_id' => $runtime ),
+) );
+$claim = static fn() => $run( 'wp-coding-agents/claim-runtime-turn', array( 'runtime_id' => $runtime, 'session_id' => $session ) )['claim'] ?? null;
+$ack = static fn( array $turn ) => $run( 'wp-coding-agents/ack-runtime-turn', array( 'claim_id' => $turn['id'], 'lease_token' => $turn['lease_token'] ) );
+$send( 'batch-first', 'Deploy to production.' );
+$first = $claim();
+if ( 'Deploy to production.' !== ( $first['event']['message'] ?? null ) ) { WP_CLI::error( 'The first turn was not claimed.' ); }
+$ack( $first );
+$address = array_intersect_key( $first['event']['attributes'], array( 'run_id' => true, 'claim_token' => true ) );
+$append = static fn( string $text ) => $run( 'agents/append-chat-run-messages', $address + array( 'messages' => array( array( 'role' => 'assistant', 'content' => $text ) ) ) );
+$waiting = array( 'Stop the deploy.', 'Use staging instead.', 'Let me know when it is ready.' );
+foreach ( $waiting as $index => $message ) {
+    $extra = 0 === $index ? array( 'attachments' => array( array( 'url' => 'https://example.test/plan.txt', 'name' => 'plan.txt' ) ) ) : array();
+    $result = $send( 'batch-waiting-' . $index, $message, $extra );
+    if ( empty( $result['queued'] ) ) { WP_CLI::error( 'The message did not wait for the active agent.' ); }
+    $append( 'Progress ' . $index );
+}
+$run( 'agents/set-chat-run-status', $address + array( 'status' => 'completed' ) );
+$next = $claim();
+$history = $next['event']['conversation_history'] ?? array();
+if ( array_slice( $waiting, 0, 2 ) !== array_column( $history, 'content' ) || $waiting[2] !== ( $next['event']['message'] ?? null )
+    || array( $person, $person ) !== array_column( $history, 'author_id' ) || array( 'plan.txt' ) !== ( $history[0]['attachment_names'] ?? null ) ) {
+    WP_CLI::error( 'The next turn did not receive the waiting messages in order with their author and attachment name: ' . wp_json_encode( $history ) );
+}
+$ack( $next );
+// No assistant reply marks the end of this turn: only its delivered input advances the cursor.
+$run( 'agents/set-chat-run-status', array_intersect_key( $next['event']['attributes'], $address ) + array( 'status' => 'completed' ) );
+$send( 'batch-follow-up', 'What is the status?' );
+$last = $claim();
+if ( 'What is the status?' !== ( $last['event']['message'] ?? null ) || ! empty( $last['event']['conversation_history'] ) ) {
+    WP_CLI::error( 'The follow-up turn repeated messages the agent had already received.' );
+}
+$ack( $last );
+$run( 'agents/set-chat-run-status', array_intersect_key( $last['event']['attributes'], $address ) + array( 'status' => 'completed' ) );
+PHP
+wp --user=agent eval-file "$TMP/batched-turn.php"
+step 'waiting chat messages reach the next runtime turn once, even when the runtime writes in between'
+
 cat > "$TMP/wake-channel-thread.php" <<'PHP'
 <?php
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;

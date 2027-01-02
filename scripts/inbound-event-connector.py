@@ -43,7 +43,7 @@ def claim_error(value, runtime_id):
     if not has_lease(value) or set(value) - {"attempts"} != {"id", "lease_token", "event"}:
         return "invalid claim envelope"
     event = value["event"]
-    if not isinstance(event, dict) or set(event) - {"attachments", "context", "conversation_history", "judge"} != REQUIRED or not all(isinstance(event[key], str) and len(event[key]) <= 65535 for key in REQUIRED - {"attributes"}):
+    if not isinstance(event, dict) or set(event) - {"attachments", "context", "conversation_history", "conversation_history_omitted", "judge"} != REQUIRED or not all(isinstance(event[key], str) and len(event[key]) <= 65535 for key in REQUIRED - {"attributes"}):
         return "invalid event fields"
     attachments = event.get("attachments", [])
     if not isinstance(attachments, list) or len(attachments) > 8 or not all(isinstance(entry, dict) and entry for entry in attachments):
@@ -55,11 +55,18 @@ def claim_error(value, runtime_id):
         return "invalid context field"
     if "conversation_history" in event:
         history = event["conversation_history"]
-        if (event["source"] != "agents-chat" or event["type"] != "chat_message" or not isinstance(history, list)
-                or not all(isinstance(entry, dict) and {"role", "content"} <= set(entry) <= {"role", "content", "agent_slug"}
+        authors = {"agent_slug", "author_id", "author_display_name"}
+        if (not chat_turn or not isinstance(history, list)
+                or not all(isinstance(entry, dict) and {"role", "content"} <= set(entry) <= authors | {"role", "content", "attachment_names"}
                            and entry["role"] in ("user", "assistant") and isinstance(entry["content"], str)
-                           and ("agent_slug" not in entry or isinstance(entry["agent_slug"], str)) for entry in history)):
+                           and all(isinstance(entry[key], str) for key in authors & set(entry))
+                           and isinstance(entry.get("attachment_names", []), list)
+                           and all(isinstance(name, str) for name in entry.get("attachment_names", [])) for entry in history)):
             return "invalid conversation history"
+    if "conversation_history_omitted" in event:
+        omitted = event["conversation_history_omitted"]
+        if not chat_turn or type(omitted) is not int or omitted <= 0:
+            return "invalid conversation history omission count"
     if "judge" in event:
         judge = event["judge"]
         if event["source"] != "agents-chat" or event["type"] != "chat_message" or not isinstance(judge, dict) or set(judge) != {"criteria"} or not isinstance(judge["criteria"], str):
