@@ -1433,7 +1433,6 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 			$runs_on_request = false;
 			$configured = self::configured_agents();
 			if ( isset( $configured[ $agent ] ) ) { return $configured[ $agent ]; }
-			if ( WpCodingAgents_Runtime_Pull::runs_on_site( $agent ) ) { return null; }
 			$registered = WpCodingAgents_Runtime_Pull::agents();
 			if ( isset( $registered[ $agent ] ) ) {
 				$runs_on_request = WpCodingAgents_Runtime_Pull::is_site_agent( $agent );
@@ -1515,18 +1514,8 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Chat', false ) ) {
 /** Agents, brought by a user or already on the site, whose runtimes pull turns through the Abilities REST API. */
 if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 	class WpCodingAgents_Runtime_Pull {
-		/** Slugs of the agents the site itself runs, whatever runtime asks for them. */
-		private const RUNS_ON_SITE_OPTION = 'wp_coding_agents_runs_on_site';
-
 		public static function register(): void {
 			add_action( 'wp_agents_api_init', array( self::class, 'register_agents' ), 100 );
-			add_action( 'wp_agents_api_init', array( self::class, 'register_site_meta' ), PHP_INT_MAX );
-			if ( defined( 'WP_CLI' ) && WP_CLI ) {
-				WP_CLI::add_command( 'coding-agents runs-on', array( self::class, 'cli_runs_on' ), array(
-					'shortdesc' => 'Read or set whether an agent stays on this site instead of using a runtime.',
-					'synopsis' => '<agent> [<placement>]',
-				) );
-			}
 			add_action( 'wp_agent_deleted', array( self::class, 'forget_deleted_agent' ) );
 			add_action( 'wp_abilities_api_categories_init', array( self::class, 'register_category' ) );
 			add_action( 'wp_abilities_api_init', array( self::class, 'register_abilities' ) );
@@ -1579,43 +1568,6 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 			return self::authenticated() && current_user_can( (string) apply_filters( 'wp_coding_agents_runtime_agent_capability', 'manage_options' ) );
 		}
 
-		public static function runs_on_site( string $slug ): bool {
-			return in_array( $slug, (array) get_option( self::RUNS_ON_SITE_OPTION, array() ), true );
-		}
-
-		/** The runtime keeps its registration, so it can finish what it was sent, and gets nothing new. */
-		private static function set_runs_on_site( string $slug, bool $on_site ): bool {
-			$slugs = (array) get_option( self::RUNS_ON_SITE_OPTION, array() );
-			if ( in_array( $slug, $slugs, true ) === $on_site ) { return true; }
-			return update_option( self::RUNS_ON_SITE_OPTION, $on_site ? array( ...$slugs, $slug ) : array_values( array_diff( $slugs, array( $slug ) ) ), false );
-		}
-
-		/** @param string[] $args */
-		public static function cli_runs_on( array $args ): void {
-			if ( ! self::can_register() ) { WP_CLI::error( 'You may not register runtime agents.' ); }
-			$slug = $args[0];
-			$placement = $args[1] ?? null;
-			if ( ! function_exists( 'wp_has_agent' ) || sanitize_title( $slug ) !== $slug || ! wp_has_agent( $slug ) ) { WP_CLI::error( 'Unknown agent: ' . $slug ); }
-			if ( ! in_array( $placement, array( null, 'site', 'default' ), true ) ) { WP_CLI::error( 'Placement must be site or default.' ); }
-			if ( 'site' === $placement && isset( WpCodingAgents_Runtime_Chat::configured_agents()[ $slug ] ) ) {
-				WP_CLI::error( 'An agent in the site\'s fixed runtime configuration cannot be marked to run on the site.' );
-			}
-			if ( null !== $placement && ! self::set_runs_on_site( $slug, 'site' === $placement ) ) { WP_CLI::error( 'Could not save the agent\'s placement.' ); }
-			WP_CLI::line( self::runs_on_site( $slug ) ? 'site' : 'default' );
-		}
-
-		/** Say so in each marked agent's definition, which `agents/list-accessible-agents` shows. */
-		public static function register_site_meta(): void {
-			foreach ( (array) get_option( self::RUNS_ON_SITE_OPTION, array() ) as $slug ) {
-				if ( ! wp_has_agent( $slug ) ) { continue; }
-				$args = wp_get_agent( $slug )->to_array();
-				unset( $args['meta']['wp_coding_agents_runtime_id'] );
-				$args['meta']['runs_on_site'] = true;
-				wp_unregister_agent( $slug );
-				wp_register_agent( $slug, $args );
-			}
-		}
-
 		public static function register_agents(): void {
 			foreach ( self::registrations() as $row ) {
 				if ( $row['site_agent'] || wp_has_agent( $row['agent_slug'] ) ) { continue; }
@@ -1655,7 +1607,6 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 		public static function forget_deleted_agent( string $slug ): void {
 			global $wpdb;
 			$wpdb->delete( WpCodingAgents_Inbound_Events::registrations_table(), array( 'agent_slug' => $slug, 'site_agent' => 1 ) );
-			self::set_runs_on_site( $slug, false );
 		}
 
 		/** @return array<string,mixed>|WP_Error */
@@ -1663,7 +1614,6 @@ if ( ! class_exists( 'WpCodingAgents_Runtime_Pull', false ) ) {
 			global $wpdb;
 			$user_id = get_current_user_id();
 			$slug = $input['agent_slug'];
-			if ( self::runs_on_site( $slug ) && 'remove' !== ( $input['operation'] ?? null ) ) { return self::conflict(); }
 			$table = WpCodingAgents_Inbound_Events::registrations_table();
 			$existing = self::registration( $slug );
 			if ( $existing && (int) $existing['user_id'] !== $user_id ) { return self::forbidden(); }
