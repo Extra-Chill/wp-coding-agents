@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.19.20] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.26
+  - prepare and submit a gate with fewer requests to the runner
+
 ## [5.19.19] - 2027-01-02
 
 ### Changed
