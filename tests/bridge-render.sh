@@ -89,8 +89,8 @@ source "$SCRIPT_DIR/bridges/_dispatch.sh"
 # /usr/bin; node-path resolution has dedicated coverage in path-helpers.sh.
 _resolve_node_bin_dir() { printf ''; }
 wp_cmd() {
-  [ "$1" = eval ] && [ "$3" = intelligence-chubes4 ] || return 1
-  printf '%s\n' '"Franklin"'
+  [ "$*" = "datamachine agents show intelligence-chubes4 --format=json" ] || return 1
+  printf '%s\n' '{"agent_name":"Franklin"}'
 }
 
 REDACTED_DIFF=$(printf '%s\n' ' Environment=ROADIE_BOT_TOKEN=secret-token' '         <key>ROADIE_BOT_TOKEN</key>' '         <string>secret-token</string>' | _redact_secret_diff)

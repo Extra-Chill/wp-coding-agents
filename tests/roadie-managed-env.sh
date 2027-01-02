@@ -423,9 +423,9 @@ Environment=DATAMACHINE_AGENT_SLUG=site-agent
 _roadie_install_upgrade_launchd() { :; }
 MULTISITE=true SITE_DOMAIN=site.test
 wp_cmd() {
-  [ "$1" = eval ] && [ "$3" = site-agent ] && [ "$4" = --url=site.test ] || return 2
+  [ "$*" = "datamachine agents show site-agent --format=json --url=site.test" ] || return 2
   [ "$lookup" != offline ] || return 1
-  printf '%s\n' "$lookup"
+  printf '{"agent_name":%s}\n' "$lookup"
 }
 while IFS='|' read -r lookup expected; do
   bridge_update_systemd >/dev/null

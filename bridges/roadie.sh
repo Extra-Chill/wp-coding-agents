@@ -2222,19 +2222,14 @@ _roadie_path_value() {
 # record, never from the slug or the current shell's attribution.
 _roadie_agent_display_name() {
   [ -n "${AGENT_SLUG:-}" ] || return 0
-  local site_args=() record_name
+  local site_args=() record
   [ "${MULTISITE:-false}" != true ] || site_args=("--url=$SITE_DOMAIN")
-  record_name="$(DRY_RUN=false wp_cmd eval '
-    $agent = class_exists( \DataMachine\Core\Database\Agents\Agents::class )
-        ? ( new \DataMachine\Core\Database\Agents\Agents() )->get_by_slug( $args[0] )
-        : null;
-    echo wp_json_encode( $agent["agent_name"] ?? null );
-  ' "$AGENT_SLUG" "${site_args[@]}" </dev/null 2>/dev/null)" || return 0
-  printf '%s' "$record_name" | wp_cli_strip_php_diagnostics | python3 -c '
+  record="$(DRY_RUN=false wp_cmd datamachine agents show "$AGENT_SLUG" --format=json ${site_args[@]+"${site_args[@]}"} </dev/null 2>/dev/null)" || return 0
+  printf '%s' "$record" | wp_cli_strip_php_diagnostics | python3 -c '
 import json, sys
 try:
-    name = json.load(sys.stdin)
-except ValueError:
+    name = json.load(sys.stdin).get("agent_name")
+except (ValueError, AttributeError):
     sys.exit(0)
 if isinstance(name, str) and name.strip() and not any(ord(ch) < 32 and ch != "\t" for ch in name):
     print(name)
