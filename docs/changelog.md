@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.18.26] - 2027-01-02
+
+### Changed
+- Update data-machine to 0.322.3
+- Update homeboy to 0.580.4
+  - read a release range without downloading the repository's files
+
+### Fixed
+- sync WordPress waits, activity, and tool steps
+
 ## [5.18.25] - 2027-01-01
 
 ### Changed
