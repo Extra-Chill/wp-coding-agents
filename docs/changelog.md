@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.19.14] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.19
+  - read the installed Homeboy build from the daemon, not with a process per check
+
 ## [5.19.13] - 2027-01-02
 
 ### Changed
