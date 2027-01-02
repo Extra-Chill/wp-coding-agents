@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.19.10] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.16
+  - reuse installs of pnpm workspaces between gates and Cooks
+  - ask GitHub for each fact once while publishing
+
 ## [5.19.9] - 2027-01-02
 
 ### Changed
