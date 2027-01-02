@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.19.18] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.24
+  - resolve shared dependencies with the same features for every package
+
 ## [5.19.17] - 2027-01-02
 
 ### Changed
