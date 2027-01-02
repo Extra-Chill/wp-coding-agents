@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.19.0] - 2027-01-02
+
+### Added
+- remove the runs-on command
+
 ## [5.18.32] - 2027-01-02
 
 ### Fixed
