@@ -43,6 +43,8 @@
         <string>{"HOMEBOY_CALLER_CONTEXT":"roadie:session:{session_id}","HOMEBOY_REQUESTER":"{actor_name}","HOMEBOY_SESSION_THREAD_ID":"{thread_id}","HOMEBOY_SESSION_SEND_COMMAND":"/opt/homebrew/bin/roadie send"}</string>
         <key>DATAMACHINE_AGENT_SLUG</key>
         <string>intelligence-chubes4</string>
+        <key>HOMEBOY_AGENT</key>
+        <string>Franklin</string>
     </dict>
 </dict>
 </plist>

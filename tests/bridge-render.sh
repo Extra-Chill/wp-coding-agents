@@ -88,6 +88,10 @@ source "$SCRIPT_DIR/bridges/_dispatch.sh"
 # Keep snapshots independent of whether the host happens to ship node in
 # /usr/bin; node-path resolution has dedicated coverage in path-helpers.sh.
 _resolve_node_bin_dir() { printf ''; }
+wp_cmd() {
+  [ "$1" = eval ] && [ "$3" = intelligence-chubes4 ] || return 1
+  printf '%s\n' '"Franklin"'
+}
 
 REDACTED_DIFF=$(printf '%s\n' ' Environment=ROADIE_BOT_TOKEN=secret-token' '         <key>ROADIE_BOT_TOKEN</key>' '         <string>secret-token</string>' | _redact_secret_diff)
 if echo "$REDACTED_DIFF" | grep -q 'secret-token'; then
@@ -186,11 +190,6 @@ for required in ROADIE_MANAGED=1 ROADIE_NO_DEFAULT_CHANNEL=1 \
   grep -Fq "Environment=$required" "$TMPDIR_NEW/roadie-systemd" \
     || { echo "FAIL: Roadie systemd unit is missing Environment=$required"; exit 1; }
 done
-# Neither unit format may put the retired runtime's bin directory on PATH.
-if grep -q '\.opencode/bin' "$TMPDIR_NEW/roadie-systemd" "$TMPDIR_NEW/roadie-launchd"; then
-  echo "FAIL: Roadie PATH still contains the retired OpenCode bin directory"
-  exit 1
-fi
 # Pi is Roadie's only backend (roadie#177): ROADIE_BACKEND is never rendered.
 if grep -q '^Environment=ROADIE_BACKEND=' "$TMPDIR_NEW/roadie-systemd"; then
   echo "FAIL: Roadie systemd unit renders the removed ROADIE_BACKEND selector"
@@ -215,6 +214,11 @@ export HOME="$SERVICE_HOME"
 ROADIE_BIN="/opt/homebrew/bin/roadie"
 
 render_with_bridge roadie render_launchd com.wp.roadie | strip_fixture_root > "$TMPDIR_NEW/roadie-launchd"
+# Neither unit format may put the retired runtime's bin directory on PATH.
+if grep -q '\.opencode/bin' "$TMPDIR_NEW/roadie-systemd" "$TMPDIR_NEW/roadie-launchd"; then
+  echo "FAIL: Roadie PATH still contains the retired OpenCode bin directory"
+  exit 1
+fi
 if grep -q 'ROADIE_CHANNELS_CONFIG' "$TMPDIR_NEW/roadie-launchd"; then
   echo "FAIL: Roadie launchd plist leaked ROADIE_CHANNELS_CONFIG from ambient host state"
   exit 1

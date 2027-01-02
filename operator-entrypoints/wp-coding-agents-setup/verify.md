@@ -121,6 +121,21 @@ systemctl cat roadie | grep -F ROADIE_SHELL_ENV | grep -F HOMEBOY_REQUESTER | gr
 
 If `prompt-config.yaml` is missing or `ROADIE_SHELL_ENV` is absent from the
 service env (or its `HOMEBOY_REQUESTER` → `{actor_name}` mapping is missing),
+rerun setup or upgrade.
+
+Check Cook agent attribution in the installed service definition:
+
+```bash
+# systemd (use the configured unit name if different)
+systemctl cat roadie | grep -F HOMEBOY_AGENT
+# launchd
+/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:HOMEBOY_AGENT' "$HOME/Library/LaunchAgents/com.wp.roadie.plist"
+```
+
+Expect the display name from the site's Data Machine record for the configured
+slug, not the slug itself and not the speaker's name. If the site or name
+cannot be resolved, expect no entry. After a rename, rerun upgrade and restart
+Roadie to make the new value available to agent shells.
 
 ### `verify-bridge-none`
 

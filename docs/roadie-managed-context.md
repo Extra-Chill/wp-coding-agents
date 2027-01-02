@@ -59,6 +59,14 @@ the turn has no human speaker. The value is display-only attribution, never
 authority; permissions still flow through the WordPress person filter.
 The mapping is managed and regenerated on upgrade, so existing units gain it.
 
+`HOMEBOY_AGENT` is separate from the session templates. The managed systemd
+unit and launchd plist pass it to agent shells as the configured Data Machine
+agent's display name (for example, `Franklin`), which Homeboy uses in its Cook
+disclosure. Setup and upgrade look up the configured slug in the site's agent
+records, so renames take effect after the next upgrade and service restart.
+If the display name cannot be resolved, the variable is omitted rather than
+falling back to `DATAMACHINE_AGENT_SLUG`. It grants no authority.
+
 Differences from the plugin: `HOMEBOY_SESSION_SEND_COMMAND` uses the resolved
 roadie binary (unset if the path contains whitespace, so delivery falls back
 to REST), and a configured template wins over an inherited value — an
@@ -74,6 +82,6 @@ bash tests/roadie-managed-env.sh
 
 `tests/roadie-managed-env.sh` asserts the rendered systemd unit and launchd
 plist both carry `ROADIE_SHELL_ENV` with `HOMEBOY_REQUESTER`,
-`HOMEBOY_CALLER_CONTEXT`, and the unchanged `HOMEBOY_SESSION_*` mapping,
-including when upgrading an existing unit.
+`HOMEBOY_CALLER_CONTEXT`, and the unchanged `HOMEBOY_SESSION_*` mapping.
+It also checks that upgrades refresh or remove `HOMEBOY_AGENT` in both formats.
 `claude-code-auth.ts`.

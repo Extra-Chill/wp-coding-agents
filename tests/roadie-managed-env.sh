@@ -9,6 +9,9 @@
 # leaves every existing host on defaults forever.
 set -eu
 
+# Do not inherit workspace-specific additions to the service env.
+unset HOMEBOY_DATA_DIR AGENT_TMPDIR
+
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -25,6 +28,7 @@ printf '#!/bin/sh\nprintf "1.4.0\\n"\n' > "$TMP/pi/bin/pi"
 chmod +x "$TMP/pi/bin/pi"
 _roadie_provision_pi() { :; }
 _roadie_pi_bin() { printf '%s/pi/bin/pi\n' "$TMP"; }
+_roadie_pi_agent_dir() { printf '%s/pi-agent\n' "$TMP"; }
 # Unit fixtures use root; CI need not have sudo or run as that identity.
 _roadie_pi_run() { "$@"; }
 unset ROADIE_PI_VERIFIED
@@ -407,17 +411,49 @@ bridge_update_systemd >/dev/null 2>&1
 check $? "repeat upgrade keeps the pnpm directory exactly once"
 SERVICE_HOME="$SAVED_HOME"
 
-echo "==> fresh install and upgrade share one env source"
+echo "==> upgrade refreshes display-only agent attribution from the installed slug"
 
-# The fresh unit and the upgrade merge both build from _roadie_template_env, so
-# a managed key added there reaches both render sites.
-for fn in _roadie_install_systemd bridge_update_systemd; do
-  if sed -n "/^$fn()/,/^}/p" "$SCRIPT_DIR/bridges/roadie.sh" | grep -q '_roadie_template_env'; then
-    check 0 "$fn builds from _roadie_template_env"
-  else
-    check 1 "$fn builds from _roadie_template_env"
+HOME="$TMP/launchd-home"
+PLIST_FILE="$HOME/Library/LaunchAgents/com.wp.roadie.plist"
+mkdir -p "$(dirname "$PLIST_FILE")"
+AGENT_SLUG=site-agent bridge_render_launchd com.wp.roadie > "$PLIST_FILE"
+sed -i.bak '/^\[Service\]$/a\
+Environment=DATAMACHINE_AGENT_SLUG=site-agent
+' "$UNIT"
+_roadie_install_upgrade_launchd() { :; }
+MULTISITE=true SITE_DOMAIN=site.test
+wp_cmd() {
+  [ "$1" = eval ] && [ "$3" = site-agent ] && [ "$4" = --url=site.test ] || return 2
+  [ "$lookup" != offline ] || return 1
+  printf '%s\n' "$lookup"
+}
+while IFS='|' read -r lookup expected; do
+  bridge_update_systemd >/dev/null
+  bridge_update_launchd >/dev/null
+  if python3 - "$UNIT" "$PLIST_FILE" "$expected" <<'PY'
+import pathlib, plistlib, shlex, sys
+
+unit, plist, expected = sys.argv[1:]
+assignments = [shlex.split(line.partition('=')[2])[0].replace('%%', '%')
+               for line in pathlib.Path(unit).read_text().splitlines()
+               if line.startswith(('Environment=HOMEBOY_AGENT=', 'Environment="HOMEBOY_AGENT='))]
+assert assignments == ([f'HOMEBOY_AGENT={expected}'] if expected else []), assignments
+with open(plist, 'rb') as file:
+    env = plistlib.load(file)['EnvironmentVariables']
+assert env['DATAMACHINE_AGENT_SLUG'] == 'site-agent', env
+assert env.get('HOMEBOY_AGENT') == (expected or None), env.get('HOMEBOY_AGENT')
+PY
+  then check 0 "both service formats use the current display name ($lookup)"
+  else check 1 "both service formats use the current display name ($lookup)"
   fi
-done
+done <<'CASES'
+"Franklin"|Franklin
+"Franklin's \"Roadie\" & Co. 100%"|Franklin's "Roadie" & Co. 100%
+null|
+"Franklin"|Franklin
+offline|
+""|
+CASES
 
 if [ "$FAILED" -ne 0 ]; then
   echo
