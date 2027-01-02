@@ -69,7 +69,8 @@ def claim_error(value, runtime_id):
     if event["runtime_id"] != runtime_id:
         return "event runtime does not match connector runtime"
     attributes = event["attributes"]
-    if not isinstance(attributes, dict) or len(attributes) > 8 or not all(isinstance(k, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", k) and isinstance(v, str) and v and len(v) <= 191 for k, v in attributes.items()):
+    # The same limit as WpCodingAgents_Inbound_Events::MAX_ATTRIBUTES on the site.
+    if not isinstance(attributes, dict) or len(attributes) > 16 or not all(isinstance(k, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", k) and isinstance(v, str) and v and len(v) <= 191 for k, v in attributes.items()):
         return "invalid event attributes"
     # A chat turn holds a person's whole message, so the site allows it more (MAX_CHAT_ENVELOPE_BYTES).
     limit = 524288 if event["source"] == "agents-chat" and event["type"] == "chat_message" else 8192

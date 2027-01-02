@@ -2,7 +2,7 @@
 import hashlib
 import hmac
 import http.server
-import json
+import re, json
 import os
 import shutil
 import subprocess
@@ -30,11 +30,15 @@ class Receiver(http.server.BaseHTTPRequestHandler):
         self.end_headers()
     def log_message(self, format, *args): pass
 
+MAX_ATTRIBUTES = int(re.search(r"const MAX_ATTRIBUTES = (\d+);", (ROOT / "carried-plugins/wp-coding-agents-integration/src/RuntimeBridge.php").read_text()).group(1))
+
 def claim(message_ts, thread_ts, event_type="message", actor="U123"):
     return {"id": 9, "lease_token": "lease-9", "event": {"source": "slack", "external_id": "event-" + message_ts, "type": event_type, "conversation_id": "C123:" + thread_ts, "runtime_id": "runtime", "message": MESSAGE, "attributes": {"team_id": "T123", "channel_id": "C123", "actor_id": actor, "message_ts": message_ts, "thread_ts": thread_ts}}}
 
 def wp_claim(run_id, event_type="chat_message", attachments=None):
     event = {"source": "agents-chat", "external_id": "turn-" + run_id, "type": event_type, "conversation_id": "wpca-1", "runtime_id": "runtime", "message": MESSAGE, "attributes": {"agent": "franklin", "run_id": run_id, "actor_user_id": "7", "claim_token": "tok-1"}}
+    # As many as the site sends at most, so a lower limit here fails every delivery below.
+    event["attributes"] |= {f"extra_{n}": "1" for n in range(MAX_ATTRIBUTES - len(event["attributes"]))}
     if attachments is not None:
         event["attachments"] = attachments
     return {"id": 11, "lease_token": "lease-11", "event": event}
