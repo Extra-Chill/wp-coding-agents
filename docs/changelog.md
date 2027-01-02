@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.19.15] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.21
+  - fetch a pinned extension's source once per host
+  - ask origin for the base branch once before the agent and once after
+  - read the installed Homeboy build from the daemon, not with a process per check
+
 ## [5.19.14] - 2027-01-02
 
 ### Changed
