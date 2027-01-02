@@ -146,6 +146,73 @@ grep -qF "HOMEBOY_SESSION_SEND_URL=http://[fd7a:115c::1]:47131/roadie/send" <<< 
 ROADIE_SEND_LISTEN=""
 [ -z "$(roadie_send_listen_summary)" ]; check $? "no summary without a listener"
 
+echo "==> rendered Homeboy sender reaches the local endpoint with only its own environment"
+(
+  LOCAL_MODE=true HOME="$TMP/home" ROADIE_DATA_DIR="$TMP/home/.roadie"
+  SERVICE_USER="$(id -un)"
+  token_file="$(_roadie_send_token_file)"
+  mkdir -p "$(dirname "$token_file")" || exit
+  printf 'fixture-send-token\n' > "$token_file" && chmod 0640 "$token_file" || exit
+  _roadie_install_secrets || exit
+  [ "$(file_mode "$token_file")" = 600 ] || exit 1
+  [ "$(< "$token_file")" = fixture-send-token ] || exit 1
+  export HOME ROADIE_DATA_DIR SCRIPT_DIR SITE_PATH
+  python3 - <<'PY'
+import http.server
+import json
+import pathlib
+import plistlib
+import subprocess
+import sys
+import threading
+
+thread = 'wordpress:example:52ae036f-809a-4df1-9dc9-82c0cc7fd012'
+received = []
+
+class Endpoint(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != '/roadie/send' or self.headers.get('Authorization') != f'Bearer {token}':
+            self.send_error(403)
+            return
+        received.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"exit":0}\n')
+
+with http.server.HTTPServer(('127.0.0.1', 0), Endpoint) as server:
+    # Reuse the service's configured lock port, not ROADIE_SEND_LISTEN.
+    render = subprocess.check_output(['bash', '-c', '''
+        source "$SCRIPT_DIR/lib/common.sh"
+        source "$SCRIPT_DIR/bridges/_dispatch.sh"
+        source "$SCRIPT_DIR/bridges/roadie.sh"
+        LOCAL_MODE=true ROADIE_BIN=/usr/bin/roadie ROADIE_LOCK_PORT="$1" bridge_render_launchd com.wp.roadie
+    ''', 'render', str(server.server_port)])
+    env = plistlib.loads(render)['EnvironmentVariables']
+    assert env['ROADIE_LOCK_PORT'] == str(server.server_port)
+    shell_env = json.loads(env['ROADIE_SHELL_ENV'])
+    token = pathlib.Path(shell_env['HOMEBOY_SESSION_SEND_TOKEN_FILE']).read_text().strip()
+    assert token and token.encode() not in render
+    assert 'HOMEBOY_SESSION_SEND_COMMAND' not in shell_env
+    shell_env['HOMEBOY_SESSION_THREAD_ID'] = thread
+    server.timeout = 5
+    listener = threading.Thread(target=server.handle_request, daemon=True)
+    listener.start()
+    subprocess.run([sys.executable, '-c', '''
+import json, os, pathlib, urllib.request
+body = json.dumps({'options': {'thread': os.environ['HOMEBOY_SESSION_THREAD_ID'], 'prompt': 'Job finished'}}).encode()
+token = pathlib.Path(os.environ['HOMEBOY_SESSION_SEND_TOKEN_FILE']).read_text().strip()
+request = urllib.request.Request(os.environ['HOMEBOY_SESSION_SEND_URL'], body, {
+    'Authorization': f'Bearer {token}', 'Content-Type': 'application/json',
+})
+with urllib.request.urlopen(request, timeout=5) as response:
+    assert json.load(response) == {'exit': 0}
+'''], env=shell_env, check=True, timeout=6)
+    listener.join(timeout=5)
+assert received == [{'options': {'thread': thread, 'prompt': 'Job finished'}}], received
+PY
+)
+check $? "authenticated WordPress thread delivery uses only the rendered Homeboy variables"
+
 echo "==> invalid values fail naming the option"
 for bad in "nohost" ":47130" "host:" "host:0" "host:65536" "host:port" "fd7a::1:47130" "[]:47130" "[fd7a::1]" "bad host:1"; do
   : > "$TMP/error.log"

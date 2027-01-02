@@ -18,7 +18,7 @@ Environment=ROADIE_PLUGINS=/opt/roadie-config/roadie-plugins/host-upgrade.mjs,/o
 Environment=ROADIE_SERVICE_TOKEN_FILE=/etc/wp-coding-agents/roadie/send-token
 Environment=DATAMACHINE_SITE_PATH=/var/www/site
 Environment=DATAMACHINE_WP_TRANSPORT_JSON="[\"wp\"]"
-Environment=ROADIE_SHELL_ENV="{\"HOMEBOY_CALLER_CONTEXT\":\"roadie:session:{session_id}\",\"HOMEBOY_REQUESTER\":\"{actor_name}\",\"HOMEBOY_SESSION_THREAD_ID\":\"{thread_id}\",\"HOMEBOY_SESSION_SEND_COMMAND\":\"/usr/local/lib/wp-coding-agents/roadie/bin/roadie send\"}"
+Environment=ROADIE_SHELL_ENV="{\"HOMEBOY_CALLER_CONTEXT\":\"roadie:session:{session_id}\",\"HOMEBOY_REQUESTER\":\"{actor_name}\",\"HOMEBOY_SESSION_THREAD_ID\":\"{thread_id}\",\"HOMEBOY_SESSION_SEND_URL\":\"http://127.0.0.1:29988/roadie/send\",\"HOMEBOY_SESSION_SEND_TOKEN_FILE\":\"/etc/wp-coding-agents/roadie/send-token\"}"
 Environment=DATAMACHINE_AGENT_SLUG=intelligence-chubes4
 Environment="HOMEBOY_AGENT=Franklin"
 # Roadie stops its own orphaned agent server on start, resumes runs a restart

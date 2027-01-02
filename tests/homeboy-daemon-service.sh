@@ -65,21 +65,29 @@ unit_parses_without_assignment_warnings() {
   esac
 }
 unit="$(homeboy_daemon_render_systemd_service)"
-grep -Fqx "Environment=\"HOMEBOY_SESSION_SEND_COMMAND=$ROADIE_SYSTEM_PREFIX/bin/roadie send\"" <<< "$unit" || fail "unit does not carry the bridge session sender quoted for systemd"
-grep -Fqx "Environment=\"ROADIE_SERVICE_TOKEN_FILE=/etc/wp-coding-agents/roadie/send-token\"" <<< "$unit" || fail "unit does not carry sender authentication"
+grep -Fqx 'Environment="HOMEBOY_SESSION_SEND_URL=http://127.0.0.1:29988/roadie/send"' <<< "$unit" || fail "unit does not carry the loopback sender"
+grep -Fqx 'Environment="HOMEBOY_SESSION_SEND_TOKEN_FILE=/etc/wp-coding-agents/roadie/send-token"' <<< "$unit" || fail "unit does not carry sender authentication"
+if grep -q 'HOMEBOY_SESSION_SEND_COMMAND=' <<< "$unit"; then fail "unit still carries the CLI sender"; fi
 expected_path="$TMP/prefix/wp-coding-agents/bin:$SERVICE_HOME/.local/bin:$SERVICE_HOME/.local/share/pnpm:$SERVICE_HOME/.bun/bin:$ROADIE_SYSTEM_PREFIX/bin:$TMP/node-bin:/usr/local/bin:/usr/bin:/bin"
 grep -Fqx "Environment=\"PATH=$expected_path\"" <<< "$unit" || fail "PATH does not put managed Homeboy first, followed by service tools, sender, node, and system dirs"
 roadie_path="$(ROADIE_BIN="$ROADIE_SYSTEM_PREFIX/bin/roadie" _roadie_path_value)"
 [ "$roadie_path" = "$expected_path" ] || fail "Roadie and daemon tool PATHs differ"
 unit_parses_without_assignment_warnings "$unit"
-# A sender carrying quotes, backslashes, and spaces must survive systemd's quoting.
-bridge_session_sender_command() { printf '%s/we ird\"bin\\path send\n' "$TMP"; }
+# Re-render the legacy daemon with the managed command, then with a custom one.
+printf 'Environment="HOMEBOY_SESSION_SEND_COMMAND=%s/bin/roadie send"\n' "$ROADIE_SYSTEM_PREFIX" > "$(homeboy_daemon_unit_path)"
 unit="$(homeboy_daemon_render_systemd_service)"
-grep -Fqx "Environment=\"HOMEBOY_SESSION_SEND_COMMAND=$TMP/we ird\\\"bin\\\\path send\"" <<< "$unit" || fail "unit does not escape the session sender for systemd"
+grep -q 'HOMEBOY_SESSION_SEND_URL=' <<< "$unit" || fail "upgrade did not install the HTTP sender"
+if grep -q 'HOMEBOY_SESSION_SEND_COMMAND=' <<< "$unit"; then fail "upgrade kept the managed CLI sender"; fi
+operator_sender='Environment="HOMEBOY_SESSION_SEND_COMMAND=/srv/we ird\"bin\\path send"'
+printf '%s\n' "$operator_sender" > "$(homeboy_daemon_unit_path)"
+unit="$(homeboy_daemon_render_systemd_service)"
+grep -Fqx "$operator_sender" <<< "$unit" || fail "upgrade lost the operator CLI sender"
+if grep -q 'HOMEBOY_SESSION_SEND_URL=' <<< "$unit"; then fail "upgrade added HTTP alongside the operator CLI sender"; fi
 unit_parses_without_assignment_warnings "$unit"
-unset -f bridge_session_sender_command bridge_session_sender_env
+rm "$(homeboy_daemon_unit_path)"
+unset -f bridge_runtime_bin bridge_session_sender_env
 unit="$(homeboy_daemon_render_systemd_service)"
-! grep -q '^Environment=HOMEBOY_SESSION_SEND_COMMAND=' <<< "$unit" || fail "unit sets a sender without a bridge"
+if grep -q 'HOMEBOY_SESSION_SEND_' <<< "$unit"; then fail "unit sets a sender without a bridge"; fi
 grep -qx "User=wpagent" <<< "$unit" || fail "unit does not run as the service user"
 grep -qx "Environment=\"HOME=$SERVICE_HOME\"" <<< "$unit" || fail "unit HOME is not the service home"
 grep -qx "ExecStart=$WP_CODING_AGENTS_HOMEBOY_MANAGED_BIN daemon serve" <<< "$unit" || fail "unit does not serve the managed binary in the foreground"

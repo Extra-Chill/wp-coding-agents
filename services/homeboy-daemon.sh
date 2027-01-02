@@ -53,23 +53,30 @@ ExecStartPre=-+:/bin/bash -p -c $(systemd_quote "$leaf_setup") -- ${memory_low#M
 DELEGATED
 )"
   fi
-  local bin sender sender_env sender_dir path
+  local bin bridge_bin='' bridge_dir='' sender_env='' path previous command url token_file
   bin="$(homeboy_service_bin)"
-  sender=""
-  sender_env=""
-  sender_dir=""
-  if declare -F bridge_session_sender_command >/dev/null 2>&1; then
-    sender="$(bridge_session_sender_command)"
-    if [ -n "$sender" ]; then
-      sender_dir="$(dirname "${sender%% *}")"
-      declare -F bridge_session_sender_env >/dev/null 2>&1 && sender_env="$(bridge_session_sender_env)"
+  if declare -F bridge_runtime_bin >/dev/null 2>&1; then
+    bridge_bin="$(bridge_runtime_bin)"
+    bridge_dir="$(dirname "$bridge_bin")"
+  fi
+  previous="$(homeboy_daemon_unit_path)"
+  if declare -F bridge_session_sender_env >/dev/null 2>&1; then
+    sender_env="$(bridge_session_sender_env)"
+  fi
+  if [ -f "$previous" ]; then
+    command="$(grep -E '^Environment="?HOMEBOY_SESSION_SEND_COMMAND=' "$previous" | tail -1 || true)"
+    url="$(grep -E '^Environment="?HOMEBOY_SESSION_SEND_URL=' "$previous" | tail -1 || true)"
+    token_file="$(grep -E '^Environment="?HOMEBOY_SESSION_SEND_TOKEN_FILE=' "$previous" | tail -1 || true)"
+    # Keep explicit senders in the installed unit, not the retired Roadie CLI
+    # command or a previously rendered loopback sender with the managed token.
+    if [ -n "$command" ] && [ "$command" != "Environment=$(systemd_quote "HOMEBOY_SESSION_SEND_COMMAND=$bridge_bin send")" ]; then
+      sender_env="$command"
+    elif [ -n "$url" ] && { ! [[ "$url" =~ ^Environment=\"?HOMEBOY_SESSION_SEND_URL=http://127\.0\.0\.1:[0-9]+/roadie/send\"?$ ]] ||
+      [ -z "$token_file" ] || ! grep -Fxq -- "$token_file" <<< "$sender_env"; }; then
+      sender_env="$url${token_file:+$'\n'$token_file}"
     fi
   fi
-  path="$(_service_path_value "$(dirname "$bin")" "$sender_dir" "$(_resolve_node_bin_dir "${sender%% *}")")"
-# HOME, PATH, and the session sender can all carry whitespace (operator-set
-# paths, or a sender command like "<roadie> send"), so systemd's quoting wraps
-# them; assignments that cannot contain whitespace stay simple. The sender's
-# own extra Environment= lines arrive pre-formatted from the bridge.
+  path="$(_service_path_value "$(dirname "$bin")" "$bridge_dir" "$(_resolve_node_bin_dir "$bridge_bin")")"
   cat <<EOF
 [Unit]
 Description=Homeboy daemon (wp-coding-agents)
@@ -86,8 +93,7 @@ User=$SERVICE_USER
 WorkingDirectory=$SERVICE_HOME
 Environment=$(systemd_quote "HOME=$SERVICE_HOME")$(homeboy_data_dir_systemd_env)
 Environment=$(systemd_quote "PATH=$path")
-${sender:+Environment=$(systemd_quote "HOMEBOY_SESSION_SEND_COMMAND=$sender")
-}${sender_env:+$sender_env
+${sender_env:+$sender_env
 }
 ExecStart=$bin daemon serve
 Restart=always

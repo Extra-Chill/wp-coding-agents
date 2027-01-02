@@ -147,7 +147,8 @@ strip_fixture_root() { sed "s|$FIXTURE_HOST_ROOT||g"; }
 echo "==> rendering snapshots"
 
 # systemd ---------------------------------------------------------------
-render_with_bridge roadie render_systemd roadie.service "$(roadie_env_block)" | strip_fixture_root > "$TMPDIR_NEW/roadie-systemd"
+SERVICE_HOME="$FIXTURE_HOST_ROOT$SERVICE_HOME" render_with_bridge roadie render_systemd roadie.service \
+  "$(SERVICE_HOME="$FIXTURE_HOST_ROOT$SERVICE_HOME" roadie_env_block)" | strip_fixture_root > "$TMPDIR_NEW/roadie-systemd"
 if ! grep -Fq 'Environment=PATH=/usr/local/lib/wp-coding-agents/bin:/home/chubes/.local/bin:/home/chubes/.local/share/pnpm:/home/chubes/.bun/bin:/usr/local/lib/wp-coding-agents/roadie/bin:/usr/local/bin:/usr/bin:/bin' "$TMPDIR_NEW/roadie-systemd"; then
   echo "FAIL: Roadie systemd PATH does not include managed Homeboy and Roadie directories"
   exit 1
@@ -155,6 +156,7 @@ fi
 # A distro node must not move /usr/bin ahead of the managed composer wrapper.
 # Render through the same env helpers as installation, not just the PATH helper.
 (
+  SERVICE_HOME="$FIXTURE_HOST_ROOT$SERVICE_HOME"
   _resolve_node_bin_dir() { printf '/usr/bin'; }
   render_with_bridge roadie render_systemd roadie.service "$(roadie_env_block)"
 ) | strip_fixture_root > "$TMPDIR_NEW/roadie-systemd-distro-node"
@@ -213,7 +215,7 @@ HOME_SAVE="$HOME"
 export HOME="$SERVICE_HOME"
 ROADIE_BIN="/opt/homebrew/bin/roadie"
 
-render_with_bridge roadie render_launchd com.wp.roadie | strip_fixture_root > "$TMPDIR_NEW/roadie-launchd"
+SERVICE_HOME="$FIXTURE_HOST_ROOT$SERVICE_HOME" render_with_bridge roadie render_launchd com.wp.roadie | strip_fixture_root > "$TMPDIR_NEW/roadie-launchd"
 # Neither unit format may put the retired runtime's bin directory on PATH.
 if grep -q '\.opencode/bin' "$TMPDIR_NEW/roadie-systemd" "$TMPDIR_NEW/roadie-launchd"; then
   echo "FAIL: Roadie PATH still contains the retired OpenCode bin directory"
@@ -241,15 +243,16 @@ plist = ET.parse(root / "roadie-launchd").getroot()
 env = plist.find("./dict/dict")
 children = list(env)
 launchd_env = json.loads(next(children[i + 1].text for i, child in enumerate(children) if child.text == "ROADIE_SHELL_ENV"))
-for actual, binary in (
-    (systemd_env, "/usr/local/lib/wp-coding-agents/roadie/bin/roadie"),
-    (launchd_env, "/opt/homebrew/bin/roadie"),
+for actual, token_file in (
+    (systemd_env, "/etc/wp-coding-agents/roadie/send-token"),
+    (launchd_env, "/home/chubes/.roadie/secrets/send-token"),
 ):
     assert actual == {
         "HOMEBOY_CALLER_CONTEXT": "roadie:session:{session_id}",
         "HOMEBOY_REQUESTER": "{actor_name}",
         "HOMEBOY_SESSION_THREAD_ID": "{thread_id}",
-        "HOMEBOY_SESSION_SEND_COMMAND": f"{binary} send",
+        "HOMEBOY_SESSION_SEND_URL": "http://127.0.0.1:29988/roadie/send",
+        "HOMEBOY_SESSION_SEND_TOKEN_FILE": token_file,
     }, actual
 PY
 
