@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.29] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.8
+  - don't stop a gate for an extension it doesn't use
+
 ## [5.18.28] - 2027-01-02
 
 ### Changed
