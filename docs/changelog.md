@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.18.32] - 2027-01-02
+
+### Fixed
+- log WordPress person filter denials
+
 ## [5.18.31] - 2027-01-02
 
 ### Fixed
