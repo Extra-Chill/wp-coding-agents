@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.19.1] - 2027-01-02
+
+### Fixed
+- give agents every message sent while they were working
+
 ## [5.19.0] - 2027-01-02
 
 ### Added
