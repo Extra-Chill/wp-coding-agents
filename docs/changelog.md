@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.19.11] - 2027-01-02
+
+### Changed
+- Update intelligence to 2.3.0
+  - Turn a data ref into a chart image
+
+### Fixed
+- pin Roadie 0.116.2
+
 ## [5.19.10] - 2027-01-02
 
 ### Changed
