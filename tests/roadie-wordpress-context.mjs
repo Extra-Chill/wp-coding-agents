@@ -89,7 +89,7 @@ const config = {
     franklin: { sitePath: '/site', agentSlug: 'franklin', transport: [process.execPath, wp], mcpServers },
     ghost: { sitePath: '/site', agentSlug: 'ghost', transport: [process.execPath, wp] },
   },
-  channelContexts: { GHOST: 'ghost' },
+  channelContexts: { GHOST: 'ghost', UNCONFIGURED: 'unconfigured' },
 }
 fs.writeFileSync(configPath, JSON.stringify(config))
 const setState = (update) => fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(fs.readFileSync(state, 'utf8')), ...update }))
@@ -133,11 +133,27 @@ try {
   // Fail closed: no access, unlinked actor, a platform the actor is not linked
   // on, a missing actor and an unknown agent are all denied without a person.
   const closed = (seat) => assert.deepEqual([seat.allowed, [...seat.capabilities], seat.permissions, seat.personId, seat.mcpServers], [false, [], [], undefined, undefined])
-  closed(await person('discord', 'DENIED'))
-  closed(await person('discord', 'UNMAPPED'))
-  closed(await person('slack', 'ALICE'))
-  closed(await filters.person(null, { actor: undefined, context: { guildId: 'GUILD', channelId: 'C1' } }))
-  closed(await person('discord', 'ALICE', 'GUILD', 'GHOST'))
+  const denials = []
+  const originalWarn = console.warn
+  console.warn = (...args) => denials.push(args.join(' '))
+  try {
+    closed(await person('discord', 'DENIED'))
+    closed(await person('discord', 'UNMAPPED\nACTOR'))
+    closed(await person('slack', 'ALICE'))
+    closed(await filters.person(null, { actor: undefined, context: { guildId: 'GUILD', channelId: 'C1' } }))
+    closed(await person('discord', 'ALICE', 'GUILD', 'GHOST'))
+    closed(await person('discord', 'ALICE', 'GUILD', 'UNCONFIGURED'))
+  } finally {
+    console.warn = originalWarn
+  }
+  assert.deepEqual(denials, [
+    'wordpress-context: person denied platform="discord" actor_id="DENIED" agent_slug="franklin" reason="access_denied"',
+    'wordpress-context: person denied platform="discord" actor_id="UNMAPPED\\nACTOR" agent_slug="franklin" reason="actor_not_linked"',
+    'wordpress-context: person denied platform="slack" actor_id="ALICE" agent_slug="franklin" reason="actor_not_linked"',
+    'wordpress-context: person denied platform="-" actor_id="-" agent_slug="franklin" reason="no_actor"',
+    'wordpress-context: person denied platform="discord" actor_id="ALICE" agent_slug="ghost" reason="agent_not_found"',
+    'wordpress-context: person denied platform="discord" actor_id="ALICE" agent_slug="-" reason="context_unconfigured"',
+  ])
   // The returned permissions are a copy: mutating one seat leaves the next intact.
   bob.permissions.push('bash:allow')
   assert.deepEqual((await person('discord', 'CAROL')).permissions, [...module.TEAM_SEAT_PERMISSIONS])
