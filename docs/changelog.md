@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.19.4] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.11
+  - start isolated commands without forking Homeboy
+  - leave debug information out of dev and test builds
+
 ## [5.19.3] - 2027-01-02
 
 ### Changed
