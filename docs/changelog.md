@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.19.16] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.22
+  - add only the new commits to the cached gate history when the base moves
+
 ## [5.19.15] - 2027-01-02
 
 ### Changed
