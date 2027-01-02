@@ -302,7 +302,13 @@ function personUser(binding, personId) {
   return Number.isSafeInteger(user) && user > 0 ? user : 0
 }
 
-const denied = () => ({ allowed: false, capabilities: new Set(), permissions: [] })
+function denied(actor, binding, reason) {
+  // Quote individual fields to keep the warning on one line; never log the
+  // full actor, binding or resolver response.
+  const field = (value) => JSON.stringify(typeof value === 'string' && value ? value : '-')
+  console.warn(`wordpress-context: person denied platform=${field(actor?.platform)} actor_id=${field(actor?.id)} agent_slug=${field(binding?.agentSlug)} reason=${field(reason)}`)
+  return { allowed: false, capabilities: new Set(), permissions: [] }
+}
 const notLinked = (reason) => ({ linked: false, reason })
 
 // roadie#292 `link_identity`: verify the token with the site, then link the
@@ -362,12 +368,14 @@ export function register(roadie) {
     const config = loadConfig(configPath)
     const binding = resolveBinding(config, { contextId: config.channelContexts?.[context?.channelId] })
     const who = actorInput(actor)
-    if (!binding || !who) return denied()
+    if (!binding) return denied(actor, binding, 'context_unconfigured')
+    if (!who) return denied(actor, binding, 'no_actor')
     // Links are platform-scoped, so the server/guild never takes part.
     const result = await resolvePerson(binding, { agent_slug: binding.agentSlug, ...who, event: 'person' }, { withSections: false })
     const tools = configuredTools(binding)
     if (tools.length) seats.set(seatKey(binding, who), seatOf(result))
-    if (result.allowed !== true || !Number.isSafeInteger(result.user_id) || result.user_id <= 0) return denied()
+    if (result.allowed !== true) return denied(actor, binding, typeof result.reason === 'string' && result.reason ? result.reason : 'unknown')
+    if (!Number.isSafeInteger(result.user_id) || result.user_id <= 0) return denied(actor, binding, 'invalid_user_id')
     const mcpServers = mcpServersFor(binding)
     const seat = seatFor(result.role)
     if (seat.permissions.length && mayUseAbilityTools(result.role)) seat.permissions.push(...tools.map((tool) => `${tool.name}:allow`))
