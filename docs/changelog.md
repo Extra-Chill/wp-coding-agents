@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.18.31] - 2027-01-02
+
+### Fixed
+- pass the agent display name to Homeboy
+
 ## [5.18.30] - 2027-01-02
 
 ### Fixed
