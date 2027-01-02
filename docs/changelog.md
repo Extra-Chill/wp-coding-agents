@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.19.21] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.27
+  - let more parallel gates reuse a warm Cargo target
+- Update intelligence to 2.3.2
+  - delegate rendering to Data Machine
+  - report a failed tree query instead of an empty wiki
+
 ## [5.19.20] - 2027-01-02
 
 ### Changed
