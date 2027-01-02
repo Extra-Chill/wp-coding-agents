@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.19.9] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.15
+  - ask for a checkout's fixed facts once per operation
+  - reuse prepared gate extension pins
+  - give a loaded host time to finish exec
+
 ## [5.19.8] - 2027-01-02
 
 ### Changed
