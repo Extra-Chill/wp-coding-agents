@@ -79,7 +79,22 @@ if (ability === 'wp-coding-agents/start-runtime-chat-run') {
   const claim_token = state.claims[run_id] = 'claim-' + run_id
   save(); out({ run_id, claim_token })
 }
-if (!input.run_id || state.claims[input.run_id] !== input.claim_token) fail('agents_chat_run_claim_invalid', 'The presented claim token does not match the reserved run.')
+if (input.wait_token && (!state.wait || state.wait.wait_token !== input.wait_token || input.agent !== 'franklin' || input.session_id !== 'native-wait')) fail('agents_chat_wait_forbidden', 'Wrong wait claim')
+if (!input.wait_token && (!input.run_id || state.claims[input.run_id] !== input.claim_token)) fail('agents_chat_run_claim_invalid', 'The presented claim token does not match the reserved run.')
+if (ability === 'agents/set-chat-wait') {
+  const id = input.wait_token ? state.wait.wait_id : 'wait-' + (++state.seq)
+  const token = input.wait_token ?? 'private-wait-' + state.seq
+  state.wait = input.wake_at ? { ...input, claim_token: undefined, wait_id: id, wait_token: token } : null
+  save(); out(state.wait ?? { wait_id: null, wait_token: null })
+}
+if (ability === 'agents/set-chat-run-activity') {
+  if (state.refuseActivity) fail('agents_chat_run_write_failed', 'Could not write activity')
+  out({ result: true })
+}
+if (input.wait_token && ability === 'agents/claim-chat-run-input') {
+  const events = state.waitEvents ?? []
+  state.waitEvents = []; save(); out({ events, count: events.length })
+}
 if (ability === 'agents/append-chat-run-messages') {
   // Regression: upload readiness must not depend on WP completing in 50ms.
   if (input.messages.some((message) => message.payload?.input_required?.max_files > 0)) {
@@ -87,9 +102,12 @@ if (ability === 'agents/append-chat-run-messages') {
   }
   // Like WP_Agent_Message::normalize(): anything but an envelope is plain text.
   input.messages = input.messages.map((message) => message.schema && message.version === 1 ? message : { ...message, type: 'text', payload: undefined })
-  const unsupported = input.messages.find((message) => !['text', 'input_required', 'approval_required'].includes(message.type))
+  const unsupported = input.messages.find((message) => !['text', 'input_required', 'approval_required', 'tool_call', 'tool_result'].includes(message.type))
   if (unsupported) fail('ability_invalid_input', unsupported.type)
-  const ids = input.messages.map((message) => { const id = message.id ?? 'm' + (++state.seq); state.messages.push({ id, run_id: input.run_id, message }); return { id } })
+  const ids = input.messages.map((message) => { const id = message.id ?? 'm' + (++state.seq); if (!state.messages.some((entry) => entry.id === id)) state.messages.push({ id, run_id: input.run_id, message }); return { id } })
+  if (state.loseStepResponse && input.messages.some((message) => message.type === 'tool_call')) {
+    state.loseStepResponse = false; save(); process.exit(1)
+  }
   save(); out({ run_id: input.run_id, messages: ids })
 }
 if (ability === 'agents/update-chat-run-message') {
@@ -171,6 +189,13 @@ export async function consumeSessionSleepWake({ deliveryId }) {
   return consumedSleeps.filter((id) => id === deliveryId).length === 1
 }
 export const threadSessions = new Map()
+export const sleeps = new Map()
+export const cancelledSleeps = []
+export async function getSessionSleep({ sessionId }) { return sleeps.get(sessionId) }
+export async function cancelSessionSleepForThread({ threadId, deliveryId }) {
+  const sleep = sleeps.get(threadSessions.get(threadId))
+  if (sleep?.delivery_id === deliveryId) { sleep.status = 'cancelled'; cancelledSleeps.push(deliveryId) }
+}
 export async function getThreadSession(threadId) { return threadSessions.get(threadId) ?? null }
 export async function setChannelDirectory(input) { calls.push(['setChannelDirectory', input]) }
 export async function readConversationAdmission() { return null }
@@ -470,27 +495,35 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   fs.chmodSync(control, 0o755)
   const inlineFile = { name: 'note.txt', url: 'data:text/plain;base64,bm90ZXM=' }
   const queuedTurn = { ...turnEvent('run_2', 'tok_2', { message: '', attachments: [inlineFile] }), context: siteContext }
-  fs.writeFileSync(controlState, JSON.stringify({ status: 'claimed', claim: { id: 21, lease_token: 'lease-21', event: queuedTurn } }))
-  // Async: the connector posts back into this process's ingress server, so
-  // the event loop must stay free to answer while the connector waits.
+  const deliverQueued = async (id, event) => {
+    fs.writeFileSync(controlState, JSON.stringify({ status: 'claimed', claim: { id, lease_token: `lease-${id}`, event } }))
+    // The connector posts back here, so leave the event loop free to answer.
+    await new Promise((resolve, reject) => {
+      connectorChild = execFile('python3', [connector, '--once'], {
+        timeout: 30_000,
+        killSignal: 'SIGKILL',
+        env: {
+          ...process.env,
+          CONTROL_STATE: controlState,
+          CONTROL_LOG: controlLog,
+          WP_CODING_AGENTS_RUNTIME_ID: RUNTIME_ID,
+          WP_CODING_AGENTS_INBOUND_WORDPRESS_ENABLED: '1',
+          WP_CODING_AGENTS_INBOUND_WORDPRESS_ENDPOINT: `http://127.0.0.1:${handle.address.port}/wordpress/events`,
+        },
+      }, (error) => (error ? reject(new Error(`python connector --once failed: ${error.message}`, { cause: error })) : resolve()))
+    })
+    assert(fs.readFileSync(controlLog, 'utf8').includes(`ack ${id} --lease-token=lease-${id}`))
+  }
   stage = 'python connector --once'
-  await new Promise((resolve, reject) => {
-    connectorChild = execFile('python3', [connector, '--once'], {
-      timeout: 30_000,
-      killSignal: 'SIGKILL',
-      env: {
-        ...process.env,
-        CONTROL_STATE: controlState,
-        CONTROL_LOG: controlLog,
-        WP_CODING_AGENTS_RUNTIME_ID: RUNTIME_ID,
-        WP_CODING_AGENTS_INBOUND_WORDPRESS_ENABLED: '1',
-        WP_CODING_AGENTS_INBOUND_WORDPRESS_ENDPOINT: `http://127.0.0.1:${port}/wordpress/events`,
-      },
-    }, (error) => (error ? reject(new Error(`python connector --once failed: ${error.message}`, { cause: error })) : resolve()))
-  })
-  assert(fs.readFileSync(controlLog, 'utf8').includes('ack 21 --lease-token=lease-21'), 'connector acked after the platform accepted the turn')
+  await deliverQueued(21, queuedTurn)
   assert.equal(rt.incoming.at(-1).prompt, '<attachment>notes</attachment>', 'the connector delivers the file-only turn without repeating unchanged site context')
   assert.equal(rt.incoming.at(-1).username, 'wp-user-7', 'older events fall back to the actor ID')
+  assert.equal(chat.setWait, undefined, 'old sites keep the legacy sleep renderer')
+  assert.equal(chat.updateTurnStep, undefined, 'old sites receive no private tool envelopes')
+  await chat.sendNotice('-# Woke at <t:1760000000:R>')
+  await chat.sendPart('-# Done\n```diff\n-# old comment\n```\nUse `<@123>`.')
+  assert(JSON.stringify(readState().messages).includes(JSON.stringify('Done\n```diff\n-# old comment\n```\nUse `<@123>`.')), 'code in a reply stays as written')
+  assert.equal(readState().events.at(-1).message, 'Woke at 2025-10-09T08:53:20.000Z')
   assert.deepEqual(stub.calls.filter(([name]) => name === 'intake').at(-1)[1].actor, { platform: 'wordpress', id: '7', name: 'wp-user-7' })
   assert(!readState().events.some((event) => event.type === 'run_superseded' && event.metadata.next_run_id === 'run_2'), 'an already-finalized run is not superseded again')
 
@@ -809,6 +842,100 @@ const inputEvent = (runId, n, conversation = 'wpca-1') => ({ source: 'agents-cha
   assert.equal((await restarted.handleEvent(turnEvent('run_1', 'tok_1', { conversation: 'persisted-wake' }))).status, 200)
   assert.deepEqual(readState().statusLog.at(-1), { run_id: promptRun, status: 'completed' })
   assert.equal(restarted.states.get(wakeThread).threadState.currentRun().runId, 'run_1')
+
+  stage = 'native waits and batched steps'
+  const nativeThread = 'wordpress:site:native-wait'
+  const sessionId = 'native-session'
+  stub.threadSessions.set(nativeThread, sessionId)
+  const startNative = async (id) => {
+    const event = turnEvent(id, `tok_${id}`, { conversation: 'native-wait' })
+    Object.assign(event.attributes, { chat_wait: '1', chat_steps: '1', chat_activity: '1' })
+    setState({ claims: { ...readState().claims, [id]: `tok_${id}` } })
+    assert.equal((await restarted.handleEvent(event)).status, 200)
+    return stub.runtimes.get(nativeThread).chat
+  }
+  const native = await startNative('native-1')
+  const beforeSleep = readState().messages.length
+  let waitCancels = 0
+  const wakeAt = new Date(Date.now() + 60_000)
+  stub.sleeps.set(sessionId, { status: 'planned', delivery_id: 'native-1' })
+  const setWait = (thread) => thread.setWait({ wakeAt, reason: '-# Check <t:1760000000:R>', wakeNow: async () => assert.fail('unexpected wake'), cancel: async () => { waitCancels++; await thread.setWait(null) } })
+  await native.updateTurnStep({ kind: 'tool', tool: 'roadie_sleep', id: 'sleep', sessionId, state: 'completed' })
+  assert.equal(await setWait(native), undefined)
+  const waitControl = (action = 'cancel') => {
+    const { wait_id } = readState().wait
+    const request_id = `request-${wait_id}`
+    setState({ waitEvents: [{ wait_id, request_id, action }] })
+    return { ...inputEvent('native-1', request_id, 'native-wait'), type: 'chat_wait', attributes: { run_id: 'native-1', actor_user_id: '7', agent: 'franklin', wait_id, request_id, action } }
+  }
+  await restarted.sessionStateChanged('completed', { threadId: nativeThread, sessionId })
+  assert.equal(readState().messages.length, beforeSleep, 'sleep sets a wait without a transcript message')
+  assert.equal(readState().wait.reason, 'Check 2025-10-09T08:53:20.000Z')
+  const waitEvent = waitControl()
+  const results = await Promise.all([restarted.handleEvent(waitEvent), restarted.handleEvent(waitEvent)])
+  assert(results.every(({ status }) => status === 200))
+  assert.equal(waitCancels, 1)
+  assert.equal(readState().wait, null)
+
+  const native2 = await startNative('native-2')
+  stub.sleeps.set(sessionId, { session_id: sessionId, status: 'planned', delivery_id: 'native-2', wake_at: wakeAt })
+  await setWait(native2)
+  await restarted.sessionStateChanged('completed', { threadId: nativeThread, sessionId })
+  assert(saved().some((entry) => entry.waitToken === readState().wait.wait_token && entry.deliveryId === 'native-2'))
+  await handle.stop()
+  stub.runtimes.delete(nativeThread)
+  const runtimeApi = { ...stub, getOrCreateRuntime(input) {
+    const rt = stub.getOrCreateRuntime(input)
+    rt.deliverSleepWake ??= async (sleep) => {
+      sleep.status = 'consumed'
+      await rt.chat.setWait(null)
+      await rt.chat.sendPart('Continued after the wait.')
+    }
+    return rt
+  } }
+  restarted = plugin.createWordPressPlatform({ configPath, runtimeApi })
+  handle = await restarted.definition.start()
+  const recoveredControl = waitControl()
+  delete recoveredControl.attributes.actor_user_id // An authorized agent can request a control too.
+  await deliverQueued(22, recoveredControl)
+  assert.deepEqual(stub.cancelledSleeps, ['native-2'])
+  assert.equal(readState().wait, null)
+  assert(!saved().some((entry) => entry.waitToken))
+
+  const wakeChat = await startNative('native-wake')
+  const pendingWake = { session_id: sessionId, status: 'planned', delivery_id: 'native-wake', wake_at: wakeAt }
+  stub.sleeps.set(sessionId, pendingWake)
+  await wakeChat.setWait({ wakeAt, wakeNow: () => stub.runtimes.get(nativeThread).deliverSleepWake(pendingWake), cancel: async () => assert.fail('unexpected cancel') })
+  await restarted.sessionStateChanged('completed', { threadId: nativeThread, sessionId })
+  assert.equal((await restarted.handleEvent(waitControl('wake_now'))).accepted, true)
+  assert.equal(readState().wait, null)
+  const continued = readState().messages.at(-1)
+  assert.match(continued.run_id, /^runtime-/)
+  assert.equal(continued.message.content, 'Continued after the wait.')
+  await restarted.sessionStateChanged('completed', { threadId: nativeThread, sessionId })
+
+  const native3 = await startNative('native-3')
+  setState({ loseStepResponse: true })
+  const step = { kind: 'tool', tool: 'bash', label: 'private command and path', id: 'bash-step', sessionId, input: { command: 'secret /tmp/path' }, state: 'running' }
+  native3.updateTurnStep(step)
+  await waitFor(() => readCalls().some(({ ability, input }) => ability === 'agents/set-chat-run-activity' && input.run_id === 'native-3'))
+  setState({ refuseActivity: true })
+  native3.updateTurnStep({ ...step, state: 'error', result: 'private output '.repeat(1000) })
+  native3.updateTurnStep({ ...step, id: 'next-step', tool: 'read', state: 'completed', result: 'private file' })
+  await restarted.sessionStateChanged('completed', { threadId: nativeThread, sessionId })
+  const steps = readState().messages.filter(({ run_id }) => run_id === 'native-3').map(({ message }) => message)
+  assert.deepEqual(steps.map(({ type }) => type), ['tool_call', 'tool_result', 'tool_call', 'tool_result'])
+  assert.equal(steps[0].payload.parameters.command, 'secret /tmp/path')
+  assert.equal(steps[1].payload.tool_call_id, steps[0].id)
+  assert.equal(steps[1].payload.success, false)
+  assert.match(steps[1].content, /\(truncated\)$/)
+  assert(steps[1].content.length < 4100)
+  const presentationWrites = readCalls().filter(({ input }) => input.run_id === 'native-3')
+  const batches = presentationWrites.flatMap(({ input }) => input.messages ? [input.messages] : [])
+  assert.deepEqual(batches.map((batch) => batch.length), [1, 1, 3])
+  assert.equal(batches[0][0].id, batches[1][0].id)
+  assert.deepEqual(presentationWrites.filter(({ input }) => input.label).map(({ input }) => input.label), ['Running a command', 'Reading a file'])
+  assert.deepEqual(readState().statusLog.at(-1), { run_id: 'native-3', status: 'completed' }, 'a failed final activity write does not fail the turn')
 
   for (const [target, send, error] of [[{ kind: 'channel' }, {}, /channel/], [payload, { filePaths: ['a'] }, /files/], [payload, { wait: true }, /wait/], [{ kind: 'thread', threadId: 'wordpress:site:unmapped' }, {}, /Could not open/]]) {
     assert.match(String(await handle.delivery.execute({ payload: target, prompt: 'no', send })), error)

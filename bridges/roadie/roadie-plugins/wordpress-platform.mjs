@@ -47,6 +47,8 @@ export const WRITE_ABILITIES = Object.freeze({
   appendEvents: 'agents/append-chat-run-events',
   setStatus: 'agents/set-chat-run-status',
   claimInput: 'agents/claim-chat-run-input',
+  setWait: 'agents/set-chat-wait',
+  activity: 'agents/set-chat-run-activity',
 })
 
 // Roadie session-lifecycle actions mapped onto canonical run statuses. These
@@ -132,7 +134,8 @@ export function verifySignature({ secret, timestamp, signature, body, now = Date
   return presented.length === wanted.length && crypto.timingSafeEqual(presented, wanted)
 }
 
-const EVENT_TYPES = new Set(['chat_message', 'chat_input', 'chat_cancel'])
+const EVENT_TYPES = new Set(['chat_message', 'chat_input', 'chat_cancel', 'chat_wait'])
+const WAIT_ACTIONS = new Set(['wake_now', 'cancel'])
 
 /** Normalize one queued event; an Error names what is malformed. */
 export function validateEvent(event) {
@@ -147,8 +150,12 @@ export function validateEvent(event) {
   const attributes = event.attributes
   if (!attributes || typeof attributes !== 'object') return new Error('Event is missing attributes')
   if (typeof attributes.run_id !== 'string' || !attributes.run_id) return new Error('Event is missing attributes.run_id')
-  if (typeof attributes.actor_user_id !== 'string' || !/^[1-9][0-9]{0,18}$/.test(attributes.actor_user_id)) {
+  if (event.type !== 'chat_wait' && (typeof attributes.actor_user_id !== 'string' || !/^[1-9][0-9]{0,18}$/.test(attributes.actor_user_id))) {
     return new Error('Event is missing an authenticated actor_user_id')
+  }
+  if (event.type === 'chat_wait' && (!WAIT_ACTIONS.has(attributes.action) ||
+      ![attributes.wait_id, attributes.request_id, attributes.agent].every((value) => typeof value === 'string' && value))) {
+    return new Error('Event is missing a valid wait control')
   }
   const history = event.type === 'chat_message' && Array.isArray(event.conversation_history)
     ? event.conversation_history.filter((entry) => ['user', 'assistant'].includes(entry?.role) && typeof entry.content === 'string')
@@ -251,7 +258,7 @@ async function prepareAttachments(runtime, attachments, siteUrl, textOnly = fals
 const WRITE_FAILED = 'WordPress chat run write failed'
 const START_RUNTIME_RUN = 'wp-coding-agents/start-runtime-chat-run'
 
-const runAbility = (binding, ability, input) => runSiteAbility(binding, ability, input, { errorsAsJson: true }, { label: WRITE_FAILED, invalidJson: 'WordPress chat run write returned invalid JSON' })
+const runAbility = (binding, ability, input) => runSiteAbility(binding, ability, input, { errorsAsJson: true, envelope: ability === WRITE_ABILITIES.activity }, { label: WRITE_FAILED, invalidJson: 'WordPress chat run write returned invalid JSON' })
 
 /** The claim token is only sent over https or to this host. */
 function usableWriteUrl(value) {
@@ -291,7 +298,7 @@ async function postAbility(url, ability, input, timeout) {
     throw new Error(`${WRITE_FAILED}: ${signal.aborted ? `timed out after ${timeout}ms` : (error.code ?? error.message)}`, { cause: error })
   }
   let result = null
-  try { result = parseResolverStdout(text) } catch {}
+  try { result = text.trim() === 'true' ? { result: true } : parseResolverStdout(text) } catch {}
   // The route's own refusals carry `error`; a bare 401 or 403 came from in front of it.
   if (!result?.error && (status === 401 || status === 403 || (status === 404 && result?.code === 'rest_no_route'))) return null
   if (result?.error?.code || (result && status >= 200 && status < 300)) return result
@@ -300,12 +307,14 @@ async function postAbility(url, ability, input, timeout) {
 
 export function createRunWriter(binding) {
   const call = async (ability, run, extra = {}) => {
-    if (!run || typeof run.runId !== 'string' || !run.runId || typeof run.claimToken !== 'string' || !run.claimToken) {
-      throw new Error('No claimed run to write through')
-    }
-    const input = { run_id: run.runId, claim_token: run.claimToken, ...extra }
+    const credential = run?.waitToken ?? run?.claimToken
+    if (!credential) throw new Error('No claim to write through')
+    const address = run.waitToken
+      ? { session_id: run.conversationId, agent: run.agent, wait_token: credential }
+      : { run_id: run.runId, claim_token: credential }
+    const input = { ...address, ...(run.workspace ? { workspace: run.workspace } : {}), ...extra }
     const url = usableWriteUrl(run.writeUrl)
-    const redact = (text) => String(text).replaceAll(run.claimToken, '[redacted]')
+    const redact = (text) => String(text).replaceAll(credential, '[redacted]')
     let result
     try {
       result = url && await postAbility(url, ability, input, lookupTimeoutMs(binding))
@@ -334,6 +343,8 @@ export function createRunWriter(binding) {
     events: (run, events) => call(WRITE_ABILITIES.appendEvents, run, { events }),
     status: (run, status) => call(WRITE_ABILITIES.setStatus, run, { status }),
     claimInput: (run) => call(WRITE_ABILITIES.claimInput, run),
+    setWait: (claim, wakeAt, reason) => call(WRITE_ABILITIES.setWait, claim, { wake_at: wakeAt, ...(reason ? { reason } : {}) }),
+    activity: (run, label) => call(WRITE_ABILITIES.activity, run, { label }),
   }
 }
 
@@ -352,9 +363,127 @@ const asError = (error) => (error instanceof Error ? error : new Error(String(er
 const NOTICE_ID = 'notice-'
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'budget_exceeded', 'stalled'])
 
-export function createWordPressChatThread({ contextKey, conversationId, writer }) {
+// Strip native Discord tokens carried by older Roadie renderers, not Markdown.
+const withoutDiscordTokens = (text) => text.replace(/<t:(\d+)(?::[tTdDfFR])?>/g, (_, epoch) => {
+  const date = new Date(Number(epoch) * 1000)
+  return Number.isFinite(+date) ? date.toISOString() : ''
+}).replace(/<a?:([\w]+):\d+>/g, ':$1:').replace(/<[@#][!&]?\d+>/g, '').replace(/^-# /gm, '')
+// Code stays as written: a removed "# comment" in a diff starts with "-# " too.
+const plainChat = (text) => text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]+`)/).map((part, index) => index % 2 ? part : withoutDiscordTokens(part)).join('')
+
+// What a step does, for everyone in the conversation. Never add arguments or output.
+const STEP_LABELS = { bash: 'Running a command', read: 'Reading a file', write: 'Writing a file', edit: 'Editing a file', grep: 'Searching files', find: 'Searching files', ls: 'Listing files', task: 'Working with a helper' }
+// Steps are saved with the conversation, which the site reads in full.
+const MAX_STEP_INPUT_BYTES = 2 * 1024
+const MAX_STEP_OUTPUT_CHARS = 1000
+
+function chatFeatures(attributes) {
+  return { wait: attributes.chat_wait === '1', steps: attributes.chat_steps === '1', activity: attributes.chat_activity === '1' }
+}
+
+function turnPresentation(writer, run) {
+  const steps = new Map()
+  const confirmed = new Set()
+  let label
+  let attemptedLabel
+  let sentLabel
+  let sentAt = 0
+  let timer
+  let writing = Promise.resolve()
+  let flushing = false
+  let closing = false
+  let disposed = false
+  const schedule = () => {
+    if (timer || flushing || closing || disposed || (!steps.size && (!run.features.activity || label === attemptedLabel))) return
+    timer = setTimeout(() => {
+      timer = undefined
+      flushing = true
+      writing = flush().finally(() => {
+        flushing = false
+        schedule()
+      })
+    }, steps.size ? 250 : Math.max(250, 1000 - (Date.now() - sentAt)))
+    timer.unref()
+  }
+  const flush = async (final = false) => {
+    if (disposed) return
+    const messages = [...steps.values()]
+    steps.clear()
+    // Leave room for base64 encoding when the transport uses a CLI argument.
+    for (let i = 0; i < messages.length && !disposed;) {
+      const batch = []
+      let bytes = 0
+      while (i < messages.length && batch.length < 20) {
+        const size = Buffer.byteLength(JSON.stringify(messages[i]))
+        if (batch.length && bytes + size > 64 * 1024) break
+        bytes += size
+        batch.push(messages[i++])
+      }
+      // Retry with the same IDs even if the first request committed.
+      try {
+        await writer.append(run, batch).catch(() => writer.append(run, batch))
+        for (const { id } of batch) {
+          confirmed.add(id)
+          steps.delete(id)
+        }
+      } catch {
+        // Keep the rest of the batch in order; a result must not overtake
+        // a call whose write could not be confirmed.
+        break
+      }
+    }
+    if (!run.features.activity || label === (final ? sentLabel : attemptedLabel) || disposed) return
+    const delay = 1000 - (Date.now() - sentAt)
+    if (delay > 0) {
+      if (!final) return
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+    if (disposed) return
+    attemptedLabel = label
+    sentAt = Date.now()
+    try {
+      await writer.activity(run, attemptedLabel)
+      sentLabel = attemptedLabel
+    } catch {}
+  }
+  return {
+    update(step) {
+      if (closing || disposed) return
+      const tool = /^[\w.:-]{1,80}$/.test(step.tool) ? step.tool : 'tool'
+      label = step.kind === 'tool' ? (Object.hasOwn(STEP_LABELS, tool) ? STEP_LABELS[tool] : `Using ${tool}`) : 'Thinking'
+      if (run.features.steps && step.kind === 'tool' && step.state !== 'pending' &&
+          !(run.features.wait && /roadie_(?:cancel_)?sleep$/.test(tool))) {
+        const id = 'step-' + crypto.createHash('sha256').update(JSON.stringify([run.runId, step.sessionId, step.id])).digest('hex')
+        const payload = { tool_name: tool, tool_call_id: id, label }
+        if (!confirmed.has(id)) {
+          const input = step.input ?? {}
+          const json = JSON.stringify(input)
+          const parameters = Buffer.byteLength(json) > MAX_STEP_INPUT_BYTES ? { truncated: true, preview: json.slice(0, MAX_STEP_OUTPUT_CHARS) } : input
+          steps.set(id, { id, ...envelope('tool_call', '', { ...payload, parameters }) })
+        }
+        if (!confirmed.has(`${id}-result`) && (step.state === 'completed' || step.state === 'error')) {
+          const output = step.result ?? ''
+          const content = output.length > MAX_STEP_OUTPUT_CHARS ? `${output.slice(0, MAX_STEP_OUTPUT_CHARS)}… (truncated)` : output
+          steps.set(`${id}-result`, { id: `${id}-result`, ...envelope('tool_result', content, { ...payload, success: step.state === 'completed' }), role: 'tool' })
+        }
+      }
+      schedule()
+    },
+    finish() {
+      if (closing || disposed) return writing
+      closing = true
+      clearTimeout(timer)
+      writing = writing.then(() => flush(true))
+      return writing
+    },
+    dispose() { disposed = true; clearTimeout(timer) },
+  }
+}
+
+export function createWordPressChatThread({ contextKey, conversationId, writer, waits }) {
   const history = [] // ChatHistoryMessage shape, oldest first
   let currentRun = null
+  let presentation
   const finalized = new Set() // run ids that reached a terminal status
   let name = conversationId
   let abortRequested = null
@@ -374,6 +503,7 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
   // status write doubles as cancellation observation (agents-api#585).
   const heartbeat = async (status) => {
     const run = requireRun()
+    if (TERMINAL_STATUSES.has(status)) await presentation?.finish()
     const result = await writer.status(run, status)
     if (TERMINAL_STATUSES.has(status) || TERMINAL_STATUSES.has(result?.status)) finalized.add(run.runId)
     if (status !== 'cancelled' && result?.cancelled === true && abortRequested) await abortRequested(run.runId)
@@ -393,6 +523,8 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
   const cancelInput = (run, id) => writer.events(run, [{ type: 'question_cancelled', metadata: { message_id: id } }]).catch(() => {})
 
   const showInput = async (pending, text, { choices = [], multiple = false, allow_text = true, max_files = 0 }) => {
+    text = plainChat(text)
+    choices = choices.map(({ label, description }) => ({ label: plainChat(label), ...(description ? { description: plainChat(description) } : {}) }))
     const run = requireRun()
     const payload = { input_required: { choices, multiple, allow_text, max_files } }
     // Listen before the write returns: a quick answer can arrive first.
@@ -437,7 +569,7 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
     async permission({ permission }) {
       const requestId = String(permission?.requestId ?? permission?.id ?? 'permission')
       const contextHash = crypto.createHash('sha256').update(`${conversationId}:${requestId}`).digest('hex').slice(0, 16)
-      const text = typeof permission?.title === 'string' && permission.title ? permission.title : 'The agent needs permission to continue.'
+      const text = plainChat(typeof permission?.title === 'string' && permission.title ? permission.title : 'The agent needs permission to continue.')
       const { id } = await appendOne(envelope('approval_required', text, { kind: 'permission', request_id: requestId, permission }), text)
       permissions.set(contextHash, new Set([requestId]))
       await heartbeat('approval_required')
@@ -491,17 +623,23 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
     botUserId: 'wordpress-runtime',
     async footerMentionUserId() { return undefined },
     setReplyAnchor() {},
+    get setWait() { return (currentRun?.features?.wait || waits?.saved()) ? waits?.set : undefined },
+    get updateTurnStep() { return presentation?.update },
     // Routine status, such as context use: a run event, not part of the conversation.
     async sendNotice(content) {
       const id = `${NOTICE_ID}${crypto.randomUUID()}`
-      const error = await writeNotice(id, content)
+      const error = await writeNotice(id, plainChat(content))
       return error ?? { id }
     },
-    async sendMessage(content) { return appendOne(envelope('text', content), content) },
+    async sendMessage(content) {
+      const text = plainChat(content)
+      return appendOne(envelope('text', text), text)
+    },
     // Roadie only logs a rejected part and may send it again later. The site
     // skips a message id it already has, so a resend keeps the id: the first
     // write may have been applied even though its response was lost.
     async sendPart(content) {
+      content = plainChat(content)
       const run = requireRun()
       const id = unconfirmed.get(content) ?? crypto.randomUUID()
       try {
@@ -521,6 +659,7 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
     },
     async readRecentMessages(limit) { return history.slice(-Math.max(1, limit)) },
     async editMessageText(messageId, content) {
+      content = plainChat(content)
       if (messageId.startsWith(NOTICE_ID)) return writeNotice(messageId, content)
       try {
         await writer.update(requireRun(), messageId, envelope('text', content))
@@ -533,6 +672,7 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
     },
     async sendTyping() {},
     async rename(next) {
+      next = plainChat(next)
       await writer.events(requireRun(), [{ type: 'rename', message: next }])
       name = next
     },
@@ -555,15 +695,21 @@ export function createWordPressChatThread({ contextKey, conversationId, writer }
       if (previous && previous.runId !== run.runId && !finalized.has(previous.runId)) {
         const cancelled = await closeQuestion(previous)
         cancelled?.resolveUpload?.([])
+        await presentation?.finish()
         await writer.events(previous, [{ type: 'run_superseded', metadata: { next_run_id: run.runId } }]).catch(() => {})
         await writer.status(previous, lostReplyRun === previous ? 'failed' : 'completed').catch(() => {})
         finalized.add(previous.runId)
       }
+      presentation?.dispose()
       currentRun = run
+      // Roadie suppresses its legacy tool rendering when this hook exists.
+      presentation = run.features?.steps || run.features?.activity ? turnPresentation(writer, run) : undefined
       abortObserved = false
       actionIdle = false
       unconfirmed.clear()
     },
+    finishPresentation: (run) => currentRun === run ? presentation?.finish() : undefined,
+    disposePresentation: () => presentation?.dispose(),
     markFinalized(runId) { finalized.add(runId) },
     isFinalized: (runId) => finalized.has(runId),
     currentRun: () => currentRun,
@@ -643,6 +789,8 @@ export async function loadRuntimeApi(env = process.env, argv = process.argv) {
 export function createWordPressPlatform({ configPath, runtimeApi, env = process.env } = {}) {
   const states = new Map() // thread ID -> state
   const openRuns = new Map()
+  const savedWaits = new Map() // thread ID -> private wait credential and Roadie sleep identity
+  const wakeWrapped = new WeakSet()
   const savedRuns = new Map() // thread ID -> runs loaded at startup, newest last
   const timers = new Set()
   const runFile = path.join(env.ROADIE_DATA_DIR || path.join(os.homedir(), '.roadie'), 'wordpress-open-runs.json')
@@ -655,12 +803,17 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     fs.mkdirSync(path.dirname(runFile), { recursive: true, mode: 0o700 })
     const temp = `${runFile}.${crypto.randomUUID()}.tmp`
     try {
-      fs.writeFileSync(temp, JSON.stringify([...openRuns.values()]), { mode: 0o600, flag: 'wx' })
+      fs.writeFileSync(temp, JSON.stringify([...openRuns.values(), ...savedWaits.values()]), { mode: 0o600, flag: 'wx' })
       fs.renameSync(temp, runFile)
     } catch (error) {
       fs.rmSync(temp, { force: true })
       throw error
     }
+  }
+  const saveWait = (threadId, wait) => {
+    if (wait) savedWaits.set(threadId, wait)
+    else savedWaits.delete(threadId)
+    try { saveRuns() } catch { console.error('Could not save WordPress chat wait state') }
   }
   const rememberRun = (state, run) => {
     Object.assign(run, { contextKey: state.contextKey, conversationId: state.conversationId })
@@ -691,6 +844,10 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     }
     if (!Array.isArray(runs)) return
     for (const run of runs) {
+      if (run.waitToken) {
+        savedWaits.set(threadIdFor(run.contextKey, run.conversationId), run)
+        continue
+      }
       openRuns.set(runKey(run), run)
       const threadId = threadIdFor(run.contextKey, run.conversationId)
       if (!savedRuns.has(threadId)) savedRuns.set(threadId, [])
@@ -707,6 +864,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     // A terminal write may have applied even if its response was lost. The
     // site returns the existing terminal status if we retry it.
     writer.status = async (run, status, { retry = true, tries = 0 } = {}) => {
+      if (TERMINAL_STATUSES.has(status)) await threadState.finishPresentation(run)
       const key = runKey(run)
       const terminal = TERMINAL_STATUSES.has(status)
       try {
@@ -726,7 +884,52 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
         throw error
       }
     }
-    const threadState = createWordPressChatThread({ contextKey: found.contextKey, conversationId, writer })
+    const waits = {
+      saved: () => savedWaits.has(threadId),
+      set(wait) {
+        const pending = (state.waitWrite ?? Promise.resolve()).then(() => writeWait(wait))
+        state.waitWrite = pending
+        return pending
+      },
+    }
+    const writeWait = async (wait) => {
+      try {
+        const previous = savedWaits.get(threadId)
+        const run = threadState.currentRun()
+        const sessionId = wait ? await runtime.getThreadSession?.(threadId) : undefined
+        const sleep = sessionId && await runtime.getSessionSleep?.({ sessionId })
+        const liveClaim = run?.features?.wait && !threadState.isFinalized(run.runId) ? run : null
+        const sameSleep = previous && sleep?.delivery_id && sleep.delivery_id === previous.deliveryId
+        if (wait && !liveClaim && previous?.deliveryId && !sameSleep) return
+        const claim = (!wait || sameSleep || !liveClaim) ? previous ?? liveClaim : liveClaim
+        if (!claim) return
+        const wakeAt = wait?.wakeAt.toISOString() ?? null
+        const reason = wait?.reason ? plainChat(wait.reason).replace(/\s+/g, ' ').trim().slice(0, 160) : undefined
+        if (wait && sameSleep && wakeAt === previous.wakeAt && reason === previous.reason) {
+          state.waitCallbacks = { record: previous, wait }
+          return
+        }
+        const result = await writer.setWait(claim, wakeAt, reason)
+        if (!wait) {
+          saveWait(threadId, null)
+          state.waitCallbacks = null
+        } else {
+          if (!result.wait_id || !result.wait_token) return new Error('WordPress did not confirm a chat wait')
+          const record = {
+            waitId: result.wait_id, waitToken: result.wait_token, wakeAt, reason,
+            contextKey: found.contextKey, conversationId, agent: found.binding.agentSlug,
+            writeUrl: claim.writeUrl, workspace: claim.workspace,
+            sessionId, deliveryId: sleep?.delivery_id,
+          }
+          saveWait(threadId, record)
+          state.waitCallbacks = { record, wait }
+        }
+      } catch (error) {
+        if (!wait && error.code === 'agents_chat_wait_forbidden') saveWait(threadId, null)
+        else return new Error('Could not update WordPress chat wait')
+      }
+    }
+    const threadState = createWordPressChatThread({ contextKey: found.contextKey, conversationId, writer, waits })
     state = { conversationId, contextKey: found.contextKey, binding: found.binding, writer, threadState, runs: new Map(), runtime: null }
     threadState.onAbortRequested((runId) => abortState(state, runId))
     states.set(threadId, state)
@@ -797,6 +1000,22 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       channelId,
       sessionId: sessionId || undefined,
     })
+    const rt = state.runtime
+    if (typeof rt.deliverSleepWake === 'function' && !wakeWrapped.has(rt)) {
+      const deliverSleepWake = rt.deliverSleepWake.bind(rt)
+      // Roadie calls this directly for native waits, bypassing delivery.wake.
+      // Give the continuation a claimed WordPress run before it can write.
+      rt.deliverSleepWake = async (sleep) => {
+        const result = await withDeliveryRun(thread.id, async () => {
+          const pending = await runtime.getSessionSleep?.({ sessionId: sleep.session_id })
+          if (runtime.getSessionSleep && (pending?.status !== 'planned' || pending.delivery_id !== sleep.delivery_id)) return false
+          await deliverSleepWake(sleep)
+          return true
+        })
+        if (result instanceof Error) throw result
+      }
+      wakeWrapped.add(rt)
+    }
     return intake
   }
 
@@ -879,7 +1098,13 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
       return { status: 422, error: 'Turn event carried no claim_token; run writes cannot be authorized (agents-api#585)' }
     }
     const state = stateFor(parsed.conversationId, found)
-    const run = { runId: parsed.attributes.run_id, claimToken, writeUrl: usableWriteUrl(parsed.attributes.run_write_url)?.href ?? null }
+    const { workspace_type, workspace_id } = parsed.attributes
+    const workspace = workspace_type && workspace_id ? { workspace_type, workspace_id } : undefined
+    const run = {
+      runId: parsed.attributes.run_id, claimToken, workspace,
+      writeUrl: usableWriteUrl(parsed.attributes.run_write_url)?.href ?? null,
+      features: chatFeatures(parsed.attributes),
+    }
     rememberRun(state, run)
     savedRuns.delete(state.threadState.thread.id)
     state.runs.set(run.runId, run)
@@ -959,11 +1184,64 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
     return { status: 200, accepted: true, cancelled: true }
   }
 
+  const handleWaitControl = async (config, parsed) => {
+    const found = bindingForAgent(config, parsed.attributes.agent)
+    const ignored = { status: 200, accepted: true, ignored: true }
+    if (!found) return ignored
+    const threadId = threadIdFor(found.contextKey, parsed.conversationId)
+    // The site can show the control before the set-wait response arrives.
+    await states.get(threadId)?.waitWrite
+    const record = savedWaits.get(threadId)
+    if (!record || record.waitId !== parsed.attributes.wait_id) return ignored
+    const state = stateFor(parsed.conversationId, found)
+    if (state.waitControl?.record === record) return state.waitControl.result
+    const result = (async () => {
+      let callbacks = state.waitCallbacks?.record === record ? state.waitCallbacks.wait : null
+      if (!callbacks) {
+        // Callback closures do not survive restart. Rebind only the sleep
+        // this credential represents, never a newer sleep or session.
+        if (!record.deliveryId || await runtime.getThreadSession?.(threadId) !== record.sessionId) return ignored
+        const sleep = await runtime.getSessionSleep?.({ sessionId: record.sessionId })
+        if (sleep?.status !== 'planned' || sleep.delivery_id !== record.deliveryId) return ignored
+        const rt = await resolveRuntime(threadId)
+        if (rt instanceof Error) throw rt
+        if (typeof rt?.deliverSleepWake !== 'function' || typeof runtime.cancelSessionSleepForThread !== 'function') return ignored
+        callbacks = {
+          wakeNow: () => rt.deliverSleepWake(sleep),
+          cancel: async () => {
+            await runtime.cancelSessionSleepForThread({ threadId, deliveryId: record.deliveryId })
+            if (savedWaits.get(threadId) === record) await state.threadState.thread.setWait(null)
+          },
+        }
+      }
+      let claimed
+      try { claimed = await state.writer.claimInput(record) } catch (error) {
+        if (error.code === 'agents_chat_wait_forbidden') return ignored
+        throw error
+      }
+      const control = claimed.events?.find((item) => item.wait_id === record.waitId && WAIT_ACTIONS.has(item.action))
+      if (!control || savedWaits.get(threadId) !== record) return ignored
+      // One control resolves a sleep. The queue is drained atomically, and
+      // concurrent or redelivered hints share this callback's result.
+      await (control.action === 'wake_now' ? callbacks.wakeNow() : callbacks.cancel())
+      return { status: 200, accepted: true }
+    })().then((handled) => {
+      if (handled.ignored && state.waitControl?.result === result) state.waitControl = null
+      return handled
+    }, () => {
+      if (state.waitControl?.result === result) state.waitControl = null
+      throw new Error('Could not handle WordPress chat wait control')
+    })
+    state.waitControl = { record, result }
+    return result
+  }
+
   const handleEvent = async (event) => {
     const parsed = validateEvent(event)
     if (parsed instanceof Error) return { status: 400, error: parsed.message }
     let config
     try { config = loadConfig(configPath) } catch (error) { return { status: 500, error: asError(error).message } }
+    if (parsed.type === 'chat_wait') return handleWaitControl(config, parsed)
     if (parsed.type === 'chat_cancel') return handleCancel(parsed)
     if (parsed.type === 'chat_input') return handleInput(parsed)
     return handleTurn(config, parsed)
@@ -1033,7 +1311,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
             if (result?.error || typeof result?.run_id !== 'string' || !result.run_id || typeof result.claim_token !== 'string' || !result.claim_token) {
               throw new Error(`Could not open WordPress chat run: ${result?.error?.code ?? 'no run_id or claim_token returned'}`)
             }
-            opened = { runId: result.run_id, claimToken: result.claim_token, writeUrl: null, runtimeInitiated: true }
+            opened = { runId: result.run_id, claimToken: result.claim_token, writeUrl: null, runtimeInitiated: true, features: chatFeatures(result) }
             rememberRun(state, opened)
             const adopted = state.threadState.currentRun()
             // A human turn can arrive while the site is opening this run.
@@ -1075,7 +1353,8 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
   const wakes = new Map()
   const delivery = {
     async wake({ sleep, threadId }) {
-      if (typeof runtime.formatSessionSleepWakePrompt !== 'function' || typeof runtime.consumeSessionSleepWake !== 'function') {
+      if (typeof runtime.formatSessionSleepWakePrompt !== 'function' ||
+          (typeof runtime.takeSessionSleepWake !== 'function' && typeof runtime.consumeSessionSleepWake !== 'function')) {
         return new Error('Roadie does not expose the sleep wake delivery helpers')
       }
       const deliveryId = sleep.delivery_id
@@ -1086,16 +1365,18 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
           return new Error(`WordPress thread ${threadId} no longer owns Roadie session ${sleep.session_id}`)
         }
         const result = await withDeliveryRun(threadId, async (state) => {
-          const prompt = runtime.formatSessionSleepWakePrompt({ wakeAt: sleep.wake_at, reason: sleep.reason })
+          const prompt = plainChat(runtime.formatSessionSleepWakePrompt({ wakeAt: sleep.wake_at, reason: sleep.reason }))
           let consumed = false
           await enqueueDelivery(state, prompt, {
             isSleepWake: true, expectedSessionId: sleep.session_id,
             preprocess: async () => {
               if (await runtime.getThreadSession?.(threadId) === sleep.session_id) {
-                consumed = await runtime.consumeSessionSleepWake({ deliveryId })
+                const claimed = await runtime.takeSessionSleepWake?.({ deliveryId })
+                consumed = runtime.takeSessionSleepWake ? Boolean(claimed) : await runtime.consumeSessionSleepWake({ deliveryId })
                 if (consumed) await notice(state, prompt)
+                return { prompt, mode: 'direct', skip: !consumed, sleepNotes: claimed?.notes ?? undefined }
               }
-              return { prompt, mode: 'direct', skip: !consumed }
+              return { prompt, mode: 'direct', skip: true }
             },
           })
           return consumed && await runtime.getThreadSession?.(threadId) === sleep.session_id
@@ -1125,7 +1406,7 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
   }
 
   const resolveRuntime = async (threadId) => {
-    if (!states.has(threadId) && !savedRuns.get(threadId)?.some((run) => openRuns.get(runKey(run)) === run)) return undefined
+    if (!states.has(threadId) && !savedWaits.has(threadId) && !savedRuns.get(threadId)?.some((run) => openRuns.get(runKey(run)) === run)) return undefined
     const state = deliveryState(threadId)
     const intake = await ensureRuntime(state)
     return intake instanceof Error ? intake : state.runtime
@@ -1225,8 +1506,10 @@ export function createWordPressPlatform({ configPath, runtimeApi, env = process.
           timers.clear()
           savedRuns.clear()
           openRuns.clear()
+          savedWaits.clear()
           runtime.markChatPlatformReady?.(PLATFORM_ID, false)
           for (const state of states.values()) {
+            state.threadState.disposePresentation()
             state.threadState.thread.interactions.dispose()
             runtime.disposeRuntime?.(state.threadState.thread.id)
           }
