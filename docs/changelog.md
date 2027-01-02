@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.18.28] - 2027-01-02
+
+### Changed
+- Update data-machine to 0.323.0
+- Update homeboy to 0.580.6
+  - prioritize repair after repeated gate environment failures
+
 ## [5.18.27] - 2027-01-02
 
 ### Changed
