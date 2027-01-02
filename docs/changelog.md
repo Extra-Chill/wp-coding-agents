@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.18.30] - 2027-01-02
+
+### Fixed
+- deliver chat messages with more than 8 attributes
+
 ## [5.18.29] - 2027-01-02
 
 ### Changed
