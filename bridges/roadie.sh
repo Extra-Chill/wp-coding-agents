@@ -198,7 +198,7 @@ _roadie_normalize_unit_name() {
 
 _roadie_remove_systemd_env_key() {
   local env_block="$1" key="$2"
-  printf '%s\n' "$env_block" | grep -v "^Environment=${key}=" || true
+  printf '%s\n' "$env_block" | grep -v -e "^Environment=${key}=" -e "^Environment=\"${key}=" || true
 }
 
 _roadie_unit_dir() {
@@ -2218,6 +2218,24 @@ _roadie_path_value() {
   _service_path_value "$homeboy_bin_dir" "$roadie_bin_dir" "$node_bin_dir"
 }
 
+# Read the configured agent's display name from this site's Data Machine
+# record, never from the slug or the current shell's attribution.
+_roadie_agent_display_name() {
+  [ -n "${AGENT_SLUG:-}" ] || return 0
+  local site_args=() record
+  [ "${MULTISITE:-false}" != true ] || site_args=("--url=$SITE_DOMAIN")
+  record="$(DRY_RUN=false wp_cmd datamachine agents show "$AGENT_SLUG" --format=json ${site_args[@]+"${site_args[@]}"} </dev/null 2>/dev/null)" || return 0
+  printf '%s' "$record" | wp_cli_strip_php_diagnostics | python3 -c '
+import json, sys
+try:
+    name = json.load(sys.stdin).get("agent_name")
+except (ValueError, AttributeError):
+    sys.exit(0)
+if isinstance(name, str) and name.strip() and not any(ord(ch) < 32 and ch != "\t" for ch in name):
+    print(name)
+'
+}
+
 # Environment every Roadie service carries. Secrets are file references.
 _roadie_template_env() {
   local path_value="$1" channels_config
@@ -2286,6 +2304,12 @@ EOF
   # start on a platform the plugin did not register.
   if declare -F wordpress_chat_roadie_platform_ready >/dev/null && wordpress_chat_roadie_platform_ready; then
     printf 'Environment=ROADIE_PLATFORM=%s\n' "$(wordpress_chat_roadie_platform_value)"
+  fi
+  local agent_name
+  agent_name="$(_roadie_agent_display_name)"
+  if [ -n "$agent_name" ]; then
+    # Environment= expands systemd specifiers, but not shell variables.
+    printf 'Environment=%s\n' "$(systemd_quote "HOMEBOY_AGENT=${agent_name//%/%%}")"
   fi
 }
 
@@ -2503,7 +2527,12 @@ bridge_update_systemd() {
   _roadie_select_pi || return $?
   # Report a missing pool key here: the renderers run in subshells.
   _roadie_remote_pool_ready >/dev/null || true
-  local path_value current_env merged_env
+  local path_value current_env merged_env installed_slug
+  local AGENT_SLUG="${AGENT_SLUG:-}"
+  if [ "${AGENT_SLUG_EXPLICIT:-false}" != true ]; then
+    installed_slug="$(_roadie_unit_env_value "$unit_file" DATAMACHINE_AGENT_SLUG)"
+    AGENT_SLUG="${installed_slug:-$AGENT_SLUG}"
+  fi
   path_value="$(_roadie_path_value)"
   current_env=$(grep '^Environment=' "$unit_file" || true)
   local key
@@ -2511,11 +2540,12 @@ bridge_update_systemd() {
   installed_plugins=$(printf '%s\n' "$current_env" | sed -n 's/^Environment=ROADIE_PLUGINS=//p' | tail -n 1 | tr -d '"')
   # ROADIE_PI_BIN is re-verified every run. The Pi models, send listener
   # and reporting settings were already resolved from this unit (or the
-  # operator); stale copies must not win the merge. ROADIE_BACKEND is no
+  # operator). HOMEBOY_AGENT is read from WordPress, so discard the installed
+  # name even when the lookup cannot supply a replacement. ROADIE_BACKEND is no
   # longer rendered because Pi is Roadie's only backend.
   for key in DATAMACHINE_WP_CMD DATAMACHINE_WP_TRANSPORT_JSON ROADIE_BOT_TOKEN \
     ROADIE_BACKEND ROADIE_PI_BIN ROADIE_PI_MODEL ROADIE_PI_TITLE_MODEL ROADIE_POOL_URL ROADIE_POOL_KEY_FILE ROADIE_POOL_ADMIN_KEY_FILE \
-    ROADIE_SEND_LISTEN ROADIE_REPORT_CHANNEL_ID ROADIE_REPORT_PERMISSIONS; do
+    ROADIE_SEND_LISTEN ROADIE_REPORT_CHANNEL_ID ROADIE_REPORT_PERMISSIONS HOMEBOY_AGENT; do
     current_env=$(_roadie_remove_systemd_env_key "$current_env" "$key")
   done
   # Installer-owned plugin list: managed set plus operator extras (#724),
@@ -2556,7 +2586,7 @@ bridge_update_systemd() {
   # Scratch is installer-owned. The environment merge drops non-Environment
   # directives, so reapply the complete policy (including BindPaths) together.
   if [ -n "${AGENT_TMPDIR:-}" ]; then
-    merged_env=$(_roadie_remove_systemd_env_key "$merged_env" TMPDIR | grep -v '^Environment="TMPDIR=' || true)
+    merged_env=$(_roadie_remove_systemd_env_key "$merged_env" TMPDIR)
     merged_env="$merged_env
 $(agent_tmpdir_systemd_env)"
   fi
@@ -2609,7 +2639,10 @@ bridge_update_launchd() {
   _roadie_validate_send_listen || return $?
   _roadie_report_carry_from_plist "$plist"
   _roadie_validate_report || return $?
-  local new_plist
+  local new_plist AGENT_SLUG="${AGENT_SLUG:-}"
+  if [ -z "$AGENT_SLUG" ] && [ "${AGENT_SLUG_EXPLICIT:-false}" != true ]; then
+    AGENT_SLUG="$(_plist_string_after_key "$plist" DATAMACHINE_AGENT_SLUG || true)"
+  fi
   new_plist=$(bridge_render_launchd com.wp.roadie)
   if echo "$new_plist" | cmp -s - "$plist"; then
     log "  com.wp.roadie.plist: unchanged"
@@ -2674,7 +2707,8 @@ bridge_render_launchd() {
   _roadie_validate_report || return $?
   local label="$1"
   [ "$label" = "com.wp.roadie" ] || { echo "roadie has no label '$label'" >&2; return 1; }
-  local roadie_bin_dir node_bin_dir path_value datamachine_wp_transport_json channels_config pi_model recorder_args=''
+  local roadie_bin_dir node_bin_dir path_value datamachine_wp_transport_json channels_config pi_model agent_name recorder_args=''
+  agent_name="$(_roadie_agent_display_name)"
   channels_config="$(roadie_channels_config_file)"
   pi_model="$(_roadie_pi_model_value)"
   roadie_bin_dir="$(dirname "$ROADIE_BIN")"
@@ -2730,7 +2764,7 @@ ${recorder_args}        <string>$(xml_escape "$ROADIE_BIN")</string>
         <key>ROADIE_BOT_TOKEN_FILE</key>
         <string>$(xml_escape "$(_roadie_bot_token_file)")</string>"; fi)$(if [ -n "${AGENT_SLUG:-}" ]; then echo "
         <key>DATAMACHINE_AGENT_SLUG</key>
-        <string>$(xml_escape "$AGENT_SLUG")</string>"; fi)$(if _roadie_remote_pool_ready; then echo "
+        <string>$(xml_escape "$AGENT_SLUG")</string>"; fi)$(if [ -n "$agent_name" ]; then printf '\n        <key>HOMEBOY_AGENT</key>\n        <string>%s</string>' "$(xml_escape "$agent_name")"; fi)$(if _roadie_remote_pool_ready; then echo "
         <key>ROADIE_POOL_URL</key>
         <string>$(xml_escape "$(_roadie_remote_pool_url)")</string>
         <key>ROADIE_POOL_KEY_FILE</key>
