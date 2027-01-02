@@ -197,8 +197,7 @@ if grep -q 'stale' "$UNIT"; then
 else
   check 0 "stale ROADIE_SHELL_ENV is replaced (#729)"
 fi
-ROADIE_BIN_UNDER_TEST="$(roadie_bin)"
-SHELL_ENV_JSON="$SHELL_ENV_JSON" ROADIE_BIN_UNDER_TEST="$ROADIE_BIN_UNDER_TEST" python3 - <<'PY'
+SHELL_ENV_JSON="$SHELL_ENV_JSON" python3 - "$TMP/secrets/roadie/send-token" <<'PY'
 import json
 import os
 import sys
@@ -207,13 +206,14 @@ expected = {
     "HOMEBOY_CALLER_CONTEXT": "roadie:session:{session_id}",
     "HOMEBOY_REQUESTER": "{actor_name}",
     "HOMEBOY_SESSION_THREAD_ID": "{thread_id}",
-    "HOMEBOY_SESSION_SEND_COMMAND": f"{os.environ['ROADIE_BIN_UNDER_TEST']} send",
+    "HOMEBOY_SESSION_SEND_URL": "http://127.0.0.1:29988/roadie/send",
+    "HOMEBOY_SESSION_SEND_TOKEN_FILE": sys.argv[1],
 }
 actual = json.loads(os.environ["SHELL_ENV_JSON"])
 if actual != expected:
     sys.exit(f"unexpected ROADIE_SHELL_ENV mapping: {actual}")
 PY
-check $? "upgraded ROADIE_SHELL_ENV adds HOMEBOY_REQUESTER and preserves existing session templates"
+check $? "upgraded ROADIE_SHELL_ENV replaces the managed command with the authenticated endpoint"
 if [ "$(grep -c '^Environment=ROADIE_SHELL_ENV=' "$UNIT")" -eq 1 ]; then
   check 0 "ROADIE_SHELL_ENV appears exactly once"
 else
@@ -227,6 +227,17 @@ if [ "$(grep -c '^Environment=ROADIE_SHELL_ENV=' "$UNIT")" -eq 1 ]; then
   check 0 "re-run keeps ROADIE_SHELL_ENV exactly once"
 else
   check 1 "re-run keeps ROADIE_SHELL_ENV exactly once"
+fi
+
+echo "==> upgrade keeps an operator's sender instead of adding HTTP"
+sed -i.bak '/^Environment=ROADIE_SHELL_ENV=/c\
+Environment=ROADIE_SHELL_ENV="{\\\"HOMEBOY_SESSION_SEND_COMMAND\\\":\\\"/srv/operator/send\\\"}"' "$UNIT"
+bridge_update_systemd >/dev/null
+operator_shell_env="$(grep '^Environment=ROADIE_SHELL_ENV=' "$UNIT")"
+if [[ "$operator_shell_env" == *'/srv/operator/send'* && "$operator_shell_env" != *'HOMEBOY_SESSION_SEND_URL'* ]]; then
+  check 0 "operator command survives without a competing URL"
+else
+  check 1 "operator command survives without a competing URL"
 fi
 
 echo "==> upgrade keeps managed Homeboy ahead of user-tool dirs"
@@ -295,9 +306,7 @@ for key in ROADIE_PROMPT_CONFIG ROADIE_SERVICE_TOKEN_FILE; do
   fi
 done
 PLIST_SHELL_ENV="$(printf '%s\n' "$PLIST" | sed -n '/<key>ROADIE_SHELL_ENV<\/key>/{n; s/^ *<string>\(.*\)<\/string>$/\1/p;}')"
-# The launchd render runs with ROADIE_BIN=/usr/bin/roadie, so the send-command
-# template names that binary.
-EXPECTED_PLIST_SHELL_ENV_JSON="$(ROADIE_BIN=/usr/bin/roadie _roadie_shell_env_value)"
+EXPECTED_PLIST_SHELL_ENV_JSON="$(LOCAL_MODE=true ROADIE_DATA_DIR="$TMP/.roadie" _roadie_shell_env_value)"
 if [ "$PLIST_SHELL_ENV" = "$EXPECTED_PLIST_SHELL_ENV_JSON" ]; then
   check 0 "launchd plist carries the same ROADIE_SHELL_ENV template mapping"
 else
@@ -417,6 +426,18 @@ HOME="$TMP/launchd-home"
 PLIST_FILE="$HOME/Library/LaunchAgents/com.wp.roadie.plist"
 mkdir -p "$(dirname "$PLIST_FILE")"
 AGENT_SLUG=site-agent bridge_render_launchd com.wp.roadie > "$PLIST_FILE"
+# Seed the old launchd sender so this upgrade exercises both unit formats.
+python3 - "$PLIST_FILE" <<'PY'
+import json, plistlib, sys
+
+with open(sys.argv[1], 'rb') as file:
+    plist = plistlib.load(file)
+plist['EnvironmentVariables']['ROADIE_SHELL_ENV'] = json.dumps({
+    'HOMEBOY_SESSION_SEND_COMMAND': f"{plist['ProgramArguments'][0]} send",
+})
+with open(sys.argv[1], 'wb') as file:
+    plistlib.dump(plist, file)
+PY
 sed -i.bak '/^\[Service\]$/a\
 Environment=DATAMACHINE_AGENT_SLUG=site-agent
 ' "$UNIT"
@@ -431,7 +452,7 @@ while IFS='|' read -r lookup expected; do
   bridge_update_systemd >/dev/null
   bridge_update_launchd >/dev/null
   if python3 - "$UNIT" "$PLIST_FILE" "$expected" <<'PY'
-import pathlib, plistlib, shlex, sys
+import json, pathlib, plistlib, shlex, sys
 
 unit, plist, expected = sys.argv[1:]
 assignments = [shlex.split(line.partition('=')[2])[0].replace('%%', '%')
@@ -442,6 +463,10 @@ with open(plist, 'rb') as file:
     env = plistlib.load(file)['EnvironmentVariables']
 assert env['DATAMACHINE_AGENT_SLUG'] == 'site-agent', env
 assert env.get('HOMEBOY_AGENT') == (expected or None), env.get('HOMEBOY_AGENT')
+sender = json.loads(env['ROADIE_SHELL_ENV'])
+assert 'HOMEBOY_SESSION_SEND_COMMAND' not in sender
+assert sender['HOMEBOY_SESSION_SEND_TOKEN_FILE'] == env['ROADIE_SERVICE_TOKEN_FILE']
+assert sender['HOMEBOY_SESSION_SEND_URL'].endswith('/roadie/send')
 PY
   then check 0 "both service formats use the current display name ($lookup)"
   else check 1 "both service formats use the current display name ($lookup)"

@@ -28,9 +28,10 @@
 #     bridge_start_hint <env>
 #     bridge_stop_hint <env>
 #     bridge_is_ready           — return 0 when the bridge has its credentials
-#     bridge_session_sender_command — optional command for Homeboy session sends
 #
 #   Optional:
+#     bridge_session_sender_env — systemd environment for Homeboy session sends
+#     bridge_runtime_bin       — binary used to derive the daemon tool PATH
 #     bridge_update_launchd     — local launchd refresh (mac launchd-using
 #                                 bridges only; defaults to no-op)
 #     bridge_vps_setup_block    — onboarding prose for missing VPS creds

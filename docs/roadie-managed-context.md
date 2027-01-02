@@ -39,7 +39,7 @@ Roadie's configurable agent-shell environment (roadie#186) replaces
 `session-attribution.ts`. The managed service env carries
 
 ```
-ROADIE_SHELL_ENV={"HOMEBOY_CALLER_CONTEXT":"roadie:session:{session_id}","HOMEBOY_REQUESTER":"{actor_name}","HOMEBOY_SESSION_SEND_COMMAND":"<roadie bin> send","HOMEBOY_SESSION_THREAD_ID":"{thread_id}"}
+ROADIE_SHELL_ENV={"HOMEBOY_CALLER_CONTEXT":"roadie:session:{session_id}","HOMEBOY_REQUESTER":"{actor_name}","HOMEBOY_SESSION_THREAD_ID":"{thread_id}","HOMEBOY_SESSION_SEND_URL":"http://127.0.0.1:<lock port>/roadie/send","HOMEBOY_SESSION_SEND_TOKEN_FILE":"<managed secrets dir>/send-token"}
 ```
 
 in both the systemd unit and the launchd plist. Roadie substitutes
@@ -67,12 +67,19 @@ records, so renames take effect after the next upgrade and service restart.
 If the display name cannot be resolved, the variable is omitted rather than
 falling back to `DATAMACHINE_AGENT_SLUG`. It grants no authority.
 
-Differences from the plugin: `HOMEBOY_SESSION_SEND_COMMAND` uses the resolved
-roadie binary (unset if the path contains whitespace, so delivery falls back
-to REST), and a configured template wins over an inherited value — an
-operator-set `HOMEBOY_SESSION_SEND_COMMAND` or `HOMEBOY_SESSION_SEND_URL` no
-longer takes precedence; drop the entry from the managed mapping to reclaim
-that.
+Homeboy uses the same authenticated loopback sender in agent shells and in
+`homeboy-daemon.service`, for WordPress and Discord threads alike. The rendered
+environment contains only the token path; the `send-token` file is owned by
+the service user with mode `0600`. WordPress CLI dispatch uses a separate
+copy where the web user needs access. `--roadie-send-listen` is for remote
+runners and does not change this loopback URL.
+
+Upgrade replaces the installer-generated `roadie send` command with the HTTP
+sender. An operator's custom command or HTTP sender is kept instead of the
+managed default. Set only one sender: Homeboy rejects a configuration that
+sets both `HOMEBOY_SESSION_SEND_COMMAND` and `HOMEBOY_SESSION_SEND_URL`.
+If you use a systemd drop-in to supply a command, unset the managed URL and
+token-file variables in that drop-in.
 
 ## Verification
 
@@ -82,6 +89,6 @@ bash tests/roadie-managed-env.sh
 
 `tests/roadie-managed-env.sh` asserts the rendered systemd unit and launchd
 plist both carry `ROADIE_SHELL_ENV` with `HOMEBOY_REQUESTER`,
-`HOMEBOY_CALLER_CONTEXT`, and the unchanged `HOMEBOY_SESSION_*` mapping.
+`HOMEBOY_CALLER_CONTEXT`, and the authenticated HTTP sender.
 It also checks that upgrades refresh or remove `HOMEBOY_AGENT` in both formats.
 `claude-code-auth.ts`.

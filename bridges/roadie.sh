@@ -662,15 +662,14 @@ roadie_bin() {
   command -v roadie 2>/dev/null || printf '%s\n' roadie
 }
 
-bridge_session_sender_command() { printf '%s send\n' "$(roadie_bin)"; }
+bridge_runtime_bin() { roadie_bin; }
 
-# Extra Environment= lines the supervised daemon unit carries alongside the
-# session sender. Rendered verbatim into homeboy-daemon.service, so anything
-# that can carry whitespace must arrive systemd-quoted. The secrets root is
-# operator-configurable (ROADIE_SECRETS_ROOT) and the lock port is numeric.
 bridge_session_sender_env() {
-  printf 'Environment=%s\n' "$(systemd_quote "ROADIE_SERVICE_TOKEN_FILE=$(_roadie_send_token_file)")"
-  [ -z "${ROADIE_LOCK_PORT:-}" ] || printf 'Environment=ROADIE_LOCK_PORT=%s\n' "$ROADIE_LOCK_PORT"
+  local token_file
+  token_file="$(_roadie_send_token_file)"
+  printf 'Environment=%s\n' \
+    "$(systemd_quote "HOMEBOY_SESSION_SEND_URL=$(_roadie_local_send_url)")" \
+    "$(systemd_quote "HOMEBOY_SESSION_SEND_TOKEN_FILE=${token_file//%/%%}")"
 }
 
 # ============================================================================
@@ -777,6 +776,16 @@ _roadie_recorder_env_file() { printf '%s/wordpress-recorder.env\n' "$(_roadie_se
 
 _roadie_bot_token_file()  { printf '%s/bot-token\n' "$(_roadie_secrets_dir)"; }
 _roadie_send_token_file() { printf '%s/send-token\n' "$(_roadie_secrets_dir)"; }
+
+# WordPress CLI dispatch still runs as the web user. Keep its copy separate
+# from the private credential file referenced by Roadie and Homeboy.
+_roadie_dispatch_token_file() {
+  if [ "${LOCAL_MODE:-false}" != true ] && getent group "$(_roadie_dispatch_group)" >/dev/null 2>&1; then
+    printf '%s/dispatch-token\n' "$(_roadie_secrets_dir)"
+  else
+    _roadie_send_token_file
+  fi
+}
 _roadie_pool_key_file()   { printf '%s/pool-key\n' "$(_roadie_secrets_dir)"; }
 _roadie_pool_admin_key_file() { printf '%s/pool-admin-key\n' "$(_roadie_secrets_dir)"; }
 
@@ -830,10 +839,9 @@ _roadie_remote_pool_admin_ready() {
   _roadie_remote_pool_ready && [ -s "$(_roadie_pool_admin_key_file)" ]
 }
 
-# The send token reaches only POST /roadie/send on the loopback lock port.
-# Group-readable by the web user so scheduled dispatch can `roadie send`
-# without sudo; anyone who can read it can prompt the agent, so treat that
-# group like shell access.
+# The dispatch copy lets the web user run scheduled `roadie send` without
+# sudo. Anyone who can read it can prompt the agent: treat this group like
+# shell access.
 _roadie_dispatch_group() {
   printf '%s\n' "${ROADIE_DISPATCH_GROUP:-www-data}"
 }
@@ -852,16 +860,16 @@ _roadie_write_secret() {
 }
 
 _roadie_install_secrets() {
-  local dir bot_file send_file owner group dispatch_group
+  local dir bot_file send_file owner group dispatch_file token
   dir="$(_roadie_secrets_dir)"
   bot_file="$(_roadie_bot_token_file)"
   send_file="$(_roadie_send_token_file)"
   owner="${SERVICE_USER:-$(id -un)}"
   group="$(id -gn "$owner" 2>/dev/null || echo "$owner")"
-  dispatch_group="$(_roadie_dispatch_group)"
+  dispatch_file="$(_roadie_dispatch_token_file)"
 
   if [ "${LOCAL_MODE:-false}" != true ] && [ "$(_roadie_effective_uid)" -ne 0 ] && [ "${DRY_RUN:-false}" != true ]; then
-    if [ -s "$send_file" ] || [ -r "$send_file" ]; then
+    if [ -s "$send_file" ] && [ "$(file_mode "$send_file")" = 600 ] && [ -s "$dispatch_file" ]; then
       return 0
     fi
     warn "  Roadie secrets in $dir need root."
@@ -886,14 +894,16 @@ _roadie_install_secrets() {
   fi
 
   if [ ! -s "$send_file" ]; then
-    local token
     token="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-    if [ "${LOCAL_MODE:-false}" = true ] || ! getent group "$dispatch_group" >/dev/null 2>&1; then
-      _roadie_write_secret "$send_file" "$token" "$owner" "$group" 0600
-    else
-      _roadie_write_secret "$send_file" "$token" "$owner" "$dispatch_group" 0640
-    fi
+    _roadie_write_secret "$send_file" "$token" "$owner" "$group" 0600 || return $?
     UPDATED_ITEMS+=("Roadie send token")
+  fi
+  if [ "${DRY_RUN:-false}" != true ]; then
+    if [ "$dispatch_file" != "$send_file" ]; then
+      _roadie_write_secret "$dispatch_file" "$(< "$send_file")" "$owner" "$(_roadie_dispatch_group)" 0640 || return $?
+    fi
+    chown "$owner:$group" "$send_file" || return $?
+    chmod 0600 "$send_file" || return $?
   fi
 }
 
@@ -1549,6 +1559,28 @@ _roadie_kimaki_restored_text() {
 # Discord gateway is connected; the default matches the unit template.
 _roadie_health_port() { printf '%s\n' "${ROADIE_LOCK_PORT:-29988}"; }
 
+_roadie_local_send_url() {
+  local port
+  port="$(_roadie_cli_channel_lock_port)"
+  if [ -z "$port" ]; then
+    # Match Roadie's getLockPort() for custom --data-dir values (a signed
+    # 32-bit hash of the resolved path's UTF-16 code units).
+    port="$(python3 - "$ROADIE_DATA_DIR" "${SITE_PATH:-$PWD}" <<'PY'
+import os, struct, sys
+
+path = os.path.normpath(os.path.join(sys.argv[2], sys.argv[1]))
+value = 0
+for (unit,) in struct.iter_unpack('<H', path.encode('utf-16-le')):
+    value = (31 * value + unit) & 0xffffffff
+if value >= 2**31:
+    value -= 2**32
+print(12000 + abs(value) % 10000)
+PY
+)"
+  fi
+  printf 'http://127.0.0.1:%s/roadie/send\n' "$((10#$port))"
+}
+
 # Active unit AND a connected Discord gateway. Roadie's --auto-restart
 # wrapper keeps systemd reporting active through a crash loop (#692), so
 # the health probe is what actually proves the bridge works.
@@ -2155,7 +2187,10 @@ _roadie_register_cli_channel() {
   if declare -F cli_transport_install >/dev/null 2>&1; then
     cli_transport_install || return 1
   fi
-  env_json=$(python3 - "$(_roadie_send_token_file)" "${ROADIE_DATA_DIR:-}" "$(_roadie_cli_channel_lock_port)" <<'PY'
+  local token_file
+  token_file="$(_roadie_dispatch_token_file)"
+  [ -s "$token_file" ] || token_file="$(_roadie_send_token_file)"
+  env_json=$(python3 - "$token_file" "${ROADIE_DATA_DIR:-}" "$(_roadie_cli_channel_lock_port)" <<'PY'
 import json, sys
 token_file, data_dir, lock_port = sys.argv[1:4]
 env = {"ROADIE_SERVICE_TOKEN_FILE": token_file, "HOME": "/tmp"}
@@ -2528,6 +2563,11 @@ bridge_update_systemd() {
   # Report a missing pool key here: the renderers run in subshells.
   _roadie_remote_pool_ready >/dev/null || true
   local path_value current_env merged_env installed_slug
+  local ROADIE_LOCK_PORT="${ROADIE_LOCK_PORT:-}"
+  if [ -z "$ROADIE_LOCK_PORT" ]; then
+    ROADIE_LOCK_PORT="$(_roadie_unit_env_value "$unit_file" ROADIE_LOCK_PORT)"
+  fi
+  _roadie_validate_lock_port || return $?
   local AGENT_SLUG="${AGENT_SLUG:-}"
   if [ "${AGENT_SLUG_EXPLICIT:-false}" != true ]; then
     installed_slug="$(_roadie_unit_env_value "$unit_file" DATAMACHINE_AGENT_SLUG)"
@@ -2545,7 +2585,7 @@ bridge_update_systemd() {
   # longer rendered because Pi is Roadie's only backend.
   for key in DATAMACHINE_WP_CMD DATAMACHINE_WP_TRANSPORT_JSON ROADIE_BOT_TOKEN \
     ROADIE_BACKEND ROADIE_PI_BIN ROADIE_PI_MODEL ROADIE_PI_TITLE_MODEL ROADIE_POOL_URL ROADIE_POOL_KEY_FILE ROADIE_POOL_ADMIN_KEY_FILE \
-    ROADIE_SEND_LISTEN ROADIE_REPORT_CHANNEL_ID ROADIE_REPORT_PERMISSIONS HOMEBOY_AGENT; do
+    ROADIE_SEND_LISTEN ROADIE_REPORT_CHANNEL_ID ROADIE_REPORT_PERMISSIONS HOMEBOY_AGENT ROADIE_SERVICE_TOKEN_FILE; do
     current_env=$(_roadie_remove_systemd_env_key "$current_env" "$key")
   done
   # Installer-owned plugin list: managed set plus operator extras (#724),
@@ -2577,10 +2617,9 @@ bridge_update_systemd() {
   # without moving operator-added directories or replacing their PATH.
   current_env=$(_normalize_systemd_path_tail "$current_env")
 
-  # ROADIE_SHELL_ENV is template-owned (#729): it is regenerated from this
-  # run's ROADIE_BIN and roadie#186 every time, so an existing unit must not
-  # pin the first-rendered mapping forever. (ROADIE_PLUGINS is converged
-  # above by the in-place managed merge, which keeps operator extras.)
+  # Regenerate the managed shell mapping, retaining any operator sender.
+  local roadie_previous_service="$unit_file"
+  current_env=$(_roadie_remove_systemd_env_key "$current_env" ROADIE_SHELL_ENV)
   merged_env=$(MANAGED_ENV_KEYS="ROADIE_SHELL_ENV" \
     _merge_systemd_env_lines "$current_env" "$(_roadie_template_env "$path_value")")
   # Scratch is installer-owned. The environment merge drops non-Environment
@@ -2639,11 +2678,17 @@ bridge_update_launchd() {
   _roadie_validate_send_listen || return $?
   _roadie_report_carry_from_plist "$plist"
   _roadie_validate_report || return $?
+  if [ "${ROADIE_LOCK_PORT_EXPLICIT:-false}" != true ]; then
+    local installed_lock_port
+    installed_lock_port="$(_plist_string_after_key "$plist" ROADIE_LOCK_PORT || true)"
+    ROADIE_LOCK_PORT="${installed_lock_port:-${ROADIE_LOCK_PORT:-}}"
+  fi
   local new_plist AGENT_SLUG="${AGENT_SLUG:-}"
   if [ -z "$AGENT_SLUG" ] && [ "${AGENT_SLUG_EXPLICIT:-false}" != true ]; then
     AGENT_SLUG="$(_plist_string_after_key "$plist" DATAMACHINE_AGENT_SLUG || true)"
   fi
-  new_plist=$(bridge_render_launchd com.wp.roadie)
+  local roadie_previous_service="$plist"
+  new_plist=$(bridge_render_launchd com.wp.roadie) || return $?
   if echo "$new_plist" | cmp -s - "$plist"; then
     log "  com.wp.roadie.plist: unchanged"
     return 0
@@ -2705,9 +2750,10 @@ EOF
 
 bridge_render_launchd() {
   _roadie_validate_report || return $?
+  _roadie_validate_lock_port || return $?
   local label="$1"
   [ "$label" = "com.wp.roadie" ] || { echo "roadie has no label '$label'" >&2; return 1; }
-  local roadie_bin_dir node_bin_dir path_value datamachine_wp_transport_json channels_config pi_model agent_name recorder_args=''
+  local roadie_bin_dir node_bin_dir path_value datamachine_wp_transport_json shell_env_json channels_config pi_model agent_name recorder_args=''
   agent_name="$(_roadie_agent_display_name)"
   channels_config="$(roadie_channels_config_file)"
   pi_model="$(_roadie_pi_model_value)"
@@ -2715,7 +2761,8 @@ bridge_render_launchd() {
   node_bin_dir="$(_resolve_node_bin_dir "$ROADIE_BIN")"
   path_value="$(_roadie_launchd_path_value "$HOME/.local/bin" "$roadie_bin_dir" "$node_bin_dir" "$HOME/.bun/bin" /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin)"
   datamachine_wp_transport_json=$(xml_escape "$(_roadie_datamachine_wp_transport_json)")
-  shell_env_json=$(xml_escape "$(_roadie_shell_env_value)")
+  shell_env_json="$(_roadie_shell_env_value)" || return $?
+  shell_env_json="$(xml_escape "$shell_env_json")"
   if [ -s "$(_roadie_recorder_env_file)" ]; then
     recorder_args="$(printf '        <string>/bin/sh</string>\n        <string>-c</string>\n        <string>%s</string>\n        <string>roadie</string>\n        <string>%s</string>' \
       "$(xml_escape 'set -a; . "$1" || exit; set +a; shift; exec "$@"')" \
@@ -2748,7 +2795,7 @@ ${recorder_args}        <string>$(xml_escape "$ROADIE_BIN")</string>
         <key>ROADIE_MANAGED</key>
         <string>1</string>
         <key>ROADIE_NO_DEFAULT_CHANNEL</key>
-        <string>1</string>$(if [ -n "${ROADIE_PI_BIN:-}" ]; then printf '\n        <key>ROADIE_PI_BIN</key>\n        <string>%s</string>' "$(xml_escape "$ROADIE_PI_BIN")"; fi)$(if [ -n "$pi_model" ]; then printf '\n        <key>ROADIE_PI_MODEL</key>\n        <string>%s</string>' "$(xml_escape "$pi_model")"; fi)$(if [ -n "${ROADIE_PI_TITLE_MODEL:-}" ]; then printf '\n        <key>ROADIE_PI_TITLE_MODEL</key>\n        <string>%s</string>' "$(xml_escape "$ROADIE_PI_TITLE_MODEL")"; fi)
+        <string>1</string>$(if [ -n "${ROADIE_LOCK_PORT:-}" ]; then printf '\n        <key>ROADIE_LOCK_PORT</key>\n        <string>%s</string>' "$ROADIE_LOCK_PORT"; fi)$(if [ -n "${ROADIE_PI_BIN:-}" ]; then printf '\n        <key>ROADIE_PI_BIN</key>\n        <string>%s</string>' "$(xml_escape "$ROADIE_PI_BIN")"; fi)$(if [ -n "$pi_model" ]; then printf '\n        <key>ROADIE_PI_MODEL</key>\n        <string>%s</string>' "$(xml_escape "$pi_model")"; fi)$(if [ -n "${ROADIE_PI_TITLE_MODEL:-}" ]; then printf '\n        <key>ROADIE_PI_TITLE_MODEL</key>\n        <string>%s</string>' "$(xml_escape "$ROADIE_PI_TITLE_MODEL")"; fi)
         <key>ROADIE_PROMPT_CONFIG</key>
         <string>$(xml_escape "$(roadie_prompt_config_file)")</string>$(if [ -n "$channels_config" ]; then printf '\n        <key>ROADIE_CHANNELS_CONFIG</key>\n        <string>%s</string>' "$(xml_escape "$channels_config")"; fi)
         <key>ROADIE_PLUGINS</key>
@@ -2825,33 +2872,70 @@ PY
 #   HOMEBOY_CALLER_CONTEXT        roadie:session:{session_id}
 #   HOMEBOY_REQUESTER             {actor_name} (speaker display name, PR attribution)
 #   HOMEBOY_SESSION_THREAD_ID     {thread_id}
-#   HOMEBOY_SESSION_SEND_COMMAND  <roadie bin> send (static template)
+#   HOMEBOY_SESSION_SEND_URL      Roadie's authenticated loopback endpoint
+#   HOMEBOY_SESSION_SEND_TOKEN_FILE  Path to the managed send token
 #
 # Roadie substitutes the session fields itself wherever it builds an agent
 # shell environment, falling back to the session's thread binding the way the
 # plugin's `roadie session discord-url` lookup did; a field with no value for
 # a turn leaves its variable unset, which also preserves the plugin's
 # fork rule (an agent shell never inherits a parent's caller context). The
-# bot token is still never exported. Unlike the plugin, a configured template
-# wins over an inherited value: operators who set HOMEBOY_SESSION_SEND_COMMAND
-# or HOMEBOY_SESSION_SEND_URL themselves must drop the entry from this
-# mapping (documented in docs/roadie-managed-context.md).
+# bot token is still never exported.
 _roadie_shell_env_value() {
-  local bin="${ROADIE_BIN:-$(roadie_bin)}"
-  python3 - "$bin" <<'PY'
-import json, sys
+  python3 - "$(_roadie_local_send_url)" "$(_roadie_send_token_file)" \
+    "${roadie_previous_service:-}" "${ROADIE_BIN:-$(roadie_bin)}" <<'PY'
+import json, plistlib, re, sys
 
-bin_path = sys.argv[1]
+url, token_file, previous, binary = sys.argv[1:]
+command_key = "HOMEBOY_SESSION_SEND_COMMAND"
+url_key = "HOMEBOY_SESSION_SEND_URL"
+file_key = "HOMEBOY_SESSION_SEND_TOKEN_FILE"
 shell_env = {
     "HOMEBOY_CALLER_CONTEXT": "roadie:session:{session_id}",
     "HOMEBOY_REQUESTER": "{actor_name}",
     "HOMEBOY_SESSION_THREAD_ID": "{thread_id}",
 }
-# Mirror the retired plugin's guard: a binary path containing whitespace
-# cannot be expressed in the whitespace-split send command, so it is left
-# unset and delivery falls back to REST.
-if not any(character.isspace() for character in bin_path):
-    shell_env["HOMEBOY_SESSION_SEND_COMMAND"] = f"{bin_path} send"
+old_env = {}
+if previous.endswith('.plist'):
+    try:
+        with open(previous, 'rb') as source:
+            plist = plistlib.load(source)
+    except (ValueError, plistlib.InvalidFileException):
+        plist = {}
+    old_env = plist.get('EnvironmentVariables', {})
+    args = plist.get('ProgramArguments', [])
+    if '--data-dir' in args:
+        binary = args[args.index('--data-dir') - 1]
+elif previous:
+    with open(previous) as source:
+        for line in source:
+            if line.startswith('ExecStart='):
+                binary = line.split('=', 1)[1].partition(' --data-dir ')[0].strip() or binary
+            if line.startswith('Environment='):
+                key, sep, value = line.rstrip('\n').split('=', 1)[1].partition('=')
+                if sep:
+                    if key.startswith('"'):
+                        key, value = key[1:], value[:-1]
+                    elif value.startswith('"'):
+                        value = value[1:-1]
+                    old_env[key] = re.sub(r'\\(["\\])', r'\1', value).replace('%%', '%')
+try:
+    old_shell_env = json.loads(old_env.get('ROADIE_SHELL_ENV', '{}'))
+except ValueError:
+    old_shell_env = {}
+if not isinstance(old_shell_env, dict):
+    old_shell_env = {}
+if old_env.get(command_key) or old_env.get(url_key):
+    shell_env.update({key: old_env[key] for key in (command_key, url_key, file_key) if old_env.get(key)})
+elif old_shell_env.get(command_key) and old_shell_env[command_key] != f'{binary} send':
+    shell_env[command_key] = old_shell_env[command_key]
+elif isinstance(old_shell_env.get(url_key), str) and old_shell_env[url_key] and (
+    not re.fullmatch(r'http://127\.0\.0\.1:\d+/roadie/send', old_shell_env[url_key])
+    or old_shell_env.get(file_key) != old_env.get('ROADIE_SERVICE_TOKEN_FILE')
+):
+    shell_env.update({key: old_shell_env[key] for key in (url_key, file_key) if old_shell_env.get(key)})
+else:
+    shell_env.update({url_key: url, file_key: token_file})
 print(json.dumps(shell_env, separators=(",", ":")))
 PY
 }
@@ -2859,6 +2943,7 @@ PY
 _roadie_shell_env_systemd_env() {
   local value
   value=$(_roadie_shell_env_value) || return 0
+  value=${value//%/%%}
   value=${value//\\/\\\\}
   value=${value//\"/\\\"}
   printf 'Environment=ROADIE_SHELL_ENV="%s"\n' "$value"
