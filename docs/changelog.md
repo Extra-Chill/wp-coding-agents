@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.19.8] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.14
+  - ask for a checkout's fixed facts once per operation
+
 ## [5.19.7] - 2027-01-02
 
 ### Fixed
