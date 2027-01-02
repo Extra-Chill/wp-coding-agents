@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.19.22] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.28
+  - let more parallel gates reuse a warm Cargo target
+  - disclose the dispatched runtime and full model route
+
 ## [5.19.21] - 2027-01-02
 
 ### Changed
