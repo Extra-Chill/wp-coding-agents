@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.19.2] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.9
+  - batch extension release checks and overlap runner acquisition
+  - retry scope discovery during Linux exec
+
 ## [5.19.1] - 2027-01-02
 
 ### Fixed
