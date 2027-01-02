@@ -504,13 +504,14 @@ foreach ( $prepared_turns as $label => [ $context_id, $messages, $agent, $runtim
 // Agents API dispatches every responder after the first without a message; the saved conversation supplies it (#1106).
 $said = static fn( string $text, string $slug = '' ): array => array( 'role' => '' === $slug ? 'user' : 'assistant', 'content' => $text, 'metadata' => '' === $slug ? array( 'author_id' => '7', '_agents_chat_ingress_id' => 'ingress-' . $text ) : array( 'agent_slug' => $slug ) );
 $heard = static fn( string $text, string $slug = '' ): array => array( 'role' => '' === $slug ? 'user' : 'assistant', 'content' => $text ) + ( '' === $slug ? array() : array( 'agent_slug' => $slug ) );
+$heard_person = static fn( string $text ): array => $heard( $text ) + array( 'author_id' => '7' );
 $opening = array( $said( 'Q1' ), $said( 'A1', 'site-agent' ) );
 $later = array_merge( $opening, array( $said( 'B1', 'second-agent' ), $said( 'Q2' ), $said( 'A2', 'site-agent' ), $said( 'Q3' ), $said( 'A3', 'site-agent' ) ) );
 $routed_turns = array(
 	'a second responder without a message answers the person and sees the first reply' => array( $opening, array(), 'Q1', array( $heard( 'A1', 'site-agent' ) ) ),
-	'a continuing agent receives what was said since its last reply' => array( $later, array(), 'Q3', array( $heard( 'Q2' ), $heard( 'A2', 'site-agent' ), $heard( 'A3', 'site-agent' ) ) ),
-	'a continuing agent given its message receives the same history' => array( $later, array( 'message' => 'Q3' ), 'Q3', array( $heard( 'Q2' ), $heard( 'A2', 'site-agent' ), $heard( 'A3', 'site-agent' ) ) ),
-	"a turn triggered by another agent's reply answers that reply" => array( $later, array( '_agents_reply_to_agent' => true ), 'A3', array( $heard( 'Q2' ), $heard( 'A2', 'site-agent' ), $heard( 'Q3' ) ) ),
+	'a continuing agent without a delivery cursor falls back to its last reply' => array( $later, array(), 'Q3', array( $heard_person( 'Q2' ), $heard( 'A2', 'site-agent' ), $heard( 'A3', 'site-agent' ) ) ),
+	'a continuing agent given its message receives the same history' => array( $later, array( 'message' => 'Q3' ), 'Q3', array( $heard_person( 'Q2' ), $heard( 'A2', 'site-agent' ), $heard( 'A3', 'site-agent' ) ) ),
+	"a turn triggered by another agent's reply answers that reply" => array( $later, array( '_agents_reply_to_agent' => true ), 'A3', array( $heard_person( 'Q2' ), $heard( 'A2', 'site-agent' ), $heard_person( 'Q3' ) ) ),
 	'a message older than the last reply is still found, with no history' => array( array_slice( $later, 0, 3 ), array(), 'Q1', null ),
 	'a routed turn with no message to answer is invalid' => array( array( $said( 'A1', 'site-agent' ) ), array(), null, null ),
 );
@@ -964,8 +965,8 @@ $make_due( $third );
 $claim = WpCodingAgents_Inbound_Events::claim( 'collecting' );
 $news = $claim['event']['conversation_history'];
 $assert( 'a claimed waiting turn is running again, in the usual claim shape and size, with the newest messages', 'running' === $run_status( 'run_second' ) && 'Question run_second' === $claim['event']['message']
-	&& array( 'id', 'lease_token', 'attempts', 'event' ) === array_keys( $claim ) && ! array_diff( array_keys( $claim['event'] ), array( 'source', 'external_id', 'type', 'conversation_id', 'runtime_id', 'message', 'attributes', 'conversation_history' ) )
-	&& strlen( wp_json_encode( $claim['event'] ) ) <= 8192 && count( $news ) < 9 && '8' === end( $news )['content'][0] );
+	&& array( 'id', 'lease_token', 'attempts', 'event' ) === array_keys( $claim ) && ! array_diff( array_keys( $claim['event'] ), array( 'source', 'external_id', 'type', 'conversation_id', 'runtime_id', 'message', 'attributes', 'conversation_history', 'conversation_history_omitted' ) )
+	&& strlen( wp_json_encode( $claim['event'] ) ) <= 8192 && 9 - count( $news ) === ( $claim['event']['conversation_history_omitted'] ?? null ) && '8' === end( $news )['content'][0] );
 $fourth = $ask( 'collector', 'run_fourth' );
 $claim = WpCodingAgents_Inbound_Events::claim( 'collecting' );
 $assert( 'a waiting turn whose run has ended is dropped and the next one is claimed', 'acked' === $wpdb->rows[ $third ]['status'] && 'run_fourth' === $claim['event']['attributes']['run_id'] );
