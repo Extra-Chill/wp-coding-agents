@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.19.7] - 2027-01-02
+
+### Fixed
+- give Homeboy a sender that works outside an agent's shell
+
 ## [5.19.6] - 2027-01-02
 
 ### Changed
