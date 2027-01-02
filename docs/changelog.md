@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.19.17] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.23
+  - don't check out the candidate on the controller for Lab gates
+
 ## [5.19.16] - 2027-01-02
 
 ### Changed
