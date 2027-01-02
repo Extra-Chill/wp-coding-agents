@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.27] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.5
+  - prioritize repair after repeated gate environment failures
+
 ## [5.18.26] - 2027-01-02
 
 ### Changed
