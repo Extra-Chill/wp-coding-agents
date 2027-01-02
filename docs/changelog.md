@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.19.6] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.13
+  - look for a run's leftover processes only when it ends
+  - keep the shared SSH connection to a runner open
+  - name the calling agent in PR disclosures
+
 ## [5.19.5] - 2027-01-02
 
 ### Changed
