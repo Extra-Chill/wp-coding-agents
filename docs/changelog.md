@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.19.13] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.18
+  - fetch recent history first for release comparisons
+  - keep setup logs off structured stdout
+
 ## [5.19.12] - 2027-01-02
 
 ### Changed
