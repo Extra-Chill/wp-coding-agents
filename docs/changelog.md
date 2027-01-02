@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.19.12] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.17
+  - pack a repository's history once per base, not for every gate checkout
+
 ## [5.19.11] - 2027-01-02
 
 ### Changed
