@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.19.19] - 2027-01-02
+
+### Changed
+- Update homeboy to 0.580.25
+  - don't measure the whole Cargo target before each command
+
 ## [5.19.18] - 2027-01-02
 
 ### Changed
